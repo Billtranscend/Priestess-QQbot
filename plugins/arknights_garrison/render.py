@@ -12,6 +12,7 @@ from html import escape
 
 from plugins import ark_theme
 
+from .server import MIN_GAMES, MIN_PLAYERS
 from .stats import Standing
 
 WIDTH = 1080
@@ -406,6 +407,106 @@ def board(rows: list[Standing], names: dict[int, tuple[str, bool]], me: int | No
             "榜单不分群：本群成员显示群名片并标有「本群」，其他人显示游戏内的名字<br>"
             "数据来源 森空岛 · 不想上榜可发送 /卫戍榜 退出"
             + f'<br>生成时间 {time.strftime("%Y-%m-%d %H:%M", time.localtime(now))}'
+        )
+        + "</body></html>"
+    )
+
+
+SERVER_CSS = """
+body { width: %dpx; padding: 24px; }
+img { display: block; object-fit: contain; }
+.ph { background: var(--ak-panel-2); }
+.summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 16px; }
+.summary div { position: relative; background: var(--ak-panel); border: 1px solid var(--ak-line); padding: 9px 14px 10px; font-size: 14px; font-weight: 700; color: var(--ak-sub); }
+.summary div:before { content: ""; position: absolute; left: -1px; top: -1px; width: 26px; height: 3px; background: var(--ak-blue); }
+.summary b { display: block; margin-top: 2px; font-family: var(--ak-num); font-size: 30px; line-height: 1.1; color: #fff; }
+.summary b span { font-size: 18px; color: var(--ak-faint); }
+table { width: 100%%; border-collapse: collapse; table-layout: fixed; }
+td { padding: 6px 12px; border-top: 1px solid var(--ak-line); font-size: 16px; white-space: nowrap; color: var(--ak-sub); }
+tr:first-child td { border-top: 0; }
+td.rk { width: 46px; padding-right: 0; font-family: var(--ak-num); font-weight: 700; font-size: 18px; color: var(--ak-faint); }
+td.ic { width: 44px; padding: 4px 0; }
+td.ic img, td.ic .ph { width: 38px; height: 38px; background: #111; border: 1px solid var(--ak-line-2); }
+td.nm { overflow: hidden; text-overflow: ellipsis; color: #fff; font-weight: 700; font-size: 17px; }
+td.n { width: 112px; text-align: right; font-size: 13px; }
+td.n b { font-family: var(--ak-num); font-size: 18px; color: #fff; margin-right: 2px; }
+td.rate { width: 190px; font-size: 13px; }
+td.rate .bar { display: inline-block; vertical-align: middle; width: 96px; height: 8px; background: var(--ak-line); margin-right: 10px; }
+td.rate .bar u { display: block; height: 8px; background: var(--ak-blue); }
+td.rate b { font-family: var(--ak-num); font-size: 19px; color: #fff; vertical-align: middle; }
+td.boss { width: 130px; text-align: right; font-size: 13px; }
+td.boss b { font-family: var(--ak-num); font-size: 18px; color: var(--ak-yellow); margin-right: 2px; }
+td.vs { width: 330px; text-align: right; font-size: 13px; }
+td.vs b { font-family: var(--ak-num); font-size: 20px; color: #fff; margin: 0 3px; }
+td.vs b.up { color: var(--ak-green); } td.vs b.down { color: var(--ak-red); }
+td.vs i { font-style: normal; color: var(--ak-faint); }
+.picks { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; padding: 14px 16px 16px; }
+.pick { background: var(--ak-panel-2); border: 1px solid var(--ak-line); padding: 10px 6px 9px; text-align: center; }
+.pick .ic { width: 60px; height: 60px; margin: 0 auto; border-radius: 50%%; background: radial-gradient(#1d3b33, #101012 70%%); border: 1px solid #2f6b5c; }
+.pick .ic img, .pick .ic .ph { width: 58px; height: 58px; border-radius: 50%%; }
+.pick .nm { margin-top: 6px; font-size: 17px; font-weight: 900; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pick .ct { margin-top: 2px; font-size: 13px; color: var(--ak-sub); }
+.pick .ct b { font-family: var(--ak-num); font-size: 19px; color: #fff; margin-right: 1px; }
+.pick .best { margin-top: 3px; font-size: 12px; color: var(--ak-faint); }
+.pick .best b { font-family: var(--ak-num); font-size: 15px; color: var(--ak-yellow); }
+""" % BOARD_WIDTH
+
+
+def _minutes(seconds: int | None) -> str:
+    return f"{round(seconds / 60)}<span>分</span>" if seconds is not None else "—"
+
+
+def server_page(stats, bands: dict, bonds: dict, *, season: str = "卫戍协议", now: float | None = None) -> str:
+    """/卫戍统计 的 HTML。stats 是 server.Server；bands、bonds：策略 / 盟约 id -> 上游的 GarrisonItem（名字和图标）。"""
+    now = now or time.time()
+
+    def item(table: dict, key: str):
+        found = table.get(key)
+        return (found.name if found else key) or key, found.icon_url if found else ""
+
+    def band_row(rank: int, b) -> str:
+        name, icon = item(bands, b.band)
+        return (f'<tr><td class="rk">{rank}</td><td class="ic">{_img(icon)}</td><td class="nm">{escape(name)}</td>'
+                f'<td class="n"><b>{b.games}</b>局</td><td class="n"><b>{b.players}</b>人用过</td>'
+                f'<td class="rate"><span class="bar"><u style="width:{b.rate:.0f}%"></u></span><b>{b.rate:.1f}</b>%</td>'
+                f'<td class="boss">Boss <b>{b.boss_per_game:.2f}</b>/局</td></tr>')
+
+    def mine_row(m) -> str:
+        name, icon = item(bands, m.band)
+        if m.server is None:
+            versus = "<i>全服用的人少，不比</i>"
+        else:
+            cls = "up" if m.rate > m.server.rate else "down" if m.rate < m.server.rate else ""
+            versus = f'你 <b class="{cls}">{m.rate:.1f}</b>% · 全服 <b>{m.server.rate:.1f}</b>%'
+        return (f'<tr><td class="ic">{_img(icon)}</td><td class="nm">{escape(name)}</td>'
+                f'<td class="n"><b>{m.games}</b>局</td><td class="vs">{versus}</td></tr>')
+
+    done_games = stats.wins or 1
+    bond_tiles = "".join(
+        f'<div class="pick"><div class="ic">{_img(item(bonds, bond)[1])}</div><div class="nm">{escape(item(bonds, bond)[0])}</div>'
+        f'<div class="ct"><b>{count}</b>局</div><div class="best">占完成的 <b>{100 * count / done_games:.0f}%</b></div></div>'
+        for bond, count in stats.bonds
+    )
+    mine = (f'<div class="ak-sec"><h3>你的常用策略<small class="cjk">你的完成率和全服同一策略比</small></h3>'
+            f'<table>{"".join(mine_row(m) for m in stats.mine)}</table></div>') if stats.mine else ""
+    table = "".join(band_row(i, b) for i, b in enumerate(stats.bands, 1)) or '<tr><td class="nm">还没有够格的策略</td></tr>'
+    bond_block = f'<div class="ak-sec"><h3>完成的对局里最常见的盟约<small class="cjk">叠过层的才算</small></h3><div class="picks">{bond_tiles}</div></div>' if bond_tiles else ""
+    return (
+        f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{SERVER_CSS}</style></head><body class="ak">'
+        f"""<div class="ak-head"><span class="ak-corner tl"></span><span class="ak-corner br"></span>
+  <div class="code">SEASON<b>{escape(season.partition("·")[2] or "—")}</b></div>
+  <div class="k">Stronghold Protocol · Statistics</div>
+  <h1>卫戍<em>统计</em></h1>
+  <p>全服 · 本赛季机器人读到过的对局 · 统计于 {time.strftime("%m 月 %d 日 %H:%M", time.localtime(now))}</p>
+</div>
+<div class="summary"><div>博士<b>{stats.players}</b></div><div>对局<b>{stats.games}</b></div><div>完成率<b>{stats.rate:.1f}<span>%</span></b></div><div>平均一局<b>{_minutes(stats.seconds)}</b></div></div>"""
+        + mine
+        + f'<div class="ak-sec"><h3>策略<small class="cjk">至少 {MIN_GAMES} 局、{MIN_PLAYERS} 人用过 · 按局数排 · 每局平均击杀 Boss 数</small></h3><table>{table}</table></div>'
+        + bond_block
+        + ark_theme.foot(
+            "只统计机器人读到过的对局：森空岛每次只给最近 100 局，开始记录之前的对局不在里面<br>"
+            "「完成」是森空岛记的通关状态，不是名次 · 所有绑定用户都算在内，图上只有合计<br>"
+            + f'数据来源 森空岛 · 生成时间 {time.strftime("%Y-%m-%d %H:%M", time.localtime(now))}'
         )
         + "</body></html>"
     )

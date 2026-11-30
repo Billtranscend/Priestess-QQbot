@@ -131,6 +131,18 @@ class Queue:
             return db.execute("SELECT 1 FROM pending WHERE user_id=? AND reason=? AND attempts=0",
                               (user_id, reason)).fetchone() is not None
 
+    def last_read(self, user_id: int) -> float | None:
+        """最后一次同步成功（含部分角色成功）的时间；最后一次是失败、或者从没同步过时为 None。"""
+        with self.connection() as db:
+            row = db.execute("SELECT status, updated FROM results WHERE user_id=?", (user_id,)).fetchone()
+        return row[1] if row and row[0] in ("success", "partial") else None
+
+    def skip(self, item) -> None:
+        """这一晚不同步这个人（活跃档）：去掉这一项，不记结果，上一次的结果（包括登录已过期）照旧。"""
+        uid, generation, _, _ = item
+        with self.connection() as db:
+            db.execute("DELETE FROM pending WHERE user_id=? AND generation=?", (uid, generation))
+
     def finish(self, item, status: str, records=0, retry=False):
         uid, generation, _, attempts = item
         with self.connection() as db:

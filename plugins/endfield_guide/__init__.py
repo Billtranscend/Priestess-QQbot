@@ -620,7 +620,7 @@ table.stats tr.hd td.g { border-left: 1px solid var(--ef-line); }
 
 BOARD_WIDTH = 1000
 ENDMIN_IDS = {"chr_0003_endminf": "chr_0002_endminm", "chr_9000_endmin": "chr_0002_endminm"}
-BOARD_FOOT = "用时与阵容来自森空岛最佳记录，精确到秒；阵容数字为 等级·潜能。数据每天 00:30–01:30 更新<br>不想上榜可发 /攻略统计 退出"
+BOARD_FOOT = "用时与阵容来自森空岛最佳记录，精确到秒；阵容数字为 等级·潜能。数据 00:30–01:30 更新，不常玩的人隔几天<br>不想上榜可发 /攻略统计 退出"
 
 
 def _rank(n: int) -> str:
@@ -899,12 +899,12 @@ async def _(arg: Message = CommandArg()) -> None:
 # ── 定时采集 ───────────────────────────────────────────────────────────
 
 
-@scheduler.scheduled_job("cron", hour=1, minute=0, timezone="Asia/Shanghai", id="endfield_guide_collect", misfire_grace_time=3600)
+@scheduler.scheduled_job("cron", hour=1, minute=8, timezone="Asia/Shanghai", id="endfield_guide_collect", misfire_grace_time=3600)
 async def _collect() -> None:
-    """每晚一趟，抽卡同步开始半小时后：通关记录和干员配装一起采集，每人只刷新一次令牌。那时明日方舟的同步
-    已经做完，同时问森空岛的不超过两个任务、10 个 worker（和以前两款抽卡同步一起跑时一样）。"""
+    """每晚一趟，01:08：通关记录和干员配装一起采集，每人只刷新一次令牌。刚过一点的那几分钟森空岛名片接口常超时（504），
+    所以晚几分钟开始。那时明日方舟的同步已经做完，同时问森空岛的不超过两个任务、10 个 worker（和以前两款抽卡同步一起跑时一样）。"""
     with contextlib.suppress(Exception):  # 开始、结束和失败的日志由 collect 自己记
-        await echo_store.collect(build_store)
+        await echo_store.collect(build_store, gated=True)
     await _warm_covers()
 
 

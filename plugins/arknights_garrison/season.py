@@ -125,6 +125,18 @@ class History:
             logger.warning(f"Arknights stronghold: season records not saved ({type(e).__name__})")
             return fresh
 
+    def everyone(self, activity: str) -> dict[str, dict[str, list]]:
+        """这个赛季每个角色（哈希）记录到的对局，/卫戍统计 用；还没有库时为空。库读不了时照样抛出（不能当成没人打过）。
+        先一次取完再解析：读的时候占着库的共享锁，解析几万局的盟约要好一会儿，那段时间 remember 写不进来。"""
+        if not self.path.is_file():
+            return {}
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT role, id, started, ended, band, done, boss, hidden, bonds, version FROM games WHERE activity = ?", (activity,)).fetchall()
+        found: dict[str, dict[str, list]] = {}
+        for role, game_id, *row in rows:
+            found.setdefault(role, {})[game_id] = [*row[:6], _bonds(row[6]), row[7]]
+        return found
+
     def prune(self, uids: set[str]) -> int:
         """删掉不在 uids（还绑定着的明日方舟角色）里的角色的全部对局。
         uids 为空时什么也不删（多半是没读到角色表，不是真的没人了）。返回删掉了几个角色。"""

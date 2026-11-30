@@ -66,6 +66,7 @@ from nonebot_plugin_skland.services.gacha import get_all_gacha_records, group_ga
 from nonebot_plugin_skland.utils.message import send_request_error
 from nonebot_plugin_user import UserSession, get_user
 
+import plugins.skland_activity as activity
 from plugins.skland_away import paused_owners
 from plugins.skland_auto_gacha.core import DAY_STARTS, Queue, TZ, login_expired
 from plugins.quick_buttons import plain, rows_fit, send_buttons
@@ -504,14 +505,29 @@ async def _tell_listeners(uid: int, status: str, records: int, final: bool) -> N
 _working: set[int] = set()  # 正在被某个 worker 同步的成员
 
 
+async def _skip(item) -> str | None:
+    """每日那一项先按活跃档定读不读（plugins/skland_activity）：不读时返回原因，读时为 None。定不了时照读。"""
+    if item[2] != "daily":
+        return None
+    try:
+        async with asyncio.timeout(activity.GATE_TIMEOUT):  # 超时照读，同步本身仍有完整的 600 秒
+            verdict = await activity.gate("arknights", item[0], _queue.last_read(item[0]))
+    except Exception as exc:
+        logger.warning("auto-arkgacha activity_unknown error_type={}", type(exc).__name__)
+        return None
+    return None if verdict == activity.tiers.READ else verdict
+
+
 async def _work() -> None:
     """一个 worker：反复取下一个没人在处理的成员来同步，直到队列里没有到期的任务项。"""
     while not _stopping and (item := _queue.next(_working)) is not None:
         _working.add(item[0])
         try:
             try:
-                async with asyncio.timeout(600):
-                    status, records = await sync_user(item[0])
+                skip = await _skip(item)
+                if skip is None:
+                    async with asyncio.timeout(600):
+                        status, records = await sync_user(item[0])
             except asyncio.CancelledError:
                 raise  # 这一项留在队列里，下次启动再处理
             except Exception as exc:
@@ -519,9 +535,13 @@ async def _work() -> None:
                 logger.warning("auto-arkgacha update_failed reason={} attempt={} status={} error_type={}", item[2], item[3] + 1, status, type(exc).__name__)
                 await _tell_listeners(item[0], "failed", 0, final)
             else:
-                _queue.finish(item, status, records)
-                logger.info("auto-arkgacha update_done reason={} status={} new_records={}", item[2], status, records)
-                await _tell_listeners(item[0], status, records, True)
+                if skip is not None:
+                    _queue.skip(item)
+                    logger.info("auto-arkgacha update_skipped reason={} why={}", item[2], skip)
+                else:
+                    _queue.finish(item, status, records)
+                    logger.info("auto-arkgacha update_done reason={} status={} new_records={}", item[2], status, records)
+                    await _tell_listeners(item[0], status, records, True)
         finally:
             _working.discard(item[0])
         await asyncio.sleep(REQUEST_GAP)

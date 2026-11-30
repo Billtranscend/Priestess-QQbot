@@ -12,8 +12,13 @@
 
 /卫戍榜 不分群（与 /zmd欧非榜 相同）：每天 10:30（官方每天 10:00 刷新之后，避开夜间签到）
 用每个成员自己的森空岛登录读取他每个明日方舟角色的战绩，奖杯最多的角色上榜（/卫 仍查默认角色），
-WORKERS 个成员同时读，只保存榜单要用的几个数字；某个成员这次一个角色也没读到时沿用他上一次的数字。成员可以发 /卫戍榜 更新 只更新自己（5 分钟一次）；超级用户可以发 /卫戍榜 刷新 立即统计一次（在服务器上则是放一个 recount 文件再重启）。
+WORKERS 个成员同时读，只保存榜单要用的几个数字；网络出错没读到的成员，等其他人都读完、隔 RETRY_PAUSE 秒再读一遍；
+还是一个角色也没读到时沿用他上一次的数字。成员可以发 /卫戍榜 更新 只更新自己（5 分钟一次）；超级用户可以发 /卫戍榜 刷新 立即统计一次（在服务器上则是放一个 recount 文件再重启）。
 本群成员显示群名片并标“本群”，其他人显示游戏内的名字；/卫戍榜 退出 / 加入 控制自己是否上榜。
+
+/卫戍统计：本赛季全服的合计（server.py，数据就是 HISTORY 里存的对局，不发战绩请求）：多少人、多少局、完成率、平均一局多长，
+每个策略的局数、人数、完成率、Boss 击杀，完成的对局里最常见的盟约；发指令的人绑了明日方舟角色时，加上他自己常用的策略和全服比。
+所有绑定用户都算在内、没有退出选项（退出卫戍榜只是不上榜），图上不出现任何人。
 """
 
 from __future__ import annotations
@@ -66,7 +71,7 @@ from nonebot_plugin_skland.commands.selection import check_user_character
 from nonebot_plugin_skland.exception import RequestException, SklandException
 from nonebot_plugin_skland.model import Character, CharacterDefault, SkUser
 from nonebot_plugin_skland.schemas import CRED
-from nonebot_plugin_skland.schemas.arknights.garrison import GarrisonData, GarrisonResources, GarrisonView
+from nonebot_plugin_skland.schemas.arknights.garrison import GarrisonData, GarrisonResources, GarrisonView, _band_item, _bond_item
 from nonebot_plugin_skland.services.auth import refresh_credentials
 from nonebot_plugin_user import UserSession, get_user
 from sqlalchemy import select
@@ -74,17 +79,17 @@ from sqlalchemy import select
 from plugins.arknights_roster import fill_avatars, _avatar
 from plugins.skland_away import paused_owners
 from plugins.shared import write_json
-from plugins.skland_roles import member_numbers
+from plugins.skland_roles import default_role, member_numbers
 
-from . import render
+from . import render, server
 from .live import catch_up
-from .season import History, season_view
+from .season import History, _listing, role_key, season_view
 from .stats import Standing, ranked, standing
 
 __plugin_meta__ = PluginMetadata(
     name="Arknights stronghold protocol",
     description="卫戍协议：战绩图（全部记录、收藏、单局详情），以及每天刷新的奖杯榜。",
-    usage="/卫 [@用户] [全部|收藏|详情 [第几局]] | /卫戍榜 | /卫戍榜 退出 | /卫戍榜 加入",
+    usage="/卫 [@用户] [全部|收藏|详情 [第几局]] | /卫戍榜 | /卫戍榜 退出 | /卫戍榜 加入 | /卫戍统计",
     type="application",
 )
 
@@ -96,6 +101,8 @@ RECOUNT_FILE = store.get_plugin_data_file("recount")  # 有这个文件时，启
 BOARD_VERSION = 1
 WORKERS = 5  # 每天统计时同时读取的成员数
 COLLECT_PAUSE = 1.0  # 同一个 worker 两次读取之间的秒数
+RETRY_PAUSE = 30  # 统计时网络出错的成员，全部读完后隔多少秒再读一遍
+NETWORK = "网络请求失败"  # 上游请求超时、连不上时的说法
 DETAIL = re.compile(r"^(?:详情|第)\s*(\d+)?\s*局?$")
 PAGE = re.compile(r"^第\s*(\d+)\s*页$")
 USAGE = "用法：/卫 [@用户]，后面可加 全部（翻页：第2页）、收藏、第几局（如 /卫 3），看别的角色加 角色序号（如 /卫 角色2）"
@@ -431,6 +438,7 @@ garrison_board = on_command("卫戍榜", aliases={"mrfz卫戍榜", "卫戍协议
 _collecting = asyncio.Lock()  # 全员统计和个人更新都会整个重写榜单：一次只能有一个
 _counting = False  # 正在做全员统计（而不只是某个人在更新自己）
 last_reasons: Counter[str] = Counter()  # 最近一次统计里，一个角色也没读到的成员各因为什么（森空岛的说法）-> 人数
+last_retried: tuple[int, int] = (0, 0)  # 最近一次统计里，网络出错后重读的成员数、重读后读到了的成员数
 
 
 def board_season(path: Path = BOARD_FILE) -> str:
@@ -544,6 +552,7 @@ async def collect(multi_only: bool = False) -> tuple[int, int]:
 
 
 async def _collect(multi_only: bool) -> tuple[int, int]:
+    global last_retried
     _, before = load_board()
     kept = {s.owner: s for s in before}
     members = await _members()
@@ -562,20 +571,40 @@ async def _collect(multi_only: bool) -> tuple[int, int]:
     reasons: Counter[str] = Counter()  # 角色读不到的原因（森空岛的说法）-> 角色数
     members_missed: Counter[str] = Counter()
     failed = 0
+    again: list[tuple[int, list[int], Standing | None]] = []  # 网络出错的成员：（成员，角色，这次读到的最好一行）
+
+    def settle(owner: int, best: Standing | None, missed: str, said: Counter[str]) -> None:
+        nonlocal failed
+        reasons.update(said)
+        if best is None and missed:
+            failed += 1
+            members_missed[missed[:40]] += 1
+        row = keep_or_replace(best, missed, kept.get(owner))
+        if row is not None:
+            standings.append(row)
 
     async def worker() -> None:
-        nonlocal failed
         while not queue.empty():
             owner, characters = queue.get_nowait()
-            best, missed = await best_of(owner, characters, reasons)
-            if best is None and missed:
-                failed += 1
-                members_missed[missed[:40]] += 1
-            row = keep_or_replace(best, missed, kept.get(owner))
-            if row is not None:
-                standings.append(row)
+            said: Counter[str] = Counter()
+            best, missed = await best_of(owner, characters, said)
+            if NETWORK in missed:
+                again.append((owner, characters, best))
+            else:
+                settle(owner, best, missed, said)
 
     await asyncio.gather(*(worker() for _ in range(min(WORKERS, len(members)) or 1)))
+    recovered = 0
+    if again:  # 多半是森空岛一时忙不过来：其他人都读完了，歇一会儿再读一遍
+        await asyncio.sleep(RETRY_PAUSE)
+        for owner, characters, first in again:
+            said = Counter()
+            best, missed = await best_of(owner, characters, said)
+            recovered += not missed
+            rows = ranked([row for row in (first, best) if row])  # 两次读到的取奖杯多的
+            settle(owner, rows[0] if rows else None, missed, said)
+        logger.info(f"Arknights stronghold board: {len(again)} members read again after network errors, {recovered} of them fully read now")
+    last_retried = (len(again), recovered)
     last_reasons.clear()
     last_reasons.update(members_missed)
     season = season_title() if _resources else board_season()
@@ -751,7 +780,9 @@ async def _(bot: Bot, event: MessageEvent, user_session: UserSession, arg: Messa
         counted, failed = await collect()
         try:
             why = "；".join(f"{reason} {count} 人" for reason, count in last_reasons.most_common(5))
-            await garrison_board.send(f"卫戍榜统计完成：{counted} 人上榜" + (f"，{failed} 人这次没读到（沿用上一次的数字）\n原因：{why}" if failed else ""))
+            retried, recovered = last_retried
+            again = f"\n网络出错的 {retried} 人隔 {RETRY_PAUSE} 秒重读了一遍，读到 {recovered} 人" if retried else ""
+            await garrison_board.send(f"卫戍榜统计完成：{counted} 人上榜" + (f"，{failed} 人这次没读到（沿用上一次的数字）\n原因：{why}" if failed else "") + again)
         except ActionFailed as e:  # 统计超过了平台允许回复的时限，而该群不让机器人主动发言
             logger.info(f"Arknights stronghold board: the count is done, but the reply could not be sent ({e.info.get('retcode')})")
         await garrison_board.finish()
@@ -776,3 +807,87 @@ async def _(bot: Bot, event: MessageEvent, user_session: UserSession, arg: Messa
     except Exception as e:
         logger.opt(exception=e).warning(f"Arknights stronghold board failed: {type(e).__name__}")
         await garrison_board.finish("卫戍榜生成失败，请稍后再试")
+
+
+# ---------------------------------------------------------------- /卫戍统计
+
+server_stats = on_command("卫戍统计", aliases={"mrfz卫戍统计", "方舟卫戍统计", "卫戍协议统计"}, rule=strict, priority=5, block=True)
+STATS_CACHE = 600  # 全服合计缓存多久（秒）：对局只在有人发 /卫 和每天 10:30 统计时增加，算一次要把整个库读一遍
+FALLBACK_USERS = 3  # 发指令的人没绑明日方舟（或他的登录用不了）时，最多再试几个绑定用户的登录取资源表
+_server_cache: tuple[float, str, server.Server] | None = None
+_server_lock = asyncio.Lock()  # 两个人同时没赶上缓存时只读一遍库
+
+
+async def _any_resources(mine: tuple[SkUser, Character] | None, session) -> GarrisonResources:
+    """资源表（名字、图标、当前赛季）：缓存着就用；否则先用发指令的人的登录取，不行再用几个别的绑定用户的
+    （资源表人人一样；停着任务的人不用）。"""
+    if _resources and time.time() - _resources[0] < RESOURCE_MAX_AGE:
+        return _resources[1]
+    failure: Exception = LookupError("nobody has an Arknights role")
+    if mine:
+        try:
+            return await _resources_with(mine[0], session)
+        except Exception as e:
+            failure = e
+    paused = await paused_owners(session)  # 只在要用别人的登录时才查
+    query = select(SkUser).where(SkUser.id.in_(select(Character.account_id).where(Character.app_code == "arknights")))
+    if paused:
+        query = query.where(SkUser.owner_id.not_in(paused))
+    for user in await session.scalars(query.order_by(SkUser.id.desc()).limit(FALLBACK_USERS)):
+        if mine and user.id == mine[0].id:
+            continue
+        try:
+            return await _resources_with(user, session)
+        except Exception as e:
+            failure = e
+    raise failure
+
+
+async def _resources_with(user: SkUser, session) -> GarrisonResources:
+    res = await resources_for(user)
+    await session.commit()  # 途中刷新的 token
+    return res
+
+
+async def _server_totals(activity: str, session) -> server.Server:
+    """全服合计，缓存 STATS_CACHE 秒；读库和合计在另一个线程里做，不卡住机器人。"""
+    global _server_cache
+    async with _server_lock:
+        if _server_cache and _server_cache[1] == activity and time.time() - _server_cache[0] < STATS_CACHE:
+            return _server_cache[2]
+        rows = (await session.execute(select(Character.uid, SkUser.owner_id).join(SkUser, SkUser.id == Character.account_id)
+                                      .where(Character.app_code == "arknights"))).all()
+        owner_of = {role_key(str(uid)): owner for uid, owner in rows}
+        totals = await asyncio.to_thread(lambda: server.summarize(HISTORY.everyone(activity), owner_of))
+        if totals.games:  # 还没有对局时不留：下一局一存进来就该看得到
+            _server_cache = (time.time(), activity, totals)
+        return totals
+
+
+@server_stats.handle()
+async def statistics(user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg()) -> None:
+    """回复一次 /卫戍统计。"""
+    if arg.extract_plain_text().strip():
+        await server_stats.finish("用法：/卫戍统计")
+    try:
+        mine = await default_role(session, user_session.user_id, "arknights")
+        res = await _any_resources(mine, session)
+        activity = res.current_activity_id
+        totals = await _server_totals(activity, session)
+        if not totals.games:
+            await server_stats.finish(f"还没有记录到{season_title(res)}的对局")
+        if totals.players < server.MIN_PLAYERS:
+            await server_stats.finish(f"{season_title(res)}记录到的人还太少，过几天再来看")
+        own = await asyncio.to_thread(HISTORY.load, activity, str(mine[1].uid)) if mine else None
+        stats = server.compare(totals, own)
+        bands = {b: _band_item(_listing(res, activity, "bandInfo", b), b) for b in {x.band for x in [*stats.bands, *stats.mine]}}
+        bonds = {b: _bond_item(_listing(res, activity, "bondInfo", b), b) for b, _ in stats.bonds}
+        page = render.server_page(stats, bands, bonds, season=season_title(res))
+        image = await ef_theme.render_page(page, render.BOARD_WIDTH, scale=render.SCALE, quality=render.QUALITY)
+        logger.info(f"Arknights stronghold statistics: {stats.players} players, {stats.games} games, {len(image) // 1024} KB")
+        await UniMessage.image(raw=image).send(reply_to=True)
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.opt(exception=e).warning(f"Arknights stronghold statistics failed: {type(e).__name__}")
+        await server_stats.finish("卫戍统计生成失败，请稍后再试")
