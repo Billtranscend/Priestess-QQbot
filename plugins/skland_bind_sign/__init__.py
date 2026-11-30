@@ -13,8 +13,8 @@
 贴到聊天里的凭据等于完整的登录，只能扫码绑定。
 
 群里发的 /skl绑定 把二维码私聊发给本人，群里只说一句；之后这条指令的回复和抽卡同步的通知也都私聊
-（/skl添加账号 只有二维码私聊：角色列表和「确认」留在群里）。私聊发不出去（还不是好友）就照旧发在群里，
-末尾加一句加好友的提示。
+（/skl添加账号 只有二维码私聊：角色列表和「确认」留在群里）。还不是好友（好友名单里没有他，这时不试私聊）
+或者私聊发不出去，就照旧发在群里，末尾加一句加好友的提示。
 
 下面两条规则是因为二维码可能发在群里，森空岛分不出是谁扫的：
   - 一个森空岛账号只能属于一个 QQ；
@@ -46,7 +46,7 @@ from contextvars import Context, ContextVar
 from nonebot import get_driver, logger, on_message, require
 from nonebot.adapters.onebot.v11 import ActionFailed, Bot, GroupMessageEvent, Message, MessageEvent, MessageSegment
 from nonebot.exception import IgnoredException, MockApiException
-from nonebot.matcher import Matcher, current_event, current_matcher
+from nonebot.matcher import Matcher, current_bot, current_event, current_matcher
 from nonebot.message import run_preprocessor
 from nonebot.plugin import PluginMetadata
 from nonebot.typing import T_State
@@ -461,10 +461,11 @@ class PrivateQR:
 
     phase：waiting 二维码还没发；sending 正私聊发二维码；private 之后的回复都私聊（/skl绑定）；
     group 之后都在群里（/skl添加账号，或私聊发不出去）；over 指令已结束（后台任务也可能还拿着它）。
+    friend：好友名单里有没有他，取不到名单时 None。
     """
 
-    def __init__(self, event: GroupMessageEvent, adding: bool) -> None:
-        self.event, self.adding = event, adding
+    def __init__(self, event: GroupMessageEvent, adding: bool, friend: bool | None = None) -> None:
+        self.event, self.adding, self.friend = event, adding, friend
         self.phase = "waiting"
         self.qr_private = False  # 二维码只有本人看到了
         self._sending: list[tuple[dict, Message, bool]] = []  # 改成私聊的调用：data、原本发到群里的消息、是不是二维码
@@ -481,6 +482,11 @@ class PrivateQR:
             return
         qr = self.phase == "waiting" and any(seg.type == "image" for seg in message)
         if not qr and self.phase != "private":
+            return
+        if qr and self.friend is False:  # 私聊注定发不出去（平台回 40093007）：直接按发不出去的样子发在群里
+            self.phase = "group"
+            data["message"] = message + MessageSegment.text(QR_ADD_FRIEND)
+            logger.info("Skland binding: not a friend; QR code in the group")
             return
         if qr:
             self.phase = "sending"
@@ -550,6 +556,16 @@ if getattr(_upstream_qrcode, "_bind_sign", False):
     raise RuntimeError("Skland private QR code already installed")
 
 
+async def _is_friend(user_id: int) -> bool | None:
+    """机器人的好友名单里有没有他；取不到名单时 None（照旧先试私聊）。"""
+    try:
+        friends = await current_bot.get().get_friend_list()
+    except Exception as e:
+        logger.warning(f"Skland binding: friend list unavailable ({type(e).__name__}); trying privately")
+        return None
+    return any(str(friend.get("user_id")) == str(user_id) for friend in friends)
+
+
 @functools.wraps(_upstream_qrcode)
 async def _qrcode_privately(user_session, session) -> None:
     """群里发的指令：二维码私聊发给本人（PrivateQR）；其他情况原样交给上游。"""
@@ -557,7 +573,7 @@ async def _qrcode_privately(user_session, session) -> None:
     if not isinstance(event, GroupMessageEvent):
         await _upstream_qrcode(user_session, session)
         return
-    answer = PrivateQR(event, adding=_add_requested())
+    answer = PrivateQR(event, adding=_add_requested(), friend=await _is_friend(event.user_id))
     token = shared.private_answer.set(answer)
     try:
         await _upstream_qrcode(user_session, session)
@@ -650,7 +666,6 @@ async def _restore_identity(user_session, session, skland_user_id: str, own_acco
     返回用来回答的那一行；返回 None 则按普通情况拒绝。
     """
     try:
-        from nonebot.matcher import current_bot
         from nonebot_plugin_user.models import Bind
 
         official_bridge = sys.modules.get("plugins.official_bridge")  # 离线测试里没有它；绝不从这里导入
