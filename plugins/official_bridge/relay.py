@@ -19,7 +19,22 @@ from nonebot.adapters.onebot.v11 import Message, MessageEvent, MessageSegment
 from nonebot.adapters.onebot.v11.exception import ActionFailed
 from nonebot.matcher import current_event
 
-from .bridge import Bridge
+from .bridge import Bridge, lone_pictures
+
+MORE_PICTURES = "这条动态共 {n} 张图，我只发了第 1 张，其余的请看上面的详情链接"
+
+
+def first_picture_only(action: str, params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """对方发来每页只有一张图的合并转发卡片（Bison 推送动态时，正文之后的那些图）：改成只发第一张，附上一共几张。
+
+    官方一侧没有合并转发卡片，原样照发就是一张图一条消息，在群里刷屏。其他调用原样返回。
+    """
+    pictures = lone_pictures(params.get("messages")) if action.endswith("_forward_msg") else None
+    if pictures is None:
+        return action, params
+    message = [plain(pictures[0]), {"type": "text", "data": {"text": MORE_PICTURES.format(n=len(pictures))}}]
+    rest = {key: value for key, value in params.items() if key != "messages"}
+    return action.removesuffix("_forward_msg") + "_msg", {**rest, "message": message}
 
 
 def plain(value: Any) -> Any:
@@ -102,6 +117,10 @@ class Relay:
             if bridge is None:
                 raise ActionFailed(status="failed", retcode=1400, msg="the official bot is not connected", wording="官方机器人未连接")
             params = frame.get("params") or {}
+            asked_for = action
+            action, params = first_picture_only(action, params)
+            if action != asked_for:
+                logger.info(f"official bridge relay: {asked_for} of pictures only, sent as its first picture")
             # 对方（例如 Bison）回答群里成员的指令时，机器人这边没有“正在处理的消息”，只能主动发：
             # 不让主动发言的群就收不到。刚转过去的那条成员消息还新鲜，就当作在回答它（挂在它上面回复）。
             asked = self._asked.get(int(params.get("group_id") or 0)) if action.startswith("send_") else None

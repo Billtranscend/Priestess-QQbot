@@ -203,6 +203,20 @@ def as_message(value: Any) -> Message:
     return out
 
 
+def lone_pictures(messages: Any) -> list[MessageSegment] | None:
+    """每一页都恰好是一张图片（空白文字不算）的合并转发卡片，至少两页：返回这些图片消息段；其他卡片返回 None。"""
+    pictures: list[MessageSegment] = []
+    for node in as_message(messages):
+        content = node.data.get("content") if node.type == "node" else None
+        if content is None:
+            return None
+        parts = [seg for seg in as_message(content) if not (seg.type == "text" and not str(seg.data.get("text", "")).strip())]
+        if len(parts) != 1 or parts[0].type != "image":
+            return None
+        pictures.append(parts[0])
+    return pictures if len(pictures) > 1 else None
+
+
 _current: contextvars.ContextVar["Inbound | None"] = contextvars.ContextVar("official_bridge_inbound", default=None)
 
 
@@ -1436,23 +1450,17 @@ class Bridge:
         return {"message_id": first, "forward_id": "", "res_id": ""}
 
     def _lone_pictures(self, messages: Any) -> list[bytes] | None:
-        """每一页都恰好是一张这里存着的图片的卡片，返回这些图片；其他卡片返回 None。"""
+        """每一页都恰好是一张这里存着的图片的卡片，返回这些图片；其他卡片（或图片只有网址的）返回 None。"""
         pictures: list[bytes] = []
-        for node in as_message(messages):
-            content = node.data.get("content") if node.type == "node" else None
-            if content is None:
-                return None
-            parts = [seg for seg in as_message(content) if not (seg.type == "text" and not str(seg.data.get("text", "")).strip())]
-            if len(parts) != 1 or parts[0].type != "image":
-                return None
+        for seg in lone_pictures(messages) or []:
             try:
-                blob, _ = self._read_file(parts[0].data.get("file") or parts[0].data.get("url"))
+                blob, _ = self._read_file(seg.data.get("file") or seg.data.get("url"))
             except ActionFailed:
                 return None
             if blob is None:
                 return None
             pictures.append(blob)
-        return pictures if len(pictures) > 1 else None
+        return pictures or None
 
     async def api_send_group_forward_msg(self, group_id: Any, messages: Any = None, **_: Any) -> dict:
         return await self._forward(GROUP, self._group(group_id), messages)
