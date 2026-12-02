@@ -26,7 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
 import plugins.skland_activity as activity
-from plugins.endfield_wiki.data import split_stage_name
+from plugins.endfield_wiki.data import TIERS, split_stage_name
 from plugins.skland_activity.status import RecordError, Unreadable, signed_get
 from plugins.skland_away import paused_owners
 from plugins.skland_roles import default_role, member_roles, owner_id_of
@@ -479,22 +479,50 @@ def _log_once(key: str, line: str) -> None:
         logger.info(line)
 
 
+LEVEL_FIELDS = ("difficultyLevel", "level", "difficulty")  # dungeons 里的级别要是没写在关卡名里，可能单独写在这几个字段
+
+
+def _dungeons(group: dict) -> list[tuple[dict, str]]:
+    """一组里的关卡和它的难度：normalDungeon 是普通、hardDungeon 是苦难；分级的丰碑（暴君武装）是 dungeons 列表，
+    一级一个，难度为空，级别从关卡名（或级别字段）读。"""
+    pairs = [(group.get(field), difficulty) for field, difficulty in (("normalDungeon", "普通"), ("hardDungeon", "苦难"))]
+    pairs += [(dungeon, "") for dungeon in group.get("dungeons") or []]
+    return [(dungeon, difficulty) for dungeon, difficulty in pairs if isinstance(dungeon, dict) and dungeon]
+
+
+def _stage_key(name: str, group: dict, dungeon: dict, difficulty: str) -> tuple[str, str]:
+    """(关卡, 难度或级别)。级别先看关卡名末尾（「凶行揭明·三位一体Ⅷ」），没写的看级别字段，关卡就用这一组的名字。"""
+    raw = str(dungeon.get("name") or "")
+    stage, tier = split_stage_name(raw)
+    if tier or difficulty:
+        return stage, tier or difficulty
+    for field in LEVEL_FIELDS:
+        value = dungeon.get(field)
+        if str(value).isdigit() and 1 <= int(value) <= len(TIERS):
+            _log_once(f"level:{name}", f"War Echoes: monument {name!r}: levels read from {field!r}; stage fields {sorted(dungeon)}")
+            return str(group.get("name") or stage), TIERS[int(value) - 1]
+    _log_once(f"nolevel:{name}", f"War Echoes: monument {name!r}: a stage in 'dungeons' has no level; stage fields {sorted(dungeon)}")
+    return stage, ""
+
+
 def _extract_monument(indie_hard: dict) -> dict:
     """影拓丰碑的最佳通关记录，键为 "关卡|普通" / "关卡|苦难"；分级的丰碑是 "关卡|Ⅷ" 这样的级别。"""
     records = {}
     for series in indie_hard.get("indieHardGroups", []):
         name = str(series.get("name", ""))
         groups = [group for group in series.get("dungeonGroups") or [] if isinstance(group, dict)]
-        if not any(group.get("normalDungeon") or group.get("hardDungeon") for group in groups):  # 森空岛换了写法：记下字段名（只有游戏数据）
+        if not any(_dungeons(group) for group in groups):  # 森空岛换了写法：记下字段名（只有游戏数据）
             _log_once(f"shape:{name}", f"War Echoes: monument {name!r} has no readable stages; fields {sorted(series)}, first group {sorted(groups[0]) if groups else []}")
         read: dict[str, str] = {}  # 记录键 -> 读出它的关卡名
         for group in groups:
-            for field, difficulty in (("normalDungeon", "普通"), ("hardDungeon", "苦难")):
-                dungeon = group.get(field) or {}
+            for dungeon, difficulty in _dungeons(group):
                 best = dungeon.get("bestRecord") or {}
                 raw = str(dungeon.get("name") or "")
-                stage, tier = split_stage_name(raw)
-                key = f"{stage}|{tier or difficulty}"
+                stage, level = _stage_key(name, group, dungeon, difficulty)
+                if not level:
+                    continue
+                tier = "" if level == difficulty else level
+                key = f"{stage}|{level}"
                 if raw and read.setdefault(key, raw) != raw:  # 两个关卡读成了同一个键：森空岛的级别写法和资料库不同
                     _log_once(f"same:{name}|{key}", f"War Echoes: monument {name!r}: {read[key]!r} and {raw!r} are both read as {key!r}")
                 if tier:  # 分级的丰碑：每关记一次名字是怎么读的，好和资料库核对
@@ -518,7 +546,7 @@ def extract_layout(indie_hard: dict) -> dict:
     monument: list[dict] = []
     for series in indie_hard.get("indieHardGroups", []):
         stages = [
-            split_stage_name(str((group.get("normalDungeon") or group.get("hardDungeon") or {}).get("name") or ""))[0]
+            _stage_key(str(series.get("name", "")), group, *(_dungeons(group) or [({}, "普通")])[0])[0]
             for group in series.get("dungeonGroups") or []
             if isinstance(group, dict)
         ]

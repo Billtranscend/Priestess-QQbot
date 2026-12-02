@@ -166,14 +166,29 @@ def _without(text: str, mentions: dict[str, str]) -> str:
     return text
 
 
-def _names_asker() -> bool:
-    """插件可以在元数据里写 extra={"mention_asker": False}：它回答指令时不点名提问的成员。"""
+def _plugin_extra(flag: str, default: bool) -> bool:
+    """正在回答的插件在元数据 extra 里写的开关。"""
     try:
         plugin = current_matcher.get().plugin
     except LookupError:
-        return True
+        return default
     meta = plugin.metadata if plugin is not None else None
-    return bool((meta.extra if meta is not None else {}).get("mention_asker", True))
+    return bool((meta.extra if meta is not None else {}).get(flag, default))
+
+
+def _names_asker() -> bool:
+    """插件可以在元数据里写 extra={"mention_asker": False}：它回答指令时不点名提问的成员。"""
+    return _plugin_extra("mention_asker", True)
+
+
+def _quotes_question() -> bool:
+    """extra={"quote_question": True}：引用正在回答的那条消息时，用平台的真引用，不改成点名。"""
+    return _plugin_extra("quote_question", False)
+
+
+def _passive_only() -> bool:
+    """extra={"passive_only": True}：挂不上正在回答的那条消息（过了时限、次数用完、平台拒绝）就不发，绝不改成主动消息。"""
+    return _plugin_extra("passive_only", False)
 
 
 def with_mentions(text: str, mentions: dict[str, str]) -> str:
@@ -568,7 +583,8 @@ class Bridge:
                 time=self._timestamp(event.timestamp), self_id=self.self_id, post_type="message", sub_type="normal",
                 user_id=uid, message_type="group", group_id=gid, font=0, to_me=False,
             )
-            sender = dict(user_id=uid, nickname=author.username or card or str(uid), card=card, role=author.member_role)
+            sender = dict(user_id=uid, nickname=author.username or card or str(uid), card=card, role=author.member_role,
+                          bot=bool(getattr(author, "bot", False)))  # 发言的是不是别的机器人（平台给的标记；OneBot 没有这一项）
             summary = {**fields, "sender": sender}
             fields["sender"] = Sender(**sender)
             mid = self.ledger.add(Record(GROUP, group_openid, [event.id], self._ref_idx(event), summary))
@@ -829,7 +845,8 @@ class Bridge:
             if first.reply_to is None and first.lead is None and self._first_answer(group_openid) is not None:
                 self._name(first, int(uid), group_openid)  # 插件没说回复谁：指令的第一条回复点出提问的成员
             return
-        if self._about_others(event):
+        quote = _quotes_question()
+        if self._about_others(event) or quote:
             copy = _current.get()
             if copy is None:
                 # 由另一个机器人听到：平台上的副本是该成员发出指令之后的那条消息（有多条时取文字相同的），
@@ -842,6 +859,9 @@ class Bridge:
                     copy.taken_for = mid  # 一个副本只代表一条消息：该成员的下一条指令是另一条
             if self.ledger.get(mid) is not None or (copy is not None and copy.ref_idx):
                 first.quote_ref = copy.ref_idx if copy is not None else None
+                return
+            if quote:  # 要真引用却引用不了：不引用、也不点名
+                first.reply_to = None
                 return
         first.reply_to = None  # 没有可引用的（或不涉及别人）：直接点出这位成员
         if first.lead is None:
@@ -1066,8 +1086,12 @@ class Bridge:
                         inbound.used += 1
             return await deliver(payload, **(inbound.attachment() if inbound else {}))
 
+        strict = _passive_only()
+
         async def attempt(payload: dict[str, Any]):
             inbound = self._pick_inbound(kind, openid)
+            if strict and inbound is not _current.get():
+                inbound = None  # 只许被动回复：只认正在回答的这一条，不去挂这位成员别的消息
             _was_reply.set(inbound is not None)
             if inbound is not None:
                 inbound.used += 1
@@ -1086,12 +1110,19 @@ class Bridge:
                     if not isinstance(e, QQActionFailed):
                         # 网络超时、送审中：消息可能已经发出去了。再主动发一遍会重复，交给调用方当作失败
                         raise
+                    if strict and "message_reference" in payload:
+                        raise  # 只许被动回复：引用被拒先不把这条记成用完，外层去掉引用、用下一个序号再挂同一条试一次
                     if inbound.kind != kind:
                         inbound.private_refused = True  # 用私聊回复群消息被拒：这条消息不再试私聊，群里照常能回复
                     else:
                         inbound.used = PASSIVE[kind][1]  # 平台拒绝了这次回复：这条消息不能再回复了
-                    logger.info(f"official bridge: passive reply refused ({getattr(e, 'code', type(e).__name__)}) {age}s after the message, sending unprompted")
+                    if strict:
+                        logger.info(f"official bridge: passive reply refused ({getattr(e, 'code', type(e).__name__)}) {age}s after the message; not sent (passive only)")
+                    else:
+                        logger.info(f"official bridge: passive reply refused ({getattr(e, 'code', type(e).__name__)}) {age}s after the message, sending unprompted")
             _was_reply.set(False)
+            if strict:
+                raise ActionFailed(status="failed", retcode=1400, msg="only a passive reply was allowed", wording="这条消息已经不能回复，按要求不改成主动消息")
             await self._pace(kind, openid)
             return await send_as(payload, None)
 
@@ -1099,11 +1130,14 @@ class Bridge:
             result = await attempt(body)
         except Exception as e:
             retry = dict(body)
+            if strict and getattr(e, "code", None) == URL_REFUSED:
+                raise  # 只许被动回复的插件：网址被拒就算发不出去，不改写了再发
             if getattr(e, "code", None) == URL_REFUSED and retry.get("content"):
                 # 网址会被直接拒收：消息改成不带链接的网址也能看懂。
                 retry["content"] = _URL.sub(lambda m: re.sub(r"^https?://", "", m.group(0)).replace(".", "。"), retry["content"])
-            elif "message_reference" in retry:
-                logger.info(f"official bridge: an answer with a quote was refused ({getattr(e, 'code', None) or type(e).__name__}); sent without the quote")
+            elif "message_reference" in retry and isinstance(e, QQActionFailed):
+                # 只在平台明确拒绝时才去掉引用重发；超时、网络错误算失败（消息可能已经发出去了，重发会重复）
+                logger.info(f"official bridge: an answer with a quote was refused ({getattr(e, 'code', None) or type(e).__name__}); trying without the quote")
                 retry.pop("message_reference")
             else:
                 raise
@@ -1137,6 +1171,10 @@ class Bridge:
                 # 不允许机器人主动发言的群只接受对平台投递的消息的回复。原机器人还在时，其余的经它发出，
                 # 免得原机器人听到的指令没人回应。
                 # 官方一侧的其他故障（机器人被下架、API 连不上）也一样：有回复比由哪个机器人回复更重要。
+                if _passive_only():
+                    if isinstance(e, _Muted):  # 只许被动回复：不交给原机器人代发，按平台的拒收码报出
+                        raise ActionFailed(status="failed", retcode=UNPROMPTED_REFUSED, msg="the group does not let the bot speak unprompted", wording="本群未允许机器人主动发言") from None
+                    raise  # 只许被动回复：也不交给原机器人代发
                 row = self.idmap.group_by_openid(openid) if kind == GROUP else None
                 if row is not None and getattr(e, "code", None) == UNPROMPTED_REFUSED:
                     self.idmap.set_group_muted(openid, True)
