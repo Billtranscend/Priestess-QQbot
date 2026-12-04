@@ -17,8 +17,8 @@ from pathlib import Path
 # 这些域名的图片按游戏内 id（角色、武器、物品、卡池横幅）固定不变；超过 MAX_AGE 后重新拉取
 HOSTS = ("web.hycdn.cn", "bbs.hycdn.cn", "endfieldtools.dev", "torappu.prts.wiki", "media.prts.wiki", "data.akedata.wiki")
 URL_RE = re.compile(r"^https?://(?:" + "|".join(re.escape(h) for h in HOSTS) + r")/")
-MAX_AGE = 7 * 24 * 3600  # 比这更旧的副本会重新下载（上游换了图，一周内就能显示出来）
-PRUNE_AGE = 30 * 24 * 3600  # 这么久没用过的副本在启动时删除
+MAX_AGE = 30 * 24 * 3600  # 比这更旧的副本会重新下载（新图是新地址，用到就下；这里只管同一地址换了图，一个月内跟上）
+PRUNE_AGE = 60 * 24 * 3600  # 这么久没用过的副本在启动时删除
 TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif", "image/svg+xml": ".svg"}
 FETCH_TIMEOUT_MS = 20000
 

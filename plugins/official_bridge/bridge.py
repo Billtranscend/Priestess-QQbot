@@ -515,6 +515,7 @@ class Bridge:
 
         在见过的消息里查找被引用的消息；查不到的（比本次运行更早，或索引方式不同）就用事件里带的
         副本重建，这样无论哪种情况 `event.reply` 都有文字和图片。
+        每条引用记一行 INFO（不记文字和编号）：按索引找没找到、副本怎么用的、记录上被引用的是谁。
         """
         scene = getattr(event, "message_scene", None)
         ref = next((item[len("ref_msg_idx=") :] for item in getattr(scene, "ext", None) or [] if item.startswith("ref_msg_idx=")), None)
@@ -523,13 +524,17 @@ class Bridge:
             return None
         mid = self.ledger.by_ref(ref)
         kinds = [str(getattr(a, "content_type", "")) for e in elements for a in (getattr(e, "attachments", None) or [])]
-        logger.debug(f"official bridge: a message quotes another ({'seen before' if mid is not None else 'not seen before'}; {len(elements)} quoted part(s), attachments {kinds})")
+        found = "found" if mid is not None else "not found" if ref else "none given"
+        copy = "not used" if elements else "none"
         if mid is None and elements:
             element = elements[0]
             mid = self.ledger.by_ref(getattr(element, "msg_idx", None))
+            copy = "found by its own index"
             if mid is None:
                 author = getattr(element, "author", None)
                 author_openid = getattr(author, "member_openid", None) or getattr(author, "user_openid", None) or getattr(author, "id", None)
+                copy = (f"rebuilt (bot flag {'yes' if getattr(author, 'bot', False) else 'no'}, author openid {'present' if author_openid else 'missing'}, "
+                        f"its index {'is' if ref and getattr(element, 'msg_idx', None) == ref else 'is not'} the quoted one)")
                 if getattr(author, "bot", False) or not author_openid:
                     uid = self.self_id if getattr(author, "bot", False) else 0
                 else:
@@ -544,6 +549,11 @@ class Bridge:
                 )
                 mid = self.ledger.add(Record(kind, openid, [], getattr(element, "msg_idx", None) or ref, summary))
                 summary.update(message_id=mid, real_id=mid)
+        record = self.ledger.get(mid) if mid is not None else None
+        author_id = ((record.event or {}).get("sender") or {}).get("user_id") if record is not None else None
+        who = "nothing" if record is None else "the bot" if str(author_id) == str(self.self_id) else "a member" if author_id else "nobody known"
+        logger.info(f"official bridge: a message quotes another (by ref: {found}; event copy: {copy}; on record as {who}; "
+                    f"{len(elements)} quoted part(s), attachments {kinds})")
         return MessageSegment.reply(mid) if mid is not None else None
 
     @staticmethod

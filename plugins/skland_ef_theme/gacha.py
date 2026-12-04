@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -574,6 +575,24 @@ async def ef_gacha_history_handler(user_session: UserSession, *args, **kwargs) -
 
 
 _created: dict[tuple[int, str], float] = {}  # 角色 → 建号时间（不会变，取到一次就记住）
+AVATAR_TTL = 1800  # 秒：取到的头像这么久之内接着用（看完一个卡池接着看下一个，不再取角色卡）
+_avatars: dict[tuple[int, str], tuple[str, float]] = {}  # 角色 → （头像，取到时的 time.monotonic()）
+
+
+async def _avatar_of(role_card, key: tuple[int, str], fresh: bool = False) -> tuple[str, float | None]:
+    """（头像，建号时间）：AVATAR_TTL 秒内取到过头像就接着用，没有（或 fresh）才取角色卡。日志记这次是取的还是接着用的。"""
+    now = time.monotonic()
+    kept = _avatars.get(key)
+    if not fresh and kept is not None and now - kept[1] < AVATAR_TTL:
+        logger.info(f"Endfield gacha: avatar reused ({int(now - kept[1])} s old)")
+        return kept[0], _created.get(key)
+    avatar_url, created = await role_card()
+    logger.info(f"Endfield gacha: avatar fetched in {time.monotonic() - now:.1f} s" + ("" if avatar_url else " (none)"))
+    if avatar_url:
+        for old in [k for k, (_, at) in _avatars.items() if now - at >= AVATAR_TTL]:
+            del _avatars[old]
+        _avatars[key] = (avatar_url, time.monotonic())
+    return avatar_url, created
 
 
 async def _role_card(session, credentials: CredentialState, account: tuple[int, int], remote_user_id: str, role_id: str, server_id: str, character_id: int) -> tuple[str, float | None]:
@@ -670,8 +689,10 @@ async def _ef_gacha_history(
     # 小黑盒提醒只对看自己记录的人说，还没说满次数时要看建号时间（角色卡上，取到过就记着）
     hinting = not target.available and earliest is not None and not imported and heybox_hints_left(character_id)
     role_card = functools.partial(_role_card, session, credentials, (account_id, owner_id), remote_user_id, role_id, server_id, character_id)
-    created = _created.get((character_id, role_id))
-    card = await role_card() if not menu or (hinting and created is None) else None
+    key = (character_id, role_id)
+    created = _created.get(key)
+    # 菜单只为提醒的建号时间取角色卡（那时现取）；画卡池页时头像 AVATAR_TTL 秒内取过就接着用
+    card = await _avatar_of(role_card, key, fresh=menu) if not menu or (hinting and created is None) else None
     avatar_url, created = card or ("", created)
     hint = heybox_hint(earliest, imported, "endfield", created, character_id) if hinting else ""
     role = f" 角色{role_index}" if role_index is not None else ""
@@ -685,7 +706,7 @@ async def _ef_gacha_history(
             return
         kind = kinds[0] if kinds else None  # 按钮被拒绝了：画第一类，其他类在下面用文字列出
         if card is None and kinds:
-            avatar_url, _ = await role_card()
+            avatar_url, _ = await _avatar_of(role_card, key)
     await _pool_marks(gacha_data, server_id)
     skland_limited.mark(gacha_data.limited_pools)
     pages, kinds = await render_kinds(gacha_data, avatar_url=avatar_url, nickname=nickname, role_id=role_id, **span, kind=kind)
