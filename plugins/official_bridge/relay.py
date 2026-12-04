@@ -19,7 +19,7 @@ from nonebot.adapters.onebot.v11 import Message, MessageEvent, MessageSegment
 from nonebot.adapters.onebot.v11.exception import ActionFailed
 from nonebot.matcher import current_event
 
-from .bridge import Bridge, lone_pictures
+from .bridge import Bridge, from_relay, lone_pictures
 
 MORE_PICTURES = "这条动态共 {n} 张图，我只发了第 1 张，其余的请看上面的详情链接"
 
@@ -61,6 +61,11 @@ def wire(event: Any) -> dict[str, Any]:
 
 
 ANSWER_WINDOW = 30  # 秒：对方在成员消息之后这么久之内发到同一个群的，当作回答那条消息
+NOT_FORWARDED = ("/echo",)  # Bison 自带的 echo：@机器人 发 /echo 加任意文字或图片，官方号就照着发出去
+
+
+def not_forwarded(event: Any) -> bool:
+    return isinstance(event, MessageEvent) and event.original_message.extract_plain_text().lstrip().startswith(NOT_FORWARDED)
 
 
 class Relay:
@@ -90,6 +95,9 @@ class Relay:
         self._tasks = []
 
     def forward(self, payload: dict[str, Any], event: Any = None) -> None:
+        if not_forwarded(event):
+            logger.info("official bridge relay: an /echo not forwarded")
+            return
         if isinstance(event, MessageEvent) and getattr(event, "group_id", None):  # 对方很可能就是在回答这条
             self._asked[int(event.group_id)] = (time.monotonic(), event)
             while len(self._asked) > 200:
@@ -122,12 +130,15 @@ class Relay:
             if action != asked_for:
                 logger.info(f"official bridge relay: {asked_for} of pictures only, sent as its first picture")
             # 对方（例如 Bison）回答群里成员的指令时，机器人这边没有“正在处理的消息”，只能主动发：
-            # 不让主动发言的群就收不到。刚转过去的那条成员消息还新鲜，就当作在回答它（挂在它上面回复）。
+            # 不让主动发言的群就收不到。刚转过去的那条成员消息还新鲜，就当作在回答它（挂在它上面回复），
+            # 但不点名他：同一时间到的也可能是和他无关的推送（from_relay）。
             asked = self._asked.get(int(params.get("group_id") or 0)) if action.startswith("send_") else None
             token = current_event.set(asked[1]) if asked and time.monotonic() - asked[0] < ANSWER_WINDOW else None
+            relayed = from_relay.set(True)
             try:
                 data = await bridge.adapter._call_api(bridge.bot, action, **params)
             finally:
+                from_relay.reset(relayed)
                 if token is not None:
                     current_event.reset(token)
             reply = {"status": "ok", "retcode": 0, "data": data, "echo": echo}

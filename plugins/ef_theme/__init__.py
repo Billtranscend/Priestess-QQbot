@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 FONT_DIR = Path(__file__).with_name("fonts")
@@ -86,6 +87,7 @@ body.ef { font-family: var(--ef-cjk); color: var(--ef-ink); background-color: va
 
 PAGE_SCALE = 1.25  # 通过 render_page 渲染的页面的设备缩放比例
 PAGE_QUALITY = 65
+SHOT_TIMEOUT = 30_000  # 毫秒：等图片和截图各自的上限
 WEBP_MAX_SIDE = 16383  # 格式上限
 
 
@@ -112,17 +114,44 @@ def to_webp(data: bytes, quality: int = 55, scale: float = 1, *, tall_height: in
     return out.getvalue()
 
 
+_READY = """async () => {
+  await document.fonts.ready;
+  await Promise.all(Array.from(document.images, image => image.complete || new Promise(resolve => {
+    image.addEventListener("load", resolve, { once: true });
+    image.addEventListener("error", resolve, { once: true });
+  })));
+}"""
+
+
+async def wait_ready(page, timeout: float | None = SHOT_TIMEOUT) -> None:
+    """等字体和每张图片加载完（timeout 为毫秒）。
+
+    即上游 readiness="resources" 那段脚本去掉 image.decode()：调了它，个别图片的像素会和 networkidle 截出的不同。
+    """
+    waiter = page.evaluate(_READY)
+    await (waiter if timeout is None else asyncio.wait_for(waiter, timeout / 1000))
+
+
+async def screenshot(html: str, width: int, *, height: int = 800, scale: float = PAGE_SCALE, template_path: str | None = None) -> bytes:
+    """整页截图（PNG）：load 之后等字体和图片（wait_ready）就截。
+
+    不用 networkidle：它要在最后一个请求结束后再空等 500 毫秒，截出的图并无不同。
+    """
+    from nonebot_plugin_htmlrender import data_source  # 和 html_to_pic 同一个开页函数，render_image_cache 总会换上带缓存的
+
+    async with data_source.get_new_page(scale, viewport={"width": width, "height": height}) as page:
+        await page.goto(template_path or Path.cwd().as_uri())  # file:// 页面才能加载本地字体和图片
+        await page.set_content(html, wait_until="load")
+        await wait_ready(page)
+        return await page.screenshot(full_page=True, type="png", timeout=SHOT_TIMEOUT)
+
+
 async def render_page(html: str, width: int, *, height: int = 800, scale: float = PAGE_SCALE, quality: int = PAGE_QUALITY, template_path: str | None = None) -> bytes:
-    """用 htmlrender 截图页面，返回 WebP。
+    """截图页面，返回 WebP。
 
     以一张干员卡实测：1x 的 JPEG q85 为 380 KB；这里的设置（1.25x、q65）约 210 KB，而且更清晰。
     """
-    import asyncio
-
-    from nonebot_plugin_htmlrender import html_to_pic
-
-    extra = {"template_path": template_path} if template_path else {}
-    image = await html_to_pic(html, type="png", device_scale_factor=scale, viewport={"width": width, "height": height}, **extra)
+    image = await screenshot(html, width, height=height, scale=scale, template_path=template_path)
     return await asyncio.to_thread(to_webp, image, quality)
 
 

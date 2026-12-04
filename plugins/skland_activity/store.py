@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -29,21 +28,27 @@ CREATE TABLE IF NOT EXISTS commands (number TEXT NOT NULL, game TEXT NOT NULL, d
 class Store:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._db: sqlite3.Connection | None = None
 
     def _connect(self) -> sqlite3.Connection:
-        new = not self.path.exists()
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        db = sqlite3.connect(self.path, timeout=5)
-        if new:
-            self.path.chmod(0o600)
-        db.executescript(SCHEMA)
-        return db
+        """一直开着的一个连接，第一次用时打开。WAL 加 synchronous=FULL：每次提交都先落盘再返回，落盘次数比回滚日志少。"""
+        if self._db is None:
+            new = not self.path.exists()
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            db = sqlite3.connect(self.path, timeout=5)
+            if new:
+                self.path.chmod(0o600)
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=FULL")
+            db.executescript(SCHEMA)
+            self._db = db
+        return self._db
 
     def seen(self, game: str, role: int, status: Status | None, now: float) -> None:
         """这一晚读到了这个角色的状态；status 为 None 是没读到：什么都不记（没读到的不算读过的天数）。"""
         if status is None:
             return
-        with closing(self._connect()) as db, db:
+        with self._connect() as db:
             db.execute("INSERT INTO roles (role, game, first_read) VALUES (?, ?, ?) ON CONFLICT (role) DO NOTHING", (role, game, now))
             db.execute("UPDATE roles SET read_at = ?, last_online = ? WHERE role = ?", (now, status.last_online, role))
             if status.spent is not None:
@@ -51,7 +56,7 @@ class Store:
                            (role, day_of(status.last_online).isoformat(), int(status.spent)))
 
     def command(self, number: str, game: str, now: float) -> None:
-        with closing(self._connect()) as db, db:
+        with self._connect() as db:
             db.execute("INSERT OR IGNORE INTO commands VALUES (?, ?, ?)", (number, game, day_of(now).isoformat()))
 
     def member(self, game: str, roles: list[int], numbers: list[str], now: float, fresh: dict[int, Status | None] | None = None) -> Member:
@@ -60,13 +65,13 @@ class Store:
         fresh 是这一晚刚读到的状态（每个角色一项，没读到为 None）；不给时用存着的、FRESH 以内读到的。
         有角色这一晚没有状态时 last_online 为 None：当作在线过。"""
         since = (day_of(now) - timedelta(days=max(SANITY_WINDOW, COMMAND_WINDOW))).isoformat()
-        with closing(self._connect()) as db:
-            marks = ",".join("?" * len(roles))
-            rows = db.execute(f"SELECT role, first_read, read_at, last_online FROM roles WHERE role IN ({marks})", roles).fetchall() if roles else []
-            spent = db.execute(f"SELECT DISTINCT day FROM sanity WHERE role IN ({marks}) AND spent = 1 AND day >= ?", (*roles, since)).fetchall() if roles else []
-            numbers_marks = ",".join("?" * len(numbers))
-            used = db.execute(f"SELECT DISTINCT day FROM commands WHERE game = ? AND number IN ({numbers_marks}) AND day >= ?",
-                              (game, *numbers, since)).fetchall() if numbers else []
+        db = self._connect()
+        marks = ",".join("?" * len(roles))
+        rows = db.execute(f"SELECT role, first_read, read_at, last_online FROM roles WHERE role IN ({marks})", roles).fetchall() if roles else []
+        spent = db.execute(f"SELECT DISTINCT day FROM sanity WHERE role IN ({marks}) AND spent = 1 AND day >= ?", (*roles, since)).fetchall() if roles else []
+        numbers_marks = ",".join("?" * len(numbers))
+        used = db.execute(f"SELECT DISTINCT day FROM commands WHERE game = ? AND number IN ({numbers_marks}) AND day >= ?",
+                          (game, *numbers, since)).fetchall() if numbers else []
         if fresh is None:
             known = {role: last for role, _, read_at, last in rows if read_at is not None and now - read_at <= FRESH and last is not None}
             latest = [known.get(role) for role in roles]
@@ -80,7 +85,7 @@ class Store:
     def prune(self, alive: set[int], now: float) -> int:
         """删掉不再绑定的角色和 KEEP_DAYS 天以前的理智、指令记录；返回删掉的角色数。alive 为空时不删角色（多半是没读到）。"""
         cutoff = (day_of(now) - timedelta(days=KEEP_DAYS)).isoformat()
-        with closing(self._connect()) as db, db:
+        with self._connect() as db:
             gone = [role for role, in db.execute("SELECT role FROM roles") if role not in alive] if alive else []
             db.executemany("DELETE FROM roles WHERE role = ?", [(role,) for role in gone])
             db.executemany("DELETE FROM sanity WHERE role = ?", [(role,) for role in gone])

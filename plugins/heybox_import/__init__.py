@@ -306,12 +306,13 @@ def _endfield_official(*columns):
     return select(*columns).join(Character, Character.id == GachaRecord.character_id).where(Character.app_code == "endfield", GachaRecord.pos >= 0)
 
 
-async def _known_names(session) -> tuple[dict[tuple[str, str], str], dict[str, str]]:
-    """从数据库里所有官方行学到的 (item_type, name) -> 物品 id，以及 pool_id -> 卡池名称。"""
+async def _known_names(session, rows: list[dict]) -> tuple[dict[tuple[str, str], str], dict[str, str]]:
+    """从所有成员的官方行学到的 (item_type, name) -> 物品 id，以及 pool_id -> 卡池名称；只查 rows 里用到的名字和卡池。"""
     ids = {
         (item_type, name): item_id
         for item_type, name, item_id in await session.execute(
             _endfield_official(GachaRecord.item_type, GachaRecord.char_name, GachaRecord.char_id)
+            .where(GachaRecord.char_name.in_({row["name"] for row in rows}))
             .group_by(GachaRecord.item_type, GachaRecord.char_name, GachaRecord.char_id)
         )
         if item_id
@@ -328,6 +329,7 @@ async def _known_names(session) -> tuple[dict[tuple[str, str], str], dict[str, s
     pools = dict(
         (await session.execute(
             _endfield_official(GachaRecord.pool_id, func.max(GachaRecord.pool_name))
+            .where(GachaRecord.pool_id.in_({row["pool_id"] for row in rows}))
             .group_by(GachaRecord.pool_id)
         )).all()
     )
@@ -398,7 +400,7 @@ async def _rows(session, character, plan: Plan) -> list[dict]:
         return []
     if character.app_code == "arknights":
         return await _ark_rows(session, character, plan)
-    ids, pool_names = await _known_names(session)
+    ids, pool_names = await _known_names(session, plan.rows)
     return [
         {
             "character_id": character.id,
@@ -519,12 +521,17 @@ def _schedule_reconcile(character_id: int, delay: float = RECONCILE_DELAY) -> No
     task.add_done_callback(_reconciling.discard)
 
 
+def official_rows_added(character_id: int) -> None:
+    """这个角色存进了新的官方行（上游的 ORM 保存、/zmd抽卡记录更新）：稍后按快照重建导入的行。每晚同步由下面的监听者处理。"""
+    if character_id not in _due:
+        with contextlib.suppress(Exception):
+            _schedule_reconcile(character_id)
+
+
 @event.listens_for(GachaRecord, "after_insert")
 def _official_row_added(mapper, connection, target) -> None:
-    """/zmd抽卡记录更新 通过 ORM 保存新行；每晚同步由下面的监听者处理。"""
-    if (target.pos or 0) >= 0 and target.character_id is not None and target.character_id not in _due:
-        with contextlib.suppress(Exception):
-            _schedule_reconcile(target.character_id)
+    if (target.pos or 0) >= 0 and target.character_id is not None:
+        official_rows_added(target.character_id)
 
 
 async def _after_official_sync(owner_id: int, status: str, records: int, final: bool, app_code: str = "endfield") -> None:

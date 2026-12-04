@@ -425,26 +425,25 @@ async def ensure_defaults(session, owner_ids: list[int] | None = None) -> int:
 
     上游只在某个游戏绑定第一个角色时才自己选默认角色。默认角色随角色一起消失时（上面被移除，
     或者在 0.7.2 迁移中两个角色都标成默认而丢失），成员的指令就会要求先 `sk char set`。
+    一次查出所有还缺默认角色的（成员, 游戏）的候选角色，每组取排在最前的一个。
     """
-    owners = owner_ids if owner_ids is not None else list(await session.scalars(select(SkUser.owner_id).distinct()))
-    fixed = 0
-    for owner_id in owners:
-        have = set(await session.scalars(select(CharacterDefault.app_code).where(CharacterDefault.owner_id == owner_id)))
-        for app_code in CHECKED_APPS:
-            if app_code in have:
-                continue
-            role_id = await session.scalar(
-                select(Character.id)
-                .join(Character.account)
-                .where(SkUser.owner_id == owner_id, Character.app_code == app_code, Character.role_id != "")
-                .order_by(Character.is_skland_default.desc(), Character.id)
-                .limit(1)
-            )
-            if role_id is not None:
-                session.add(CharacterDefault(owner_id=owner_id, app_code=app_code, character_id=role_id))
-                fixed += 1
+    has_default = select(CharacterDefault.owner_id).where(CharacterDefault.owner_id == SkUser.owner_id, CharacterDefault.app_code == Character.app_code)
+    query = (
+        select(SkUser.owner_id, Character.app_code, Character.id)
+        .select_from(Character)
+        .join(Character.account)
+        .where(Character.app_code.in_(CHECKED_APPS), Character.role_id != "", ~has_default.exists())
+        .order_by(SkUser.owner_id, Character.app_code, Character.is_skland_default.desc(), Character.id)
+    )
+    if owner_ids is not None:
+        query = query.where(SkUser.owner_id.in_(owner_ids))
+    fixed: set[tuple[int, str]] = set()
+    for owner_id, app_code, role_id in await session.execute(query):
+        if (owner_id, app_code) not in fixed:
+            fixed.add((owner_id, app_code))
+            session.add(CharacterDefault(owner_id=owner_id, app_code=app_code, character_id=role_id))
     await session.flush()
-    return fixed
+    return len(fixed)
 
 
 _export_path: Path | None = None  # 这次运行的备份文件；预览时为 None，什么都不写

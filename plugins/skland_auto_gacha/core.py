@@ -19,6 +19,14 @@ def weekly_turn(owner_id: int, day: date) -> bool:
     return owner_id % 7 == day.toordinal() % 7
 
 
+FULL_CHECK_DAYS = 30  # 终末地完整核对的周期（天）
+
+
+def full_check_turn(owner_id: int, day: date) -> bool:
+    """终末地的完整核对：每个成员每 FULL_CHECK_DAYS 天轮到一天（按 owner_id 错开，从每周改过来时谁都不用等超过一个周期）。"""
+    return owner_id % FULL_CHECK_DAYS == day.toordinal() % FULL_CHECK_DAYS
+
+
 def login_expired(exc: BaseException) -> bool:
     """换取授权时森空岛明确说登录已过期：重新扫码之前不会好。限流、超时和其他环节的错误都不算。"""
     said = str(exc)
@@ -83,9 +91,11 @@ class Queue:
 
     @staticmethod
     def _enqueue(db, user_id, reason):
+        # 每晚的同步不顶掉还在排队或正在跑的绑定后同步：那一次照样读到最新记录，做完还要私聊通知成员
         db.execute("""INSERT INTO pending(user_id,generation,reason) VALUES (?,1,?)
             ON CONFLICT(user_id) DO UPDATE SET generation=generation+1,
-            reason=excluded.reason, attempts=0, due=0""", (user_id, reason))
+            reason=excluded.reason, attempts=0, due=0
+            WHERE NOT (pending.reason='bind' AND excluded.reason='daily')""", (user_id, reason))
 
     def enqueue(self, user_id: int, reason="bind"):
         with self.connection() as db:

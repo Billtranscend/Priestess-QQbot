@@ -2,6 +2,7 @@
 
 队列以成员（nonebot-plugin-user 的 id，即 `SkUser.owner_id`）为键。一项任务同步该成员绑定的
 每个森空岛账号下的每个终末地角色。登录已过期的成员不重试，之后每周只再试一次，重新扫码即恢复。
+/zmd抽卡记录更新 用 sync_role 同步一个角色，读法和存法与每晚相同。
 """
 from __future__ import annotations
 
@@ -10,10 +11,12 @@ import functools
 import re
 import hashlib
 import time
+from collections.abc import Awaitable, Callable, Container
 from datetime import datetime, timezone
 from importlib.metadata import version
 from pathlib import Path
 
+import httpx
 from nonebot import get_driver, logger, require
 from nonebot.plugin import PluginMetadata
 from apscheduler.triggers.cron import CronTrigger
@@ -26,28 +29,32 @@ require("nonebot_plugin_orm")
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import get_session
 from nonebot_plugin_skland.api import SklandAPI, SklandLoginAPI
+from nonebot_plugin_skland.exception import RequestException
 from nonebot_plugin_skland.model import SkUser, Character, GachaRecord
 from nonebot_plugin_skland.schemas import EndfieldPoolType
 from nonebot_plugin_skland.services import binding
 from nonebot_plugin_skland.services.gacha import get_all_ef_gacha_records
 
 
-from plugins.shared import begin_write, dialect_insert, retry_deadlock
+from plugins.shared import SSL_CONTEXT, begin_write, insert_new, retry_deadlock
 import plugins.skland_activity as activity
 from plugins.skland_away import paused_owners
 
-from .core import DAY_STARTS, Queue, TZ, login_expired, record_values, weekly_turn
+from .core import DAY_STARTS, FULL_CHECK_DAYS, Queue, TZ, full_check_turn, login_expired, record_values
 
 # 抽卡记录 API 每页 5 行，最新的在前。每晚把每个成员的全部记录读一遍，成员多时
 # 要十万次以上请求、8 小时以上，而新增的抽卡只有几百次。所以每个卡池从最新一页
 # 往回读，读到第一条已存的记录为止。一个角色的记录在所有卡池都读完后一次性保存，所以存下的
 # 始终是从最新往旧、连续完整的一段。
-# 兜底：每个成员每周有一天（weekly_turn）完整读一遍，读到的超出最新那一段的记录记为 `missed`。
+# 兜底：每个成员每 30 天有一天（full_check_turn）完整读一遍，读到的超出最新那一段的记录记为 `missed`（不为 0 时记 WARNING）。
 WORKERS = 10  # 同时同步的成员数：10 个时森空岛没有变慢，和明日方舟同步、竞速榜采集三项同时开也没有限流
 REQUEST_GAP = 2  # 同一个 worker 两个成员之间的秒数
+POOL_GAP = 0.5  # 每晚同步时同一个角色两个卡池之间的秒数
+
+Stored = dict[tuple[int, int], int | None]  # 一个角色已存的官方行：（时间，位置）→ 卡池期次
 
 
-def newest_stretch(records, known: set) -> list:
+def newest_stretch(records, known: Container) -> list:
     """第一条已存记录之前的行，最新的在前（增量读取返回的内容）。"""
     stretch = []
     for record in sorted(records, key=lambda r: r.seq_id_int, reverse=True):
@@ -57,11 +64,11 @@ def newest_stretch(records, known: set) -> list:
     return stretch
 
 
-async def new_ef_gacha_records(pool, server_id: str, role_token: str, known: set, fetch=None) -> list:
+async def new_ef_gacha_records(pool, server_id: str, role_token: str, known: Container, fetch=None) -> list:
     """从最新一页往回翻，直到某页含有已存的行（或记录到头）。
 
     下一页从这一页过滤前的最后一条往下读（page.next_seq）：一整页都是被上游过滤掉的非抽卡条目时
-    （寻访情报书、保底赠送的武器），照样翻到下一页，而不是当成到头了。
+    （寻访情报书、保底赠送的武器），照样翻到下一页，而不是当成到头了。游标不往下走时和上游的完整读取一样报错。
     """
     fetch = fetch or SklandAPI.get_ef_gacha_history
     found, seq_id = [], None
@@ -71,8 +78,10 @@ async def new_ef_gacha_records(pool, server_id: str, role_token: str, known: set
         fresh = [r for r in rows if (r.gacha_ts_sec, r.seq_id_int) not in known]
         found.extend(fresh)
         following = page.next_seq
-        if len(fresh) < len(rows) or not page.hasMore or not following or following == seq_id:
+        if len(fresh) < len(rows) or not page.hasMore or not following:
             return found
+        if seq_id is not None and int(following) >= int(seq_id):
+            raise RequestException("获取终末地抽卡记录失败：分页游标未前进")
         seq_id = following
 
 __plugin_meta__ = PluginMetadata(
@@ -113,6 +122,78 @@ def verify_upstream():
 
 
 verify_upstream()
+
+
+async def stored_rows(role_ids: list[int]) -> dict[int, Stored]:
+    """这些角色已存的官方行，按角色分开。"""
+    async with get_session() as session:
+        rows = (await session.execute(
+            select(GachaRecord.character_id, GachaRecord.gacha_ts, GachaRecord.pos, GachaRecord.pool_version)
+            .where(GachaRecord.character_id.in_(role_ids), GachaRecord.pos > 0))).all()
+    stored: dict[int, Stored] = {}
+    for character_id, gacha_ts, pos, pool_version in rows:
+        stored.setdefault(character_id, {})[(gacha_ts, pos)] = pool_version
+    return stored
+
+
+async def read_pools(read: Callable[[EndfieldPoolType], Awaitable[list]], gap: float) -> list[list]:
+    """每个卡池读一遍：gap 为 0 时同时读（成员在等，一个失败就停下其余的），否则一个接一个、每个之后等 gap 秒。"""
+    if gap:
+        pools = []
+        for pool in POOL_TYPES:
+            pools.append(await read(pool))
+            await asyncio.sleep(gap)
+        return pools
+    tasks = [asyncio.create_task(read(pool)) for pool in POOL_TYPES]
+    try:
+        return list(await asyncio.gather(*tasks))
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.wait(tasks)  # 停下的都收尾了再关连接
+        raise
+
+
+async def read_role(role, grant: str, known: Stored, full: bool = False, gap: float = POOL_GAP) -> tuple[dict, dict]:
+    """读一个角色的记录，返回（没存过的行，要补卡池期次的已存行）。
+
+    每个卡池从最新一页读到第一条已存的为止，一个角色共用一个连接；
+    full（每周一次）或还没存过官方行时读全部（上游的完整读取每个卡池自己开连接）。
+    """
+    role_token = await SklandLoginAPI.get_role_token_by_uid(role.uid, grant)
+    if full or not known:
+        pools = await read_pools(lambda pool: get_all_ef_gacha_records(role.channel_master_id, pool, role_token), gap)
+    else:
+        async with httpx.AsyncClient(verify=SSL_CONTEXT) as client:
+            fetch = functools.partial(SklandAPI.get_ef_gacha_history, client=client)
+            pools = await read_pools(lambda pool: new_ef_gacha_records(pool, role.channel_master_id, role_token, known, fetch), gap)
+    records, versions, missed = {}, {}, 0
+    for fetched in pools:
+        if full and known:
+            stretch = {(r.gacha_ts_sec, r.seq_id_int) for r in newest_stretch(fetched, known)}
+            missed += sum(1 for r in fetched if (r.gacha_ts_sec, r.seq_id_int) not in known and (r.gacha_ts_sec, r.seq_id_int) not in stretch)
+        for record in fetched:
+            values = record_values(role.id, record)
+            key = (values["gacha_ts"], values["pos"])
+            if key not in known:
+                records[key] = values
+            elif known[key] is None and values["pool_version"] is not None:  # 升级前存下的行补上卡池期次
+                versions[key] = values["pool_version"]
+    if full and known:
+        (logger.warning if missed else logger.info)("auto-efgacha full_check missed={}", missed)
+    return records, versions
+
+
+async def sync_role(owner_id: int, role, token: str) -> int | str:
+    """同步一个角色（/zmd抽卡记录更新），读法和存法与每晚相同，各卡池同时读。
+
+    返回新增条数；拉取期间解绑或换了绑定时什么都不写，返回原因。读取失败时抛出错误。
+    """
+    known = (await stored_rows([role.id])).get(role.id, {})
+    records, versions = await read_role(role, await SklandLoginAPI.get_grant_code(token, 1), known, gap=0)
+    return await retry_deadlock(functools.partial(_save_role, owner_id, role, token, records, versions))
+
+
 async def sync_user(owner_id: int) -> tuple[str, int]:
     """同步成员的每个终末地角色：返回（"success" | "partial" | 原因，新增行数）。
 
@@ -129,14 +210,8 @@ async def sync_user(owner_id: int) -> tuple[str, int]:
             .join(Character.account).where(SkUser.owner_id == owner_id, Character.app_code == "endfield")
             .order_by(Character.account_id, Character.id))).all()
     tokens = dict(accounts)
-    async with get_session() as session:
-        stored = (await session.execute(
-            select(GachaRecord.character_id, GachaRecord.gacha_ts, GachaRecord.pos)
-            .where(GachaRecord.character_id.in_([role.id for role in roles]), GachaRecord.pos > 0))).all()
-    known_by_role: dict[int, set] = {}
-    for character_id, gacha_ts, pos in stored:
-        known_by_role.setdefault(character_id, set()).add((gacha_ts, pos))
-    full = weekly_turn(owner_id, datetime.now(TZ).date())
+    stored = await stored_rows([role.id for role in roles])
+    full = full_check_turn(owner_id, datetime.now(TZ).date())
     # 一个森空岛账号可能带有第二个终末地绑定，里面没有角色。抽卡记录 API 会拒绝它
     # （"Token is invalid"），不先去掉它，成员真正的角色也会一起判为失败。
     roles = [role for role in roles if role.role_id]
@@ -151,31 +226,14 @@ async def sync_user(owner_id: int) -> tuple[str, int]:
             token = tokens[role.account_id]
             if role.account_id not in grants:
                 grants[role.account_id] = await SklandLoginAPI.get_grant_code(token, 1)
-            role_token = await SklandLoginAPI.get_role_token_by_uid(role.uid, grants[role.account_id])
-            records = {}
-            known = known_by_role.get(role.id, set())
-            missed = 0
-            for pool in POOL_TYPES:
-                if full or not known:
-                    fetched = await get_all_ef_gacha_records(role.channel_master_id, pool, role_token)
-                    if known:
-                        stretch = {(r.gacha_ts_sec, r.seq_id_int) for r in newest_stretch(fetched, known)}
-                        missed += sum(1 for r in fetched if (r.gacha_ts_sec, r.seq_id_int) not in known and (r.gacha_ts_sec, r.seq_id_int) not in stretch)
-                else:
-                    fetched = await new_ef_gacha_records(pool, role.channel_master_id, role_token, known)
-                for record in fetched:
-                    values = record_values(role.id, record)
-                    records[(values["gacha_ts"], values["pos"])] = values
-                await asyncio.sleep(0.5)
-            if full and known:
-                logger.info("auto-efgacha full_check missed={}", missed)
+            records, versions = await read_role(role, grants[role.account_id], stored.get(role.id, {}), full)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             errors.append(exc)
             logger.warning("auto-efgacha role_failed error_type={} said={}", type(exc).__name__, re.sub(r"\d{5,}", "<id>", str(exc))[:80])  # 号码不进日志
             continue
-        added = await retry_deadlock(functools.partial(_save_role, owner_id, role, token, records))
+        added = await retry_deadlock(functools.partial(_save_role, owner_id, role, token, records, versions))
         if isinstance(added, str):
             return added, total
         total += added
@@ -203,10 +261,9 @@ def bind_sync_pending(user_id: int) -> bool:
     return _queue is not None and _queue.waiting(user_id)
 
 
-# ── 手动更新与后台同步撞车 ────────────────────────────
-# 刚绑定完时，队列已经在拉取成员的记录；成员这时发 /zmd抽卡记录更新，会拉到同样的抽卡。
-# 上游在指令开始时判断哪些是新的，到最后才保存，所以两者中后保存的那个撞上唯一键，
-# 指令直接出错、没有回复。这里把这期间已经进表的行从待插入的记录里去掉。
+# ── 上游用 ORM 保存时与后台同步撞车 ──────────────────────
+# 上游的同步在开始时判断哪些是新的，到最后才用 ORM 保存；这期间队列已经存进表的同一批抽卡
+# 会让它撞上唯一键，直接出错。这里把这期间已经进表的行从待插入的记录里去掉。
 
 
 @event.listens_for(Session, "before_flush")
@@ -225,8 +282,8 @@ def _skip_saved_records(session, flush_context, instances) -> None:
             logger.info("auto-efgacha manual_overlap skipped={} kept={}", len(duplicates), len(records) - len(duplicates))
 
 
-async def _save_role(owner_id: int, role, token: str, records: dict) -> int | str:
-    """保存一个角色拉到的记录，返回新增条数；拉取期间解绑或换了绑定时什么都不写，返回原因。"""
+async def _save_role(owner_id: int, role, token: str, records: dict, versions: dict) -> int | str:
+    """保存一个角色拉到的新行、补上已存行缺的卡池期次，返回新增条数；拉取期间解绑或换了绑定时什么都不写，返回原因。"""
     async with get_session() as session:
         await begin_write(session)  # 这次短暂的保存与手动 -u/解绑/重新绑定的事务排队串行
         current = (await session.execute(
@@ -238,17 +295,11 @@ async def _save_role(owner_id: int, role, token: str, records: dict) -> int | st
             owner_id, token, "endfield", role.role_id, role.channel_master_id
         ):
             return "binding_changed"
-        total = 0
-        for values in records.values():
-            # 按 RETURNING 回来的行数算新增：PostgreSQL 上这种语句的 rowcount 是 -1
-            statement = dialect_insert(session, GachaRecord).values(**values).on_conflict_do_nothing(
-                index_elements=["character_id", "gacha_ts", "pos"]).returning(GachaRecord.id)
-            added = len((await session.execute(statement)).all())
-            total += added
-            if not added and values["pool_version"] is not None:  # 升级前存下的行补上卡池期次
-                await session.execute(update(GachaRecord).where(
-                    GachaRecord.character_id == values["character_id"], GachaRecord.gacha_ts == values["gacha_ts"],
-                    GachaRecord.pos == values["pos"], GachaRecord.pool_version.is_(None)).values(pool_version=values["pool_version"]))
+        total = await insert_new(session, role.id, records.values()) if records else 0
+        for (gacha_ts, pos), pool_version in versions.items():
+            await session.execute(update(GachaRecord).where(
+                GachaRecord.character_id == role.id, GachaRecord.gacha_ts == gacha_ts,
+                GachaRecord.pos == pos, GachaRecord.pool_version.is_(None)).values(pool_version=pool_version))
         await session.commit()
     return total
 
@@ -292,9 +343,9 @@ _working: set[int] = set()  # 正在被某个 worker 同步的成员
 
 
 def _read_lately(owner_id: int) -> bool:
-    """上次同步在 7 天以内：那之后还没轮到过完整核对。"""
+    """上次同步在一个核对周期以内：那之后还没轮到过完整核对。"""
     last = _queue.last_read(owner_id)
-    return last is not None and time.time() - last < 7 * 86400
+    return last is not None and time.time() - last < FULL_CHECK_DAYS * 86400
 
 
 async def _skip(item) -> str | None:
@@ -307,8 +358,8 @@ async def _skip(item) -> str | None:
     except Exception as exc:
         logger.warning("auto-efgacha activity_unknown error_type={}", type(exc).__name__)
         return None
-    if weekly_turn(item[0], datetime.now(TZ).date()) and (verdict == activity.tiers.NOT_DUE or (verdict == activity.tiers.IDLE and _read_lately(item[0]))):
-        return None  # 每周轮到的那天照读：漏读的行只有这天的完整核对补得回来；不在线的，上次读完之后核对一次就够
+    if full_check_turn(item[0], datetime.now(TZ).date()) and (verdict == activity.tiers.NOT_DUE or (verdict == activity.tiers.IDLE and _read_lately(item[0]))):
+        return None  # 轮到完整核对的那天照读：漏读的行只有这天补得回来；不在线的，上次读完之后核对一次就够
     return None if verdict == activity.tiers.READ else verdict
 
 

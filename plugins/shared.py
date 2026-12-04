@@ -5,23 +5,74 @@
 - tell_superusers：私聊告诉每个超级用户一件事；
 - bot_left_group：通知是“机器人自己不在这个群了”（被移出，或群已解散），各插件据此清掉该群的数据；
 - unprompted_refused：主动发到群里的消息被拒，因为这个群没开「机器人主动在群聊内发言」；
-- heybox_hint：抽卡记录页面上提醒成员可以从小黑盒补全更早的记录；
+- heybox_hint / heybox_hints_left：抽卡记录页面上提醒成员可以从小黑盒补全更早的记录；
 - private_answer：群里的一条指令正把回复私聊发给本人（plugins/skland_bind_sign 设，skland_shortcuts 的发送钩子照着改发送对象）；
-- begin_write / dialect_insert：主库是 SQLite 还是 PostgreSQL 时各用各的写法。
+- begin_write / dialect_insert：主库是 SQLite 还是 PostgreSQL 时各用各的写法；
+- SSL_CONTEXT / share_default_ssl：所有 httpx 客户端共用一份证书配置；
+- insert_new：把一个角色还没有的抽卡记录一次批量插入（两款游戏的同步共用）。
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.util
+import inspect
 import json
+import os
+import ssl
+import time
+from collections.abc import Iterable
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+import httpx
 from nonebot.adapters import Event
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.dialects import postgresql, sqlite
+
+SSL_CONTEXT = httpx.create_ssl_context()  # 所有 httpx 客户端共用（verify=SSL_CONTEXT）：每个客户端现建一份证书配置要在主线程卡约 25 毫秒
+HTTPX_CHECKED = "0.28.1"  # share_default_ssl 换的私有函数按这个版本核对过
+_SSL_DEFAULTS = [("verify", True), ("cert", None), ("trust_env", True)]
+
+
+def _default_or_new_ssl(verify: Any = True, cert: Any = None, trust_env: bool = True) -> ssl.SSLContext:
+    """httpx 传输层取证书配置：参数全是默认、也没设 SSL_CERT_FILE / SSL_CERT_DIR 时给 SSL_CONTEXT，否则照原样新建。"""
+    if verify is True and cert is None and trust_env is True and not (os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR")):
+        return SSL_CONTEXT
+    return httpx.create_ssl_context(verify=verify, cert=cert, trust_env=trust_env)
+
+
+def _ssl_skip_reason() -> str:
+    """不能换的原因；能换（或已经换上）时为空。"""
+    if httpx.__version__ != HTTPX_CHECKED:
+        return f"httpx {httpx.__version__} is not {HTTPX_CHECKED}"
+    if importlib.util.find_spec("h2") is not None:
+        return "h2 is installed"
+    from httpx._transports import default as transport
+
+    current = transport.create_ssl_context
+    known = current is httpx.create_ssl_context or current is _default_or_new_ssl
+    if not known or [(p.name, p.default) for p in inspect.signature(current).parameters.values()] != _SSL_DEFAULTS:
+        return "httpx create_ssl_context changed"
+    return ""
+
+
+def share_default_ssl() -> bool:
+    """让不传 verify 的 httpx 客户端（上游森空岛、NoneBot 的 httpx 驱动等）也用 SSL_CONTEXT，证书包和校验方式不变。
+
+    换的是 httpx 的私有函数，只认核对过的版本和签名；装了 h2 时也不换：http2 客户端会把共用配置的 ALPN 改成含 h2。
+    """
+    from nonebot import logger
+
+    if reason := _ssl_skip_reason():
+        logger.warning(f"{reason}; httpx shared SSL context patch skipped")
+        return False
+    from httpx._transports import default as transport
+
+    transport.create_ssl_context = _default_or_new_ssl
+    return True
 
 
 private_answer: ContextVar[Any] = ContextVar("private_answer", default=None)  # 有 route(api, data) 方法的对象
@@ -63,6 +114,23 @@ async def retry_deadlock(write, tries: int = 3):
 def dialect_insert(session, table):
     """按主库选 INSERT 的写法，调用方接着写 .on_conflict_do_nothing(...)。"""
     return (postgresql if session.bind.dialect.name == "postgresql" else sqlite).insert(table)
+
+
+async def insert_new(session, character_id: int, rows: Iterable[dict]) -> int:
+    """把这个角色还没有的抽卡记录一次批量插入，返回插入的条数。
+
+    同步拉到的几乎全是已经存过的记录：先查出已有的（时间，位置），只插新的。插入时仍然遇到重复就跳过，以防万一。
+    """
+    from nonebot_plugin_skland.model import GachaRecord  # 用到时才导入：这里是普通模块，不能先于森空岛插件导入它
+
+    have = set((await session.execute(select(GachaRecord.gacha_ts, GachaRecord.pos).where(GachaRecord.character_id == character_id))).tuples())
+    new = [row for row in rows if (row["gacha_ts"], row["pos"]) not in have]
+    if not new:
+        return 0
+    # 用表而不是 ORM 实体一次批量插入；新增条数按 RETURNING 回来的行数算（PostgreSQL 上这种语句的 rowcount 是 -1）
+    table = GachaRecord.__table__
+    result = await session.execute(dialect_insert(session, table).on_conflict_do_nothing(index_elements=["character_id", "gacha_ts", "pos"]).returning(table.c.id), new)
+    return len(result.all())
 
 
 UNPROMPTED_REFUSED = 40_034_105  # 官方平台：群里没开「机器人主动在群聊内发言」，重试也一样
@@ -118,7 +186,26 @@ HEYBOX_IMPORT = "/导入小黑盒 小黑盒ID"  # 一次补两款游戏
 HEYBOX_HINT = f"官方接口只提供近期记录，如果你在小黑盒有更早的抽卡记录，可发送 {HEYBOX_IMPORT} 补全"
 HEYBOX_GAP_DAYS = 30  # 建号之后这么久还没有一条官方记录，才算可能缺了早期的抽卡（新玩家建号当天就会抽新手池）
 HEYBOX_HINT_TIMES = 3  # 每个角色最多提醒几次：没用过小黑盒的老玩家不会一直被提醒
+HEYBOX_HINT_VIEW = 600  # 秒：提醒过以后这么久之内接着看同一个角色（菜单、选卡池、翻页）算同一次，不再说、不再计
+_hinted_at: dict[int, float] = {}  # 角色 -> 上次提醒的 time.monotonic()
 HEYBOX_HINTS_FILE = Path(__file__).resolve().parents[1] / "data" / "shared" / "heybox_hints.json"
+
+
+def _hints_shown() -> dict:
+    try:
+        return json.loads(HEYBOX_HINTS_FILE.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _just_hinted(character_id: int) -> bool:
+    at = _hinted_at.get(character_id)
+    return at is not None and time.monotonic() - at < HEYBOX_HINT_VIEW
+
+
+def heybox_hints_left(character_id: int) -> bool:
+    """这次看记录还会提醒：没说满 HEYBOX_HINT_TIMES 次，也不是刚提醒过的同一次浏览（只读，不计数）。"""
+    return not _just_hinted(character_id) and _hints_shown().get(str(character_id), 0) < HEYBOX_HINT_TIMES
 
 
 def heybox_hint(earliest: int | None, imported: bool, app_code: str, created: float | None, character_id: int) -> str:
@@ -127,18 +214,20 @@ def heybox_hint(earliest: int | None, imported: bool, app_code: str, created: fl
     earliest：最早一条抽卡记录的时间；imported：有没有导入过小黑盒的行（pos 为负）。
     要提醒：没导入过小黑盒，而建号之后过了 HEYBOX_GAP_DAYS 天才有第一条官方记录
     （官方接口只给近几个月，更早的抽卡查不到了）。建号时间不知道时不提醒。有没有小黑盒数据这边看不出来，
-    所以每个角色最多提醒 HEYBOX_HINT_TIMES 次。绑定后的通知可能没送到，看记录时再说。
+    所以每个角色最多提醒 HEYBOX_HINT_TIMES 次，一次浏览（HEYBOX_HINT_VIEW 秒内接着看）只说、只计一次。
+    绑定后的通知可能没送到，看记录时再说。
     """
-    if earliest is None or imported or not created or earliest - created < HEYBOX_GAP_DAYS * 86400:
+    if earliest is None or imported or not created or earliest - created < HEYBOX_GAP_DAYS * 86400 or _just_hinted(character_id):
         return ""
-    try:
-        shown = json.loads(HEYBOX_HINTS_FILE.read_text("utf-8"))
-    except (OSError, ValueError):
-        shown = {}
+    shown = _hints_shown()
     key = str(character_id)
     if shown.get(key, 0) >= HEYBOX_HINT_TIMES:
         return ""
     shown[key] = shown.get(key, 0) + 1
+    now = time.monotonic()
+    for old in [c for c, at in _hinted_at.items() if now - at >= HEYBOX_HINT_VIEW]:
+        del _hinted_at[old]
+    _hinted_at[character_id] = now
     with contextlib.suppress(OSError):
         HEYBOX_HINTS_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_json(HEYBOX_HINTS_FILE, shown)

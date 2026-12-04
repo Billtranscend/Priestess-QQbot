@@ -16,11 +16,12 @@ from nonebot_plugin_skland.exception import LoginException
 from nonebot_plugin_skland.model import Character, SkUser
 from nonebot_plugin_skland.schemas import CRED
 
+from plugins.shared import SSL_CONTEXT
+
 from .tiers import DAY, sanity_spent
 
 ARK_INFO_URL = "https://zonai.skland.com/api/v1/game/player/info"
 EF_CARD_URL = "https://zonai.skland.com/web/v1/game/endfield/card/detail"
-SSL_CONTEXT = httpx.create_ssl_context()  # 所有请求共用：每个客户端现建一份证书配置要在主线程卡约 25 毫秒
 
 
 class RecordError(RuntimeError):

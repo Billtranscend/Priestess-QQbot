@@ -5,6 +5,7 @@ htmlrender 每渲染一页都开一个新的浏览器上下文，所以 /zmd开�
 所以出图不会变。每页都会记录有多少张图片来自磁盘、整页花了多久，以便看出缓存的效果。
 """
 import contextlib
+import sys
 import time
 
 from nonebot import get_driver, logger, require
@@ -44,6 +45,9 @@ data_source.get_new_page = cached_new_page
 browser.get_new_page = cached_new_page
 if getattr(nonebot_plugin_htmlrender, "get_new_page", None) is _original:
     nonebot_plugin_htmlrender.get_new_page = cached_new_page
+_skland = sys.modules.get("nonebot_plugin_skland.compact")  # 它导入时存下了 get_new_page，上游 resources 页面经它开页
+if _skland is not None and getattr(_skland, "get_new_page", None) is _original:
+    _skland.get_new_page = cached_new_page
 
 
 @get_driver().on_startup

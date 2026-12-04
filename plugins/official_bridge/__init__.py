@@ -270,8 +270,10 @@ async def _on_official_event(bot: QQBot, event: qe.Event) -> None:
         background.add(task := asyncio.create_task(_name_new_group(bridge, event.group_openid)))
         task.add_done_callback(background.discard)
     if isinstance(event, (qe.GroupMsgReceiveEvent, qe.GroupMsgRejectEvent)):  # 管理员开启或关闭了机器人的主动消息
-        bridge.idmap.group_id(event.group_openid)
-        bridge.idmap.set_group_muted(event.group_openid, isinstance(event, qe.GroupMsgRejectEvent))
+        gid = bridge.idmap.group_id(event.group_openid)
+        muted = isinstance(event, qe.GroupMsgRejectEvent)
+        bridge.idmap.set_group_muted(event.group_openid, muted)
+        logger.info(f"official bridge: group {gid} {'turned off' if muted else 'turned on'} unprompted messages")
         return
     # 没有原机器人连着，就没有第二份消息可比对：不记、不挂定时器。每条消息现看，原机器人中途连上或掉线都立刻生效。
     if isinstance(event, qe.GroupMessageCreateEvent) and config.official_bridge_auto_link and legacy_bots():
@@ -320,8 +322,9 @@ async def _on_official_event(bot: QQBot, event: qe.Event) -> None:
 
 
 JOIN_WAIT = 45.0  # 进群事件为等待握手（确定是哪个群）而暂缓的秒数
-GROUP_CHECK_UTC = (16, 0)  # 每天检查各群（群名、是否已解散）的时间：北京时间 0:00，约两分钟查完，赶在夜里的签到之前
-GROUP_CHECK_EVERY = 20 * 3600  # 启动时上次检查已过去这么久，就先补查一次
+GROUP_CHECK_UTC = (16, 0)  # 每天检查各群（群名、是否已解散）的时间：北京时间 0:00，每群约 2 秒，赶在夜里的签到之前
+GROUP_CHECK_EVERY = 20 * 3600  # 启动时上次检查已过去这么久、且离例行检查还远时，先补查一次
+GROUP_CHECK_SOON = 6 * 3600  # 离下一次例行检查不到这么久时不补查，等那一次
 
 
 async def _name_new_group(bridge: Bridge, group_openid: str) -> None:
@@ -333,24 +336,30 @@ async def _name_new_group(bridge: Bridge, group_openid: str) -> None:
         logger.info(f"official bridge: new group's name not read ({type(e).__name__})")
 
 
+def _until_group_check() -> float:
+    """距下一次例行检查（每天 GROUP_CHECK_UTC）的秒数。"""
+    now = time.gmtime()
+    wait = calendar.timegm((now.tm_year, now.tm_mon, now.tm_mday, *GROUP_CHECK_UTC, 0)) - time.time()
+    return wait if wait > 0 else wait + 24 * 3600
+
+
+def _first_group_check_in() -> float:
+    """启动后第一次查群前等的秒数：上次检查太久以前、离例行检查又还远的，2 分钟后先补查一次。"""
+    until = _until_group_check()
+    overdue = time.time() - float(idmap.meta("groups_checked_at") or 0) > GROUP_CHECK_EVERY
+    return 120 if overdue and until > GROUP_CHECK_SOON else until
+
+
 async def _check_groups_daily() -> None:
     """每天查一遍各群：群名跟着群改名更新，已解散的群清除。"""
-    last = float(idmap.meta("groups_checked_at") or 0)
-    wait = 120 if time.time() - last > GROUP_CHECK_EVERY else None
+    await asyncio.sleep(_first_group_check_in())
     while True:
-        if wait is None:
-            now = time.gmtime()
-            target = calendar.timegm((now.tm_year, now.tm_mon, now.tm_mday, *GROUP_CHECK_UTC, 0))
-            wait = target - time.time()
-            if wait <= 0:
-                wait += 24 * 3600
-        await asyncio.sleep(wait)
-        wait = None
         for bridge in list(bridges.values()):
             try:
                 await bridge.check_groups()
             except Exception:
                 logger.opt(exception=True).warning("official bridge: daily group check failed")
+        await asyncio.sleep(_until_group_check())
 
 
 @driver.on_startup

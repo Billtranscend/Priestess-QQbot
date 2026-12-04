@@ -4,7 +4,7 @@ nonebot-plugin-skland 0.7.2 把页面换成了每次查询都同步、在浏览�
 本项目保留成员熟悉的行为：
 
   /zmd抽卡记录        显示已保存的记录（快，不请求游戏服务器）；
-  /zmd抽卡记录更新    先拉取官方记录，再显示；
+  /zmd抽卡记录更新    先拉取新的官方记录（读法和每晚的同步相同，plugins/skland_auto_gacha），再显示；
   /zmd抽卡记录 武器池  只看一类卡池（限定池、武器池、其他卡池；选项 -k）；
 
 用本地的终末地模板绘制（抽数里程碑的赠礼、免费十连、记录开始的日期）。只有数据访问方式跟随
@@ -20,8 +20,7 @@ nonebot-plugin-skland 0.7.2 把页面换成了每次查询都同步、在浏览�
 限定寻访里当期 UP 干员算 UP；辉光庆典和重构寻访里每个限定干员都算 UP（plugins/skland_limited.py），
 卡池卡片和限定池的统计数字都是这样算。
 
-重构寻访（复刻卡池，卡池 id 为 "rerun_chr_..."）这种卡池类型，上游既不拉取，也不认识这个分类：
-这里在上游自己的同步之后，由 /zmd抽卡记录更新 拉取它，分组后的记录给它单独一个列表，而不是算进常驻池。
+重构寻访（复刻卡池，卡池 id 为 "rerun_chr_..."）分组后单独一个列表，而不是算进常驻池。
 复刻武器池（"rerun_wpn_..."）同样从常驻池挪到武器池里。
 “放得下”是指成图的像素高度（MAX_HEIGHT_PX）。各卡池的高度先在浏览器里测量：页面排好版但不绘制。
 
@@ -66,13 +65,13 @@ from nonebot_plugin_skland.schemas.endfield.gacha.pool import EfGachaPoolInfo
 from nonebot_plugin_skland.schemas.endfield.gacha.statistics import EfGroupedGachaRecord
 from nonebot_plugin_skland.schemas import CRED
 from nonebot_plugin_skland.services.auth import CredentialState, refresh_credentials
-from nonebot_plugin_skland.services.gacha import group_ef_gacha_records, sync_ef_gacha_records
+from nonebot_plugin_skland.services.gacha import group_ef_gacha_records
 from nonebot_plugin_user import UserSession, get_user
 from sqlalchemy import update as sql_update
 
 from plugins import ef_theme, skland_limited
 from plugins.quick_buttons import plain, send_buttons
-from plugins.shared import heybox_hint
+from plugins.shared import heybox_hint, heybox_hints_left
 from plugins.skland_pools import POOL_CONTENT_URL
 
 LOCAL_DIR = Path(__file__).with_name("templates")
@@ -574,8 +573,11 @@ async def ef_gacha_history_handler(user_session: UserSession, *args, **kwargs) -
         await UniMessage.text("抽卡记录图片生成失败，请稍后再试").send(reply_to=True)
 
 
-async def _role_card(session, credentials: CredentialState, account: tuple[int, int], remote_user_id: str, role_id: str, server_id: str) -> tuple[str, float | None]:
-    """（头像，建号时间），取自森空岛的角色卡；令牌刷新过就存回去。取不到时为（""，None）。"""
+_created: dict[tuple[int, str], float] = {}  # 角色 → 建号时间（不会变，取到一次就记住）
+
+
+async def _role_card(session, credentials: CredentialState, account: tuple[int, int], remote_user_id: str, role_id: str, server_id: str, character_id: int) -> tuple[str, float | None]:
+    """（头像，建号时间），取自森空岛的角色卡，建号时间记下来；令牌刷新过就存回去。取不到时为（""，None）。"""
 
     @refresh_credentials
     async def card(state: CredentialState):
@@ -601,6 +603,8 @@ async def _role_card(session, credentials: CredentialState, account: tuple[int, 
                 .execution_options(synchronize_session=False)
             )
             await session.commit()
+    if created is not None:
+        _created[(character_id, role_id)] = created
     return avatar_url, created
 
 
@@ -636,15 +640,21 @@ async def _ef_gacha_history(
         if not credentials.access_token:
             await UniMessage(NO_TOKEN).send(at_sender=True)
             return
+        from plugins import heybox_import, skland_auto_gacha  # 用到时才导入：不依赖插件的加载顺序
+
+        synced = SimpleNamespace(id=character_id, uid=uid, channel_master_id=server_id, role_id=role_id)
         try:
-            _, new_count = await sync_ef_gacha_records(
-                session, character_id=character_id, uid=uid, server_id=server_id, access_token=credentials.access_token
-            )
+            new_count = await skland_auto_gacha.sync_role(owner_id, synced, credentials.access_token)
         except SklandException as e:
-            await session.rollback()
             logger.warning(f"Endfield gacha update failed: {type(e).__name__}")
             await UniMessage(SYNC_FAILED).send(at_sender=True)
             return
+        if isinstance(new_count, str):  # 拉取期间解绑了，或者换了绑定
+            logger.warning(f"Endfield gacha update not saved: {new_count}")
+            await UniMessage(SYNC_FAILED).send(at_sender=True)
+            return
+        if new_count:  # 新行不经过 ORM：导入的小黑盒行照样按新的官方行重建
+            heybox_import.official_rows_added(character_id)
     records = await get_character_gacha_records(character_id, session)
     earliest, imported = min((r.gacha_ts for r in records), default=None), any((r.pos or 0) < 0 for r in records)  # 会话结束前先取出来
     gacha_data = regroup(group_ef_gacha_records(records))
@@ -657,11 +667,12 @@ async def _ef_gacha_history(
     # 不带参数的指令回答可选的类型：选中之前什么都不画，也用不到卡池图和头像。
     one_at_a_time = not target.available
     menu = one_at_a_time and kind is None
-    # 小黑盒提醒只对看自己记录的人说，要不要说还得看建号时间（角色卡上）
-    hinting = not target.available and earliest is not None and not imported
-    role_card = functools.partial(_role_card, session, credentials, (account_id, owner_id), remote_user_id, role_id, server_id)
-    card = await role_card() if hinting or not menu else None
-    avatar_url, created = card or ("", None)
+    # 小黑盒提醒只对看自己记录的人说，还没说满次数时要看建号时间（角色卡上，取到过就记着）
+    hinting = not target.available and earliest is not None and not imported and heybox_hints_left(character_id)
+    role_card = functools.partial(_role_card, session, credentials, (account_id, owner_id), remote_user_id, role_id, server_id, character_id)
+    created = _created.get((character_id, role_id))
+    card = await role_card() if not menu or (hinting and created is None) else None
+    avatar_url, created = card or ("", created)
     hint = heybox_hint(earliest, imported, "endfield", created, character_id) if hinting else ""
     role = f" 角色{role_index}" if role_index is not None else ""
     span = dict(begin=begin.result if begin.available else None, limit=limit.result if limit.available else None)

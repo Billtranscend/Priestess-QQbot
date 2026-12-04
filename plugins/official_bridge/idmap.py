@@ -258,7 +258,7 @@ class IdMap:
         """记录谁把机器人拉进群、该群是否把所有消息都推送给机器人（而不只是 @ 它的），
         以及群名（向平台查到的，或并存时从原机器人那里抄的）。"""
         if name is not None:
-            self._db.execute("UPDATE groups SET name = ? WHERE openid = ?", (name, openid))
+            self._db.execute("UPDATE groups SET name = ? WHERE openid = ? AND name IS NOT ?", (name, openid, name))  # 没变就不写
         if added_by is not None:
             self._db.execute("UPDATE groups SET added_by = ? WHERE openid = ?", (added_by, openid))
         if hears_all is not None:

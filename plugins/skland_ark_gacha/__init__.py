@@ -23,7 +23,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import re
-from collections.abc import Iterable
 from datetime import datetime, timezone
 from html import escape
 from io import BytesIO
@@ -50,7 +49,6 @@ require("nonebot_plugin_htmlrender")
 from nonebot_plugin_alconna import Args, At, CustomNode, Match, Option, UniMessage, command_manager
 from nonebot_plugin_alconna.consts import ALCONNA_RESULT
 from nonebot_plugin_apscheduler import scheduler
-from nonebot_plugin_htmlrender import html_to_pic
 from nonebot_plugin_orm import async_scoped_session, get_session
 from nonebot_plugin_skland import render
 from nonebot_plugin_skland.api import SklandAPI, SklandLoginAPI
@@ -60,17 +58,18 @@ from nonebot_plugin_skland.config import config
 from nonebot_plugin_skland.db_handler import get_character_gacha_records
 from nonebot_plugin_skland.exception import SklandException
 from nonebot_plugin_skland.matcher import skland_command
-from nonebot_plugin_skland.model import Character, GachaRecord, SkUser
+from nonebot_plugin_skland.model import Character, SkUser
 from nonebot_plugin_skland.player_data import get_ark_card
 from nonebot_plugin_skland.services.gacha import get_all_gacha_records, group_gacha_records
 from nonebot_plugin_skland.utils.message import send_request_error
 from nonebot_plugin_user import UserSession, get_user
 
 import plugins.skland_activity as activity
+from plugins import ef_theme
 from plugins.skland_away import paused_owners
 from plugins.skland_auto_gacha.core import DAY_STARTS, Queue, TZ, login_expired
 from plugins.quick_buttons import plain, rows_fit, send_buttons
-from plugins.shared import begin_write, dialect_insert, heybox_hint, retry_deadlock
+from plugins.shared import begin_write, heybox_hint, insert_new, retry_deadlock
 from plugins.strict_command import strict
 
 __plugin_meta__ = PluginMetadata(
@@ -163,8 +162,8 @@ async def _with_note(picture: bytes, lines: list[str]) -> bytes:
     try:
         with Image.open(BytesIO(picture)) as im:
             width, colour = im.width, im.convert("RGB").getpixel((2, im.height - 2))
-        bar = await html_to_pic(NOTE_HTML.format(bg=tuple(colour), lines="<br>".join(escape(line) for line in lines)),
-                                viewport={"width": NOTE_WIDTH, "height": 10}, device_scale_factor=width / NOTE_WIDTH)
+        bar = await ef_theme.screenshot(NOTE_HTML.format(bg=tuple(colour), lines="<br>".join(escape(line) for line in lines)),
+                                        NOTE_WIDTH, height=10, scale=width / NOTE_WIDTH)
         return await asyncio.to_thread(_stack, picture, bar)
     except Exception as e:
         logger.warning(f"Arknights gacha page note not added: {type(e).__name__}")
@@ -389,21 +388,6 @@ async def _save_once(owner_id: int, role, records: dict) -> int | str:
         added = await insert_new(session, role.id, records.values())
         await session.commit()
     return added
-
-
-async def insert_new(session, character_id: int, rows: Iterable[dict]) -> int:
-    """把这个角色还没有的记录一次批量插入，返回插入的条数。
-
-    每晚拉到的几乎全是已经存过的记录：先查出已有的（时间，位置），只插新的。插入时仍然遇到重复就跳过，以防万一。
-    """
-    have = set((await session.execute(select(GachaRecord.gacha_ts, GachaRecord.pos).where(GachaRecord.character_id == character_id))).tuples())
-    new = [row for row in rows if (row["gacha_ts"], row["pos"]) not in have]
-    if not new:
-        return 0
-    # 用表而不是 ORM 实体一次批量插入；新增条数按 RETURNING 回来的行数算（PostgreSQL 上这种语句的 rowcount 是 -1）
-    table = GachaRecord.__table__
-    result = await session.execute(dialect_insert(session, table).on_conflict_do_nothing(index_elements=["character_id", "gacha_ts", "pos"]).returning(table.c.id), new)
-    return len(result.all())
 
 
 async def sync_user(owner_id: int) -> tuple[str, int]:

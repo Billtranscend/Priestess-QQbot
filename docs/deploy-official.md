@@ -228,6 +228,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 | `HELP_BISON` | 搭配了 nonebot-bison 时设为 `true`，帮助图里列出 Bison 的订阅指令 |
 | `OFFICIAL_BRIDGE_MENTION_MARKUP` | 设为 `true` 时，群里的 @ 是真正的 @，能点，对方也有提醒。带 @ 的文字改用 markdown 发，图片上的 @ 挪到后面的按钮消息或者单独一条。机器人要有 markdown 权限。不设时 @ 只是文字 |
 | `OFFICIAL_BRIDGE_ONEBOT_CLIENTS` | 经官方机器人服务的其他 OneBot v11 程序，见下一节 |
+| `GC_TUNING` | 不写时开着：调高 Python 垃圾回收的阈值，启动 3 分钟后冻结启动时就有的对象，主线程能省下不少 CPU；日志每小时一行 `GC: …`，记回收次数、耗时和内存。设为 `false` 用回默认做法（那一行照记） |
 | `ENVIRONMENT`、`LOG_LEVEL`、`COMMAND_START`、`LOCALSTORE_USE_CWD`、`HOST`、`PORT`、`APSCHEDULER_CONFIG` | 和 `.env.example` 保持一致。`ENVIRONMENT=prod` 让机器人读 `.env.prod`，不要删。`LOG_LEVEL` 不要调高，调高了部署步骤里要找的那几行日志就没了，`deploy/restart_when_idle.py` 也看不出有没有指令在处理 |
 
 ## 搭配 nonebot-bison
@@ -245,6 +246,7 @@ Bison 那边不用为官方机器人改别的，只有它自己的 `SUPERUSERS` 
 设成 0 或 2 时，图片还是一张一条。
 
 各群的订阅由群主和管理员用 Bison 自带的指令管理，比如 `@机器人 /添加订阅`。Bison 默认不给新群添加订阅。
+Bison 发的推送不会 @ 任何人。Bison 自带的 `/echo` 不转给它，不然谁都能让官方机器人照着发任意内容。
 Bison 自己不会在机器人退群时删订阅，退群后去 Bison 的后台删。
 
 ## 常见问题

@@ -1,20 +1,121 @@
+import asyncio
+import gc
+import os
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import nonebot
+from nonebot import logger
 from nonebot.adapters.onebot.v11 import Adapter as OneBotV11Adapter
 from nonebot.adapters.qq import Adapter as QQAdapter
 
+from plugins.shared import share_default_ssl
 
 nonebot.init(
     localstore_use_cwd=True,
     alembic_startup_check=True,
     htmlrender_browser="chromium",
 )
+share_default_ssl()  # 先于适配器和插件：不传 verify 的 httpx 客户端共用一份证书配置
 
 driver = nonebot.get_driver()
+# 年轻代每 5 万次净分配才回收一次：处理消息时的临时对象来不及晋升进老年代，第 2 代全量回收少得多。
+# 按 CPython 3.12 的分代回收器标定，换解释器版本要重测。.env 里写 GC_TUNING=false 就用回默认阈值、不冻结（计时照记）。
+GC_TUNING = str(getattr(driver.config, "gc_tuning", True)).lower() not in ("false", "0", "no", "off")
+if GC_TUNING:
+    gc.set_threshold(50_000, 20, 10)
 # 桥接把官方事件转成 OneBot V11 事件，插件都按它写。
 driver.register_adapter(OneBotV11Adapter)
 driver.register_adapter(QQAdapter)
+
+GC_FREEZE_DELAY = 180  # 启动后多少秒冻结现有对象：启动任务和第一批缓存到那时都已装好
+GC_REPORT_EVERY = 3600
+
+
+@dataclass(slots=True)
+class FullGcStats:
+    """一段时间里第 2 代全量回收的次数和耗时（秒）。"""
+
+    count: int = 0
+    seconds: float = 0.0
+    longest: float = 0.0
+
+
+_full_gc = FullGcStats()
+_full_gc_started = 0.0
+_background: set[asyncio.Task] = set()
+
+
+def _time_full_gc(phase: str, info: dict) -> None:
+    """gc.callbacks 钩子：只给全量回收计时，出错也不影响回收。"""
+    global _full_gc_started
+    try:
+        if info["generation"] != 2:
+            return
+        if phase == "start":
+            _full_gc_started = time.perf_counter()
+            return
+        took = time.perf_counter() - _full_gc_started
+        _full_gc.count += 1
+        _full_gc.seconds += took
+        _full_gc.longest = max(_full_gc.longest, took)
+    except Exception:
+        pass
+
+
+gc.callbacks.append(_time_full_gc)
+
+
+def _freeze_startup_heap() -> None:
+    """先回收一次再冻结：现有对象移进永久代，之后的全量回收不再扫它们。"""
+    started = time.perf_counter()
+    gc.collect()
+    gc.freeze()
+    took = time.perf_counter() - started
+    logger.info(f"GC: froze {gc.get_freeze_count()} startup objects (the collection before took {took:.2f} s)")
+
+
+def _young_collections() -> tuple[int, int]:
+    """第 0、1 代至今各自的回收次数。"""
+    stats = gc.get_stats()
+    return stats[0]["collections"], stats[1]["collections"]
+
+
+def _rss_mb() -> str:
+    """当前常驻内存（MB），读不到记 ?。"""
+    try:
+        pages = int(Path("/proc/self/statm").read_text().split()[1])
+        return str(pages * os.sysconf("SC_PAGE_SIZE") >> 20)
+    except Exception:
+        return "?"
+
+
+async def _watch_gc() -> None:
+    """启动稳定后冻结启动时的对象，之后每小时记一行各代回收的次数、全量回收的耗时和当时的内存。"""
+    global _full_gc
+    await asyncio.sleep(GC_FREEZE_DELAY)
+    try:
+        if GC_TUNING:
+            _freeze_startup_heap()
+    except Exception as e:
+        logger.warning(f"GC: startup objects not frozen ({type(e).__name__})")
+    _full_gc, young = FullGcStats(), _young_collections()
+    while True:
+        await asyncio.sleep(GC_REPORT_EVERY)
+        hour, _full_gc = _full_gc, FullGcStats()
+        now = _young_collections()
+        logger.info(f"GC: {hour.count} full collections in the last hour, {hour.seconds:.1f} s in total, "
+                    f"longest {hour.longest:.2f} s; {now[0] - young[0]} gen-0 and {now[1] - young[1]} gen-1 "
+                    f"collections; RSS {_rss_mb()} MB")
+        young = now
+
+
+@driver.on_startup
+async def _start_gc_watch() -> None:
+    task = asyncio.get_running_loop().create_task(_watch_gc())
+    _background.add(task)
+    task.add_done_callback(_background.discard)
 
 
 def load_required_plugin(module_name: str) -> None:

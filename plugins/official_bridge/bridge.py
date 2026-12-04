@@ -58,7 +58,10 @@ URL_REFUSED = 40_054_010
 # （平台文档）。
 EVERYONE = "<qqbot-at-everyone />"
 UNPROMPTED_REFUSED = 40_034_105  # 该群不允许机器人在没被搭话时主动发言
-MUTED_RETRY = 600.0  # 某群拒收过主动消息后，隔多少秒再试
+MUTED_RETRY = (600.0, 3600.0, 6 * 3600.0, 24 * 3600.0)  # 某群连续第 1、2、3、4 次起拒收主动消息后，隔多少秒再试
+BOT_STATE_FRESH = 600.0  # 秒：同一个群问过 bot_state，这么久之内不再问
+BOT_STATE_PACE = 2.1  # 秒：bot_state 每分钟最多 30 次，全机器人两次之间至少隔这么久
+BOT_STATE_WAIT_MAX = 5.0  # 秒：轮到问 bot_state 要等更久就不问，照旧跳过
 MEMBERS_NOT_GRANTED = 11253  # 成员名单权限是逐个机器人单独开通的
 MEMBER_PAGES = 400  # 平台成员名单最多读这么多页（每页 30 人）；到了上限还没读完的，不算读完
 MEMBER_PAGE_PACE = 1.1  # 读成员名单时任意两次请求（不分哪个群）至少隔这么多秒（文档写这个接口 60 QPM）
@@ -176,9 +179,13 @@ def _plugin_extra(flag: str, default: bool) -> bool:
     return bool((meta.extra if meta is not None else {}).get(flag, default))
 
 
+from_relay: contextvars.ContextVar[bool] = contextvars.ContextVar("official_bridge_from_relay", default=False)  # 正在执行另一个程序（Bison）发来的调用
+
+
 def _names_asker() -> bool:
-    """插件可以在元数据里写 extra={"mention_asker": False}：它回答指令时不点名提问的成员。"""
-    return _plugin_extra("mention_asker", True)
+    """插件可以在元数据里写 extra={"mention_asker": False}：它回答指令时不点名提问的成员。
+    另一个程序（Bison）发的一律不点名：它的推送和成员刚发的消息无关；它自己写了 @ 或回复的照发。"""
+    return not from_relay.get() and _plugin_extra("mention_asker", True)
 
 
 def _quotes_question() -> bool:
@@ -434,6 +441,9 @@ class Bridge:
         self._members_backoff = 0.0  # 上一次 429 之后的暂停秒数；成功一次就归零
         self._member_tasks: dict[str, asyncio.Task] = {}  # 群 OpenID -> 正在排队或在读的那一次（每群最多一个）
         self._info_next_at = 0.0  # time.monotonic() 到这个时刻之前不发群信息请求（查群和读名单时的核对共用）
+        self._refusals: dict[str, int] = {}  # 群 OpenID -> 连续拒收主动消息的次数（重启后从头算）
+        self._state_asked: dict[str, float] = {}  # 群 OpenID -> 上次问 bot_state 的 time.monotonic()
+        self._state_next_at = 0.0  # time.monotonic() 到这个时刻之前不问 bot_state（全机器人共用）
         # 正在读成员名单的群 -> 每次读一组（读期间发言、进群的人，读期间发言、进群、退群的人，读期间进群、退群的人）
         self._reading: dict[str, list[tuple[set[str], set[str], set[str]]]] = {}
         self.on_sent: Any = None  # 每向群里发出一段文字就调用一次，参数为（群 OpenID，文字）
@@ -1164,7 +1174,7 @@ class Bridge:
                 parts = self._words_apart(parts)
         for index, part in enumerate(parts):
             try:
-                if kind == GROUP and self._muted(openid) and self._pick_inbound(kind, openid) is None:
+                if kind == GROUP and self._muted(openid) and self._pick_inbound(kind, openid) is None and not await self._allowed_again(openid):
                     raise _Muted()
                 official_id, ref_idx = await self._post(kind, openid, part)
             except Exception as e:
@@ -1177,6 +1187,7 @@ class Bridge:
                     raise  # 只许被动回复：也不交给原机器人代发
                 row = self.idmap.group_by_openid(openid) if kind == GROUP else None
                 if row is not None and getattr(e, "code", None) == UNPROMPTED_REFUSED:
+                    self._refusals[openid] = self._refusals.get(openid, 0) + 1 if row["muted_at"] else 1
                     self.idmap.set_group_muted(openid, True)
                     logger.info(f"official bridge: group {row['gid']} does not let the official bot speak unprompted" + ("; the old bot says it instead" if self.speak_for is not None else "; not sent"))
                 if row is None or self.speak_for is None:
@@ -1200,6 +1211,7 @@ class Bridge:
                     row = self.idmap.group_by_openid(openid)
                     if row is not None and row["muted_at"]:
                         self.idmap.set_group_muted(openid, False)  # 一条主动消息发出去了：又允许了
+                        self._refusals.pop(openid, None)
             if official_id:
                 ids.append(official_id)
             ref = ref or ref_idx
@@ -1344,8 +1356,41 @@ class Bridge:
         return {"can_at_all": True, "remain_at_all_count_for_group": left, "remain_at_all_count_for_uin": left}
 
     def _muted(self, group_openid: str) -> bool:
+        """该群拒收过主动消息，还没到再试的时候：连续拒收越多次，隔得越久（最多一天）。"""
         row = self.idmap.group_by_openid(group_openid)
-        return bool(row and row["muted_at"] and time.time() - row["muted_at"] < MUTED_RETRY)
+        if not row or not row["muted_at"]:
+            return False
+        wait = MUTED_RETRY[min(self._refusals.get(group_openid, 1), len(MUTED_RETRY)) - 1]
+        return time.time() - row["muted_at"] < wait
+
+    async def _allowed_again(self, group_openid: str) -> bool:
+        """跳过之前先问平台（bot_state）：群主已经打开主动发言，就清掉标记照发。
+
+        同一个群 BOT_STATE_FRESH 秒内只问一次；全机器人按 BOT_STATE_PACE 排队，要等超过 BOT_STATE_WAIT_MAX 秒就不问。"""
+        now = time.monotonic()
+        asked = self._state_asked.get(group_openid)
+        if asked is not None and now - asked < BOT_STATE_FRESH:
+            return False
+        wait = self._state_next_at - now
+        if wait > BOT_STATE_WAIT_MAX:
+            return False
+        self._state_asked[group_openid] = now
+        self._state_next_at = max(now, self._state_next_at) + BOT_STATE_PACE  # 先占下这一格
+        if wait > 0:
+            await asyncio.sleep(wait)
+        try:
+            url = self.qq.adapter.get_api_base().joinpath("v2", "groups", group_openid, "bot_state")
+            answer = await self.qq._request(Request("GET", url)) or {}
+        except Exception as e:
+            logger.info(f"official bridge: bot_state not read ({getattr(e, 'code', None) or type(e).__name__})")
+            return False
+        if answer.get("allow_proactive_msg") is not True:
+            return False
+        self.idmap.set_group_muted(group_openid, False)
+        self._refusals.pop(group_openid, None)
+        row = self.idmap.group_by_openid(group_openid)
+        logger.info(f"official bridge: group {row['gid'] if row else '?'} lets the official bot speak unprompted again (bot_state)")
+        return True
 
     @staticmethod
     def _as_segments(part: Part) -> Message:
@@ -1932,7 +1977,7 @@ class Bridge:
         self.dispatch(notice, None)
 
     async def check_groups(self) -> dict[str, int]:
-        """逐个查询各群：更新群名（群改名后跟着变），清掉已解散的群。按平台的频率限制慢慢查。"""
+        """逐个查询各群：更新群名（群改名后跟着变），清掉已解散的群。节奏由 group_info 按平台的频率限制控制。"""
         tally: dict[str, int] = {}
         for row in self.idmap.groups(active_only=False):
             if not row["active"]:  # 标成停用、还没清掉的群
@@ -1945,7 +1990,6 @@ class Bridge:
                 outcome = "failed"
                 logger.info(f"official bridge: group {row['gid']} info not read ({type(e).__name__})")
             tally[outcome] = tally.get(outcome, 0) + 1
-            await asyncio.sleep(GROUP_INFO_PACE)
         self.idmap.set_meta("groups_checked_at", str(time.time()))
         logger.info(f"official bridge: groups checked: {tally}")
         return tally
