@@ -154,6 +154,19 @@ driver = get_driver()
 
 RESCAN = "森空岛登录已失效，请发送 /skl绑定 重新扫码"
 
+
+def rescan_text(e: Exception) -> str | None:
+    """森空岛说登录不能用了时该回的话；别的错误是 None。
+
+    给自己去请求森空岛的指令用：上游指令的同类提示由 HINT_REWRITES 改写。
+    """
+    from nonebot_plugin_skland.exception import SklandException
+
+    from plugins.skland_health import _says_expired  # 在本插件之后加载
+
+    return RESCAN if isinstance(e, SklandException) and _says_expired(str(e)) else None
+
+
 # 上游的提示里写的是原始选项参数，用快捷指令的人从来不打这些；改成说快捷指令。
 HINT_REWRITES = {
     "请执行 sk char set ark <序号>": "请发送 /skl切换方舟角色 序号",

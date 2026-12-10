@@ -410,8 +410,14 @@ async def _(event: MessageEvent, user_session: UserSession, session: async_scope
     except MatcherException:
         raise
     except Exception as e:
-        logger.opt(exception=e).warning(f"Arknights roster failed: {type(e).__name__}")
         await _keep_tokens(session)
+        from plugins.skland_shortcuts import rescan_text  # 用到时再取：它在本插件之前加载
+
+        # 查别人的卡时过期的是对方的登录，叫发指令的人去扫码不对：照旧回下面那句
+        if (not at or str(at) == event.get_user_id()) and (rescan := rescan_text(e)):
+            logger.info(f"Arknights roster: login expired ({type(e).__name__})")
+            await roster.finish(rescan)
+        logger.opt(exception=e).warning(f"Arknights roster failed: {type(e).__name__}")
         await roster.finish("角色卡生成失败，请稍后再试")
     await _keep_tokens(session)
 
