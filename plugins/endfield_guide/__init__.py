@@ -71,6 +71,18 @@ DATA_DIR = store.get_plugin_data_dir()
 DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
 echo_store = EchoStore(DATA_DIR / "echoes.json", DATA_DIR / "optout.json")
 build_store = BuildStore(DATA_DIR / "builds.json")  # endfield_wiki 读取，用于其卡片上的配装统计
+
+
+async def forget_members(numbers: set[str]) -> int:
+    """封禁的号：通关记录和配装都删掉，返回删了几份（plugins/skland_health 调用）。全员采集正占着锁时不等它：
+    那一轮遇到没有默认角色的人会自己删掉；采集前就拉到了的，下一晚删。"""
+    dropped = 0
+    for lock, store in ((echo_store.lock, echo_store), (echo_store.builds_lock, build_store)):
+        if lock.locked():
+            continue
+        async with lock:
+            dropped += await asyncio.to_thread(store.forget, numbers)
+    return dropped
 covers = stages.Covers(wiki.IMAGE_DIR)
 CN = stages.CN
 DIFFICULTY_WORDS = {

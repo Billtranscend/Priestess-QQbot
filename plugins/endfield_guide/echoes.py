@@ -109,6 +109,14 @@ class EchoStore:
             data["members"].pop(qq, None)
         write_json(self.data_file, data, ensure_ascii=False)
 
+    def forget(self, numbers: set[str]) -> int:
+        """删掉这些号的通关记录（封禁）；返回删了几个。调用方持有 lock。"""
+        data = self.load()
+        gone = [qq for qq in numbers if data["members"].pop(qq, None) is not None]
+        if gone:
+            self._save(data)
+        return len(gone)
+
     def optout(self) -> set[str]:
         # 文件不存在表示没人退出；文件损坏时不能悄悄把人重新算进来。
         if not self.optout_file.exists():

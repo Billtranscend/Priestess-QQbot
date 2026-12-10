@@ -10,6 +10,7 @@
 - begin_write / dialect_insert：主库是 SQLite 还是 PostgreSQL 时各用各的写法；
 - SSL_CONTEXT / share_default_ssl：所有 httpx 客户端共用一份证书配置；
 - insert_new：把一个角色还没有的抽卡记录一次批量插入（两款游戏的同步共用）。
+- blocked_skland：封禁的森空岛账号（不能再绑定，启动时清掉还绑着的）；封禁的用户编号在 plugins/official_bridge。
 """
 
 from __future__ import annotations
@@ -232,3 +233,22 @@ def heybox_hint(earliest: int | None, imported: bool, app_code: str, created: fl
         HEYBOX_HINTS_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_json(HEYBOX_HINTS_FILE, shown)
     return HEYBOX_HINT
+
+
+BLOCKED_SKLAND_FILE = Path(__file__).resolve().parents[1] / "data" / "shared" / "blocked_skland.json"  # 森空岛账号编号的 JSON 列表
+
+
+def blocked_skland() -> frozenset[str]:
+    """封禁的森空岛账号编号。没有文件是空名单；读坏了抛出：调用方当作出错，绝不悄悄当成没人被封。"""
+    if not BLOCKED_SKLAND_FILE.exists():
+        return frozenset()
+    return frozenset(map(str, json.loads(BLOCKED_SKLAND_FILE.read_text("utf-8"))))
+
+
+def block_skland(ids: Iterable[str]) -> None:
+    """把森空岛账号编号加进封禁名单（已在名单上的不重复）。名单读坏了抛出，不覆盖。"""
+    have = sorted(blocked_skland())
+    new = sorted({str(i) for i in ids if i} - set(have))
+    if new:
+        BLOCKED_SKLAND_FILE.parent.mkdir(parents=True, exist_ok=True)
+        write_json(BLOCKED_SKLAND_FILE, have + new)

@@ -21,8 +21,7 @@
      （见 0b）时，这次谁都不按离开解绑；超级用户保留；
   0b. 官方 QQ 机器人接替了 OneBot 账号的地方（plugins/official_bridge）：通过旧账号绑定、官方机器人
      从未认出的成员，从旧账号不在任何群里那天起，不参加每晚签到，也不参加这里的任何检查，
-     保留 45 天后解绑（见 dormant.py）。回来要靠他们自己：在私聊里扫码登录
-     森空岛，就会把绑定交接过来；
+     启动后一次性解绑清除（erase_waiting，不写备份；清完写 WAITING_CLEARED，之后不再做）。他们再来绑定就是新用户；
   4b. 14 天规则（inactive.py）：账号下每个明日方舟、终末地角色都超过 14 天没登录游戏（最近 14 天有官方抽卡的
      不用问），连同角色和全部抽卡记录清除，不写备份。所有账号查完再一起处理：清之前在账号锁里重新问一遍；
      多得不正常（超过本次上限，或问不清的太多）就这次一个都不清。北京时间 12-07 之前只统计。超级用户名下的不算；
@@ -37,6 +36,9 @@
 /森空岛体检             （超级用户）试运行，报告会移除什么
 /森空岛体检 清理        （超级用户）运行并移除
 /森空岛体检 清理 不限   （超级用户）同上，不设每种原因的上限
+/封禁 @成员|号码|群名片  （超级用户）列出找到的号，回复“确认”或序号后封禁：桥接不再理会这些号，他们的森空岛账号
+                        进封禁名单（谁也不能再绑定），绑着的账号连同角色、抽卡记录和回响榜、配装里的记录删掉，不写备份。
+                        启动时也会把封禁名单上还绑着的账号删掉（erase_blocked）。
 
 每晚的签到任务用 httpx 默认的 5 秒超时，超时就报告为角色失败；
 ark_sign / endfield_sign / refresh_token、绑定列表 / 用户 id 查询，以及图片类指令（卡片、肉鸽、抽卡页面）
@@ -68,11 +70,12 @@ from urllib.parse import urlencode
 
 import httpx
 from nonebot import get_driver, logger, on_command, require
-from nonebot.adapters import Message
+from nonebot.adapters import Bot, Event, Message
 from nonebot.compat import type_validate_python
 from nonebot.params import CommandArg
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
+from nonebot.typing import T_State
 
 from plugins.strict_command import strict
 
@@ -100,18 +103,18 @@ from nonebot_plugin_skland.player_data import ark_card_data
 from nonebot_plugin_skland.schemas import CRED, BindingAccountSnapshot, BindingApp
 from nonebot_plugin_user.models import Bind
 from nonebot_plugin_skland.services import sign as sign_service
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from . import backup, inactive
 from .dormant import KEEP_DAYS, days_left, overdue, waiting_owners
-from plugins.shared import tell_superusers, write_json
+from plugins.shared import block_skland, blocked_skland, tell_superusers, write_json
 from plugins.skland_away import AWAY_DAYS, away_owners, paused_owners, still_away, superuser_owners
 
 __plugin_meta__ = PluginMetadata(
     name="Skland health check",
     description="每周一 04:00 清理失效的森空岛绑定（含不在机器人任何群、也不是好友的成员），并为签到增加网络重试。",
-    usage="/森空岛体检 [清理 [不限]]（超级用户）",
+    usage="/森空岛体检 [清理 [不限]]、/封禁 @成员|号码|群名片（超级用户）",
     type="application",
 )
 
@@ -141,8 +144,12 @@ BACKUP_DAYS = 14  # 删除前的备份留这么多天（两个周一），之后
 AUTO_GACHA_QUEUE = ROOT / "data" / "skland_auto_gacha" / "queue.sqlite3"  # 终末地
 ARK_GACHA_QUEUE = ROOT / "data" / "skland_auto_gacha" / "ark_queue.sqlite3"  # 明日方舟
 EXPIRY_TOLD = ROOT / "data" / "skland_health" / "expiry_told.json"  # 已经私聊告诉过超级用户“登录已过期”的、他自己的账号 id
+WAITING_CLEARED = ROOT / "data" / "skland_health" / "waiting_cleared"  # 没认领的成员已经清掉了：有这个文件就不再清
+WAITING_DELAY = 60  # 启动后多少秒清没认领的成员（不拖慢启动）
+_background: set[asyncio.Task] = set()
 
 checkup = on_command("森空岛体检", rule=strict, permission=SUPERUSER, priority=5, block=True)
+ban = on_command("封禁", rule=strict, permission=SUPERUSER, priority=5, block=True)
 _lock = asyncio.Lock()
 
 
@@ -1061,6 +1068,124 @@ async def _weekly() -> None:
     await tell_superusers(summary(result), "Skland health check")
 
 
+async def _erase_account(account_id: int, owner_id: int, done: Counter) -> None:
+    """在上游的账号锁里删掉这个账号，连同角色、默认角色和抽卡记录，不留备份；删了多少计入 done。
+    账号正忙（别的操作占着锁）时计入 done["busy"]，这次不删。"""
+    try:
+        async with exclusive_account_operation(owner_id):
+            async with get_session(autoflush=False, expire_on_commit=False) as session:
+                user = await session.get(SkUser, account_id)
+                if user is None:
+                    return
+                roles = select(Character.id).where(Character.account_id == account_id)
+                role_count = await session.scalar(select(func.count()).select_from(roles.subquery()))
+                record_count = await session.scalar(select(func.count(GachaRecord.id)).where(GachaRecord.character_id.in_(roles)))
+                await _erase_user(user, session)
+                await session.commit()
+        done.update(accounts=1, roles=role_count or 0, records=record_count or 0)
+    except AccountOperationInProgress:
+        done["busy"] += 1
+        logger.warning(f"Skland health check: account {account_id} is busy, left for the next start")
+
+
+async def _forget_on_boards(numbers: set[str]) -> int:
+    """回响榜和配装里删掉这些号的记录，返回删了几份。欧非榜、卫戍榜只显示还绑着的人，不用另外删。"""
+    guide = sys.modules.get("plugins.endfield_guide")  # 没加载终末地攻略时没有它；这里绝不导入
+    if guide is None or not numbers:
+        return 0
+    try:
+        return await guide.forget_members({str(number) for number in numbers})
+    except Exception as e:
+        logger.warning(f"Skland health check: board records not removed ({_why(e)})")
+        return 0
+
+
+async def erase_blocked() -> Counter:
+    """封禁名单上的人（用户编号或森空岛账号）还绑着的账号：连同角色、默认角色和抽卡记录删掉，不留备份；
+    回响榜和配装里名单上的号和这些账号主人的号也删掉。返回 Counter：accounts、roles、records、boards、busy。"""
+    bridge = sys.modules.get("plugins.official_bridge")  # 它不导入本模块；这里也不导入它
+    users, skland = (bridge.blocked_users() if bridge is not None else frozenset()), blocked_skland()
+    done: Counter = Counter()
+    if not users and not skland:
+        return done
+    async with get_session() as session:
+        owners = set((await session.scalars(select(Bind.bind_id).where(Bind.platform == "QQClient", Bind.platform_id.in_(users)))).all())
+        found = (await session.execute(select(SkUser.id, SkUser.owner_id).where(or_(SkUser.owner_id.in_(owners), SkUser.skland_user_id.in_(skland))))).all()
+        numbers = set(users) | {str(n) for n in (await session.scalars(select(Bind.platform_id).where(Bind.bind_id.in_({o for _, o in found})))).all()}
+    for account_id, owner_id in found:
+        await _erase_account(account_id, owner_id, done)
+    done["boards"] += await _forget_on_boards(numbers)
+    if done["accounts"]:
+        logger.info(f"Skland blocked: {done['accounts']} account(s) unbound and erased, {done['records']} gacha record(s), no backup")
+    return done
+
+
+@get_driver().on_startup
+async def _erase_blocked() -> None:
+    try:
+        await erase_blocked()
+    except Exception as e:
+        logger.warning(f"Skland blocked: accounts not checked ({type(e).__name__})")
+
+
+async def erase_waiting() -> Counter | None:
+    """通过旧机器人绑定、官方机器人一直没认出的成员：现在就解绑，连同角色、默认角色和抽卡记录删掉，不留备份，
+    回响榜和配装里的记录也删。删每个账号前再问一次桥接：这期间被认出的人不删。
+    查不清谁在等、或者旧机器人还在时返回 None，什么也不删。"""
+    bridge = sys.modules.get("plugins.official_bridge")
+    if bridge is None:
+        return None
+    async with get_session() as session:
+        waiting, gone_at = await members_waiting(session)
+        if waiting is None or gone_at is None:
+            return None
+        rows = (await session.execute(select(Bind.platform_id, Bind.bind_id).where(Bind.bind_id.in_(waiting)))).all()
+        accounts = (await session.execute(select(SkUser.id, SkUser.owner_id).where(SkUser.owner_id.in_(waiting)))).all()
+    numbers: dict[int, set[str]] = {}
+    for number, owner in rows:
+        numbers.setdefault(owner, set()).add(str(number))
+    done: Counter = Counter()
+    erased: set[int] = set()
+    for account_id, owner_id in accounts:
+        if any(bridge.recognised(number) for number in numbers.get(owner_id, ())):
+            done["recognised"] += 1
+            continue
+        before = done["accounts"]
+        await _erase_account(account_id, owner_id, done)
+        if done["accounts"] > before:
+            erased.add(owner_id)
+    done["owners"] = len(erased)
+    done["boards"] += await _forget_on_boards({number for owner in erased for number in numbers.get(owner, ())})
+    return done
+
+
+async def _erase_waiting_once(delay: float = WAITING_DELAY) -> None:
+    """启动一会儿以后清一次没认领的成员；全部清完（没有正忙的账号）才写 WAITING_CLEARED，否则下次启动接着清。"""
+    await asyncio.sleep(delay)
+    try:
+        done = await erase_waiting()
+    except Exception as e:
+        logger.warning(f"Skland waiting members: not erased ({_why(e)}); tried again at the next start")
+        return
+    if done is None:
+        logger.warning("Skland waiting members: who is waiting could not be told; nothing erased, tried again at the next start")
+        return
+    logger.info(f"Skland waiting members: {done['owners']} member(s), {done['accounts']} account(s), {done['roles']} role(s), "
+                f"{done['records']} gacha record(s) erased, no backup; {done['boards']} board record(s) removed; "
+                f"{done['recognised']} account(s) kept (recognised meanwhile), {done['busy']} busy")
+    if not done["busy"]:
+        WAITING_CLEARED.parent.mkdir(parents=True, exist_ok=True)
+        WAITING_CLEARED.write_text(f"{time.time():.0f}\n", "utf-8")
+
+
+@get_driver().on_startup
+async def _start_erase_waiting() -> None:
+    if not WAITING_CLEARED.exists():
+        task = asyncio.get_running_loop().create_task(_erase_waiting_once())
+        _background.add(task)
+        task.add_done_callback(_background.discard)
+
+
 @get_driver().on_startup
 async def _repair_defaults() -> None:
     try:
@@ -1334,3 +1459,104 @@ for _job in ("daily_arksign", "daily_efsign"):
         logger.warning(f"Nightly sign-in: upstream job {_job} not found, check nonebot_plugin_skland.tasks")
 scheduler.add_job(run_daily_sign, "cron", kwargs={"tell": True}, hour=0, minute=5, timezone="Asia/Shanghai", id="skland_nightly_sign",
                   misfire_grace_time=1800, replace_existing=True)
+
+
+# ---------------------------------------------------------------- /封禁
+
+BAN_USAGE = "用法：/封禁 @成员，或 /封禁 号码，或 /封禁 群名片（要和群名片一字不差）"
+BAN_LIMIT = 10  # 一次最多列出这么多个号
+BAN_EFFECT = "封禁后他们发什么我都不再理会，他们的森空岛账号谁也不能再绑定；绑定、角色、抽卡记录和榜单上的记录全部删除，不留备份。"
+
+
+def ban_targets(arg: Message) -> tuple[set[str], str]:
+    """指令后面的内容 -> （@ 到的和直接写出的号码，当作群名片的文字）。"""
+    numbers = {str(seg.data.get("qq", "")) for seg in arg if seg.type == "at"}
+    text = arg.extract_plain_text().strip()
+    words = text.split()
+    if words and all(word.isdigit() for word in words):
+        return {n for n in numbers | set(words) if n.isdigit()}, ""
+    return {n for n in numbers if n.isdigit()}, text
+
+
+def ban_choice(reply: str, count: int) -> list[int] | None:
+    """所有者的回复 -> 要封的序号（从 0 起）；既不是“确认”也不是序号时为 None（不封）。"""
+    reply = reply.strip()
+    if reply == "确认":
+        return list(range(count))
+    words = reply.replace("，", " ").replace(",", " ").replace("、", " ").split()
+    if words and all(word.isdigit() and 1 <= int(word) <= count for word in words):
+        return sorted({int(word) - 1 for word in words})
+    return None
+
+
+async def _ban_lines(bridge, numbers: list[str]) -> list[str]:
+    """每个号一行：名字和他绑着什么（不写号码）。"""
+    names = bridge.namesakes(numbers)
+    async with get_session() as session:
+        owner_of = {str(n): o for n, o in (await session.execute(select(Bind.platform_id, Bind.bind_id).where(Bind.platform == "QQClient", Bind.platform_id.in_(numbers)))).all()}
+        owners = set(owner_of.values())
+        accounts = Counter((await session.scalars(select(SkUser.owner_id).where(SkUser.owner_id.in_(owners)))).all())
+        roles = Counter((await session.scalars(select(SkUser.owner_id).join(Character, Character.account_id == SkUser.id).where(SkUser.owner_id.in_(owners)))).all())
+        records = dict((await session.execute(
+            select(SkUser.owner_id, func.count(GachaRecord.id)).join(Character, Character.account_id == SkUser.id)
+            .join(GachaRecord, GachaRecord.character_id == Character.id).where(SkUser.owner_id.in_(owners)).group_by(SkUser.owner_id))).all())
+    lines = []
+    for index, number in enumerate(numbers, 1):
+        who = "、".join(sorted(names.get(number) or ())) or "（不知道名字）"
+        owner = owner_of.get(number)
+        has = f"绑着 {accounts[owner]} 个森空岛账号、{roles[owner]} 个角色、{records.get(owner, 0)} 条抽卡记录" if owner is not None and accounts[owner] else "没有绑定"
+        lines.append(f"{index}. {who}：{has}")
+    return lines
+
+
+async def ban_numbers(numbers: list[str]) -> Counter:
+    """封禁这些号：桥接不再理会它们，它们绑着的森空岛账号进封禁名单，然后马上清除（erase_blocked）。"""
+    bridge = sys.modules["plugins.official_bridge"]
+    async with get_session() as session:
+        owners = select(Bind.bind_id).where(Bind.platform == "QQClient", Bind.platform_id.in_(numbers))
+        skland = {s for s in (await session.scalars(select(SkUser.skland_user_id).where(SkUser.owner_id.in_(owners)))).all() if s}
+    for number in numbers:
+        bridge.block_user(number)
+    block_skland(skland)
+    done = await erase_blocked()
+    done["numbers"], done["skland"] = len(numbers), len(skland)
+    return done
+
+
+def ban_report(done: Counter) -> str:
+    text = (f"已封禁 {done['numbers']} 个号，他们发什么我都不再理会；{done['skland']} 个森空岛账号以后谁也不能再绑定。"
+            f"删掉了 {done['accounts']} 个森空岛账号、{done['roles']} 个角色、{done['records']} 条抽卡记录，榜单上的记录 {done['boards']} 份")
+    if done["busy"]:
+        text += f"；还有 {done['busy']} 个账号正被别的操作占着，下次重启时删"
+    return text + "。"
+
+
+@ban.handle()
+async def _ban_ask(bot: Bot, state: T_State, arg: Message = CommandArg()) -> None:
+    bridge = sys.modules.get("plugins.official_bridge")  # 它不导入本模块；这里也不导入它
+    if bridge is None:
+        await ban.finish("官方机器人的桥接没有运行，现在不能封禁")
+    numbers, name = ban_targets(arg)
+    if not numbers and not name:
+        await ban.finish(BAN_USAGE)
+    if name:
+        numbers |= bridge.numbers_named(name)
+    numbers -= {str(user) for user in get_driver().config.superusers} | {str(bot.self_id)} | set(bridge.blocked_users())
+    if not numbers:
+        await ban.finish("没找到要封的号（超级用户、机器人自己和已经封禁的号不算）")
+    if len(numbers) > BAN_LIMIT:
+        await ban.finish(f"找到 {len(numbers)} 个号，太多了：请 @ 他，或者直接写号码")
+    chosen = sorted(numbers)
+    state["ban_numbers"] = chosen
+    lines = "\n".join(await _ban_lines(bridge, chosen))
+    await ban.pause(f"找到 {len(chosen)} 个号：\n{lines}\n回复“确认”全部封禁；只封其中几个就回复序号（比如 1 2）；回复别的就不封。在群里回复要先 @我。\n{BAN_EFFECT}")
+
+
+@ban.handle()
+async def _ban_do(event: Event, state: T_State) -> None:
+    numbers = state["ban_numbers"]
+    picked = ban_choice(event.get_plaintext(), len(numbers))
+    if picked is None:
+        await ban.finish("好的，没有封禁")
+    done = await ban_numbers([numbers[i] for i in picked])
+    await ban.finish(ban_report(done))

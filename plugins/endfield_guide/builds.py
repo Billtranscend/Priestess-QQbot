@@ -176,6 +176,14 @@ class BuildStore:
     def save(self, members: dict) -> None:
         write_json(self.data_file, {"schema": BUILD_SCHEMA, "members": members}, ensure_ascii=False)
 
+    def forget(self, numbers: set[str]) -> int:
+        """删掉这些号的配装（封禁）；返回删了几个。调用方持有 EchoStore.builds_lock。"""
+        members = self.load().get("members") or {}
+        gone = [qq for qq in numbers if members.pop(qq, None) is not None]
+        if gone:
+            self.save(members)
+        return len(gone)
+
     def wearers(self, names: set[str], exclude: set[str] = frozenset()) -> dict:
         return wearers(self.load().get("members") or {}, names, exclude)
 

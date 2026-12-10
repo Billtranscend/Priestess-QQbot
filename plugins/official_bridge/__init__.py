@@ -11,7 +11,7 @@ bot.py 总是加载本插件。各文件分工：
 - bridge.py：OneBot v11 外壳本身，一头转事件，一头转 API 调用
 - idmap.py：OpenID 与编号的对应、群的关联、保存的成员名单
 - relay.py：通过官方机器人为其他 OneBot v11 程序（nonebot-bison）服务
-- identity.py：后来才被认出的成员保留之前的绑定；成员证明自己是谁（认领）
+- identity.py：后来才被认出的成员保留之前的绑定
 - state.py：以上各文件共用的东西
 - coexist/：只因原 OneBot 机器人（一个登录着的 QQ 账号）和官方机器人在同一进程里并行才存在的
   一切；两者怎么配合在那里说明。与原机器人无关的新代码不放进去，只在原机器人在场时才有意义的
@@ -37,8 +37,6 @@ bot.py 总是加载本插件。各文件分工：
   （默认关闭）。
 - 占位编号不会重复分配；成员在自己的占位编号下绑定的东西（桥接还不知道其 QQ 号时绑的森空岛账号），
   在他被认出的那一刻就改为指向用户表里其 QQ 号的身份。
-- 原机器人离开前没能被认出的成员可以自己证明身份：见认领（claim_number），成员在私聊里登录自己的
-  森空岛账号时由 plugins/skland_bind_sign 调用。
 - 回复只挂在被回复成员自己的消息上（作为“被动”消息）；平台不会替插件 @ 这位成员，
   插件写的 @ 照样发。推送不挂在任何消息上。
 - 只要有 OneBot 机器人连着，定时推送就仍由它发。没有 OneBot 机器人连着几分钟之后，桥接机器人
@@ -78,9 +76,9 @@ from .bridge import AUTHOR_EXTRAS, Bridge, BridgeBot, remember_author
 from .idmap import GROUP_BASE
 from .relay import wire
 from .state import background, bridges, official_uins, online, config, driver, idmap, legacy_bots, relay, strict
-# 供其他地方调用：claim_number、claimable、served_as_placeholder 由 plugins/skland_bind_sign 调用，
-# recognised 由 plugins/skland_health 调用；carry_plan 只在 identity.py 里用到。
-from .identity import carry_plan, claim_number, claimable, recognised, served_as_placeholder  # noqa: F401  （见上）
+from .state import block_user, blocked_users  # noqa: F401  （plugins/skland_bind_sign、skland_health 会用）
+# 供其他地方调用：recognised 由 plugins/skland_health 调用；carry_plan 只在 identity.py 里用到。
+from .identity import carry_plan, recognised  # noqa: F401  （见上）
 
 # 本文件从两个机器人并行运行时期的代码里用到的东西（见 coexist/）。
 from .coexist.ears import ears_for
@@ -112,6 +110,17 @@ def last_present(numbers: list[str]) -> dict[str, float]:
     """这些编号最后一次能证明在场的时间（见 idmap.last_present）：plugins/skland_away 计时和删之前复查用。"""
     _only_this_bot()
     return idmap.last_present(numbers)
+
+
+def namesakes(numbers: list[str]) -> dict[str, set[str]]:
+    """每个编号 -> 它用过的昵称和群名片。旧机器人时期按 QQ 号绑定、官方机器人还没认出的人，
+    在这里是名字相同的两个号（QQ 号和占位编号）：plugins/skland_health 的 /封禁 按名字把两个都找出来。"""
+    return {number: idmap.names_of(int(number)) for number in numbers if number.isdigit()}
+
+
+def numbers_named(name: str) -> set[str]:
+    """昵称或群名片正好是 name 的编号（字符串）。"""
+    return {str(uid) for uid in idmap.numbers_named(name.strip())}
 
 
 def _only_this_bot() -> None:
@@ -289,6 +298,8 @@ async def _on_official_event(bot: QQBot, event: qe.Event) -> None:
         logger.debug(f"official bridge: {type(event).__name__} has no OneBot counterpart")
         return
     ob_event, inbound = converted
+    if str(getattr(ob_event, "user_id", "")) in blocked_users():
+        return  # 封禁的成员：消息、按钮、通知都不交给插件
     if isinstance(ob_event, GroupMessageEvent):
         if is_first_handshake(event):
             # 还没人告诉这个官方机器人原机器人账号的 OpenID 是哪个。第一条带着原机器人刚生成的编码、

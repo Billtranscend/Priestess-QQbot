@@ -491,6 +491,26 @@ class IdMap:
             raise
         return gid
 
+    def names_of(self, uid: int) -> set[str]:
+        """这个编号在各处用过的昵称和群名片。"""
+        rows = self._db.execute(
+            "SELECT nickname FROM users WHERE uid = :v UNION SELECT nickname FROM roster WHERE uid = :v UNION SELECT card FROM roster WHERE uid = :v"
+            " UNION SELECT m.nickname FROM members m JOIN users u ON u.openid = m.openid WHERE u.uid = :v",
+            {"v": int(uid)},
+        )
+        return {name for (name,) in rows if name}
+
+    def numbers_named(self, name: str) -> set[int]:
+        """昵称或群名片正好是 name 的编号。"""
+        if not name:
+            return set()
+        rows = self._db.execute(
+            "SELECT uid FROM users WHERE nickname = :v UNION SELECT uid FROM roster WHERE nickname = :v OR card = :v"
+            " UNION SELECT u.uid FROM members m JOIN users u ON u.openid = m.openid WHERE m.nickname = :v",
+            {"v": name},
+        )
+        return {uid for (uid,) in rows}
+
     def roster(self, gid: int) -> list[sqlite3.Row]:
         return self._db.execute("SELECT * FROM roster WHERE gid = ?", (int(gid),)).fetchall()
 

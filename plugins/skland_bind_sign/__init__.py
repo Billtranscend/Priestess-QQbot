@@ -45,7 +45,7 @@ from contextvars import Context, ContextVar
 
 from nonebot import get_driver, logger, on_message, require
 from nonebot.adapters.onebot.v11 import ActionFailed, Bot, GroupMessageEvent, Message, MessageEvent, MessageSegment
-from nonebot.exception import IgnoredException, MockApiException
+from nonebot.exception import FinishedException, IgnoredException, MockApiException
 from nonebot.matcher import Matcher, current_bot, current_event, current_matcher
 from nonebot.message import run_preprocessor
 from nonebot.plugin import PluginMetadata
@@ -80,7 +80,7 @@ from plugins import skland_ark_gacha as ark_gacha
 from plugins import skland_auto_gacha as auto_gacha
 from plugins.skland_roles import owner_id_of
 from plugins import shared
-from plugins.shared import first_bot, write_json
+from plugins.shared import blocked_skland, first_bot, write_json
 
 __plugin_meta__ = PluginMetadata(
     name="Skland binding rules",
@@ -344,8 +344,6 @@ if _on_ark_synced not in ark_gacha.sync_listeners:
 ALREADY_BOUND = "你已经绑定过森空岛了，不用再扫码。角色有变化发 /skl角色更新；想再绑定一个森空岛账号发 /skl添加账号；想解绑发 /skl解绑"
 BIND_FIRST = "你还没有绑定过森空岛账号，请先发 /skl绑定 绑定第一个账号；/skl添加账号 是已经绑定之后再加一个账号用的"
 BOUND_ELSEWHERE = "这个森空岛账号已经绑定在另一个 QQ 上，没有为你绑定。二维码只能由发指令的本人用自己的森空岛扫；如果那是你的另一个 QQ，请先在那个 QQ 上发 /skl解绑"
-RESTORED = "已确认这个森空岛账号是你的，原来的绑定和抽卡记录都已恢复，不用重新绑定。发 /skl角色 可以查看；如果之后提示登录失效，再发一次 /skl绑定 续期"
-RESTORE_IN_PRIVATE = "这个森空岛账号之前已经绑定过，原来的绑定和记录都还在。要恢复：第一步，加我为好友；第二步，再发一次 /skl绑定，二维码会私聊发给你，扫完就恢复"
 OTHER_ACCOUNT = "扫码的森空岛账号和你已绑定的不是同一个，绑定没有改动。续期请用原来的账号扫码；想再绑定一个账号请发 /skl添加账号"
 NO_ROLES = "这个森空岛账号下没有可绑定的明日方舟或终末地角色，没有保存"
 INCOMPLETE_ROLES = "森空岛这次没有返回完整的角色列表，我没有改动，请稍后再试"
@@ -467,7 +465,6 @@ class PrivateQR:
     def __init__(self, event: GroupMessageEvent, adding: bool, friend: bool | None = None) -> None:
         self.event, self.adding, self.friend = event, adding, friend
         self.phase = "waiting"
-        self.qr_private = False  # 二维码只有本人看到了
         self._sending: list[tuple[dict, Message, bool]] = []  # 改成私聊的调用：data、原本发到群里的消息、是不是二维码
 
     def route(self, api: str, data: dict) -> None:
@@ -510,11 +507,6 @@ def _answered_privately() -> bool:
     return isinstance(answer, PrivateQR) and answer.phase == "private"
 
 
-def _qr_seen_by_asker_only() -> bool:
-    answer = shared.private_answer.get()
-    return isinstance(answer, PrivateQR) and answer.qr_private
-
-
 @Bot.on_called_api
 async def _private_reply_sent(bot: Bot, exception: Exception | None, api: str, data: dict, result) -> None:
     """改成私聊的回复发出之后：二维码送到了就在群里说一句；没送到（不是好友等）就照原样发在群里，
@@ -526,7 +518,6 @@ async def _private_reply_sent(bot: Bot, exception: Exception | None, api: str, d
     original, qr = taken
     if exception is None:
         if qr:
-            answer.qr_private = True
             try:
                 await bot.send(answer.event, MessageSegment.at(answer.event.user_id) + " " + QR_IN_PRIVATE)
             except Exception as e:
@@ -592,9 +583,30 @@ if getattr(_previous_commit, "_bind_sign", False):
     raise RuntimeError("Skland binding follow-ups already installed")
 
 
+BLOCKED_ACCOUNT = "这个森空岛账号的通关记录和练度对不上，已被停用，不能再使用我的功能"
+
+
+async def _refuse_blocked() -> None:
+    """被封的森空岛账号：不保存，回一句，再把发指令的这个号也封上（之后机器人不再理他）。"""
+    event, bridge = current_event.get(None), sys.modules.get("plugins.official_bridge")
+    if event is not None and hasattr(event, "get_user_id") and bridge is not None:
+        bridge.block_user(event.get_user_id())
+    logger.info("Skland binding: a blocked Skland account was refused and the sender was blocked")
+    with contextlib.suppress(Exception):
+        await UniMessage(BLOCKED_ACCOUNT).send(at_sender=True)
+    raise FinishedException
+
+
 @functools.wraps(_previous_commit)
 async def _commit_with_followups(prepared, session):
-    """保存绑定之后：两款游戏的抽卡记录排队同步，准备同步通知、补充回复、签到和更新卫戍榜。"""
+    """保存绑定之后：两款游戏的抽卡记录排队同步，准备同步通知、补充回复、签到和更新卫戍榜。被封的森空岛账号不保存。"""
+    try:
+        refused = prepared.pending.skland_user_id in blocked_skland()
+    except Exception as e:  # 名单坏了不能拦下所有人的绑定；封禁的号还有桥接那份名单挡着
+        logger.error(f"Skland binding: blocked Skland accounts unreadable ({type(e).__name__}); not checked")
+        refused = False
+    if refused:
+        await _refuse_blocked()
     kind, owner_id = _flow.get(None), prepared.owner_id
     if kind:
         try:
@@ -656,43 +668,6 @@ def _queue_sync(queue, owner_id: int) -> bool:
         return False
 
 
-async def _restore_identity(user_session, session, skland_user_id: str, own_accounts: set) -> str | None:
-    """官方机器人不认识的成员登录了一个已绑定到某个 QQ 号的账号：他就是那个成员吗？
-
-    官方平台不显示 QQ 号，所以通过旧机器人绑定的成员，在有东西把两边对上之前
-    （plugins/official_bridge），对官方机器人来说是陌生人。登录这个森空岛账号就是这样一种对应，
-    前提是只有本人才能做到：私聊里是这样（二维码不给别人看），群里的指令只有二维码私聊发给了本人时才是。只有在这个 QQ 号下
-    还没有认识的其他人、且该成员自己还没绑定任何东西时，才把身份交接过去。
-    返回用来回答的那一行；返回 None 则按普通情况拒绝。
-    """
-    try:
-        from nonebot_plugin_user.models import Bind
-
-        official_bridge = sys.modules.get("plugins.official_bridge")  # 离线测试里没有它；绝不从这里导入
-        if official_bridge is None:
-            return None
-
-        requester = str(user_session.platform_user.id)
-        if own_accounts or not requester.isdigit() or not official_bridge.served_as_placeholder(current_bot.get(), int(requester)):
-            return None
-        owner = await session.scalar(select(SkUser.owner_id).where(SkUser.skland_user_id == skland_user_id).limit(1))
-        numbers = [int(p) for p in await session.scalars(select(Bind.platform_id).where(Bind.bind_id == owner)) if str(p).isdigit()]
-        await session.rollback()
-        if owner is None or not official_bridge.claimable(numbers):
-            return None
-        if not user_session.session.scene.is_private and not _qr_seen_by_asker_only():
-            return RESTORE_IN_PRIVATE
-        if official_bridge.claim_number(current_bot.get(), int(requester), numbers) is None:
-            return None
-        logger.info("Skland bind guard: a member not recognised before logged in to their own bound account; their binding is theirs again")
-        return RESTORED
-    except Exception as e:
-        logger.warning(f"Skland bind guard: identity not restored ({type(e).__name__})")  # 不写异常文字：数据库报错会带上参数（含凭证）
-        with contextlib.suppress(Exception):
-            await session.rollback()
-        return None
-
-
 def _no_usable_role(snapshot) -> str | None:
     """扫到的账号下一个可用的角色都没有时，回复成员的话（按森空岛给的原因）；有可用角色时为 None。"""
     if any(role.is_available for role in snapshot.roles):
@@ -728,15 +703,11 @@ async def _confirm(*, owner_id, pending, snapshot, mode, user_session, session) 
         logger.info("Skland bind guard: refused, Skland's list lacks a game this account has")
         await UniMessage(INCOMPLETE_ROLES).send(at_sender=True)
         return
-    if (refusal := _no_usable_role(snapshot)) is not None:  # 首次绑定、续期、添加账号、找回身份都一样；已绑定的其他账号不受影响
+    if (refusal := _no_usable_role(snapshot)) is not None:  # 首次绑定、续期、添加账号都一样；已绑定的其他账号不受影响
         logger.info("Skland bind guard: refused, the scanned account has no usable role")
         await UniMessage(refusal).send(at_sender=True)
         return
     if taken is not None:
-        restored = await _restore_identity(user_session, session, pending.skland_user_id, set(own_accounts))
-        if restored is not None:
-            await UniMessage(restored).send(at_sender=True)
-            return
         logger.info("Skland bind guard: refused, the account belongs to another QQ")
         await UniMessage(BOUND_ELSEWHERE).send(at_sender=True)
         return

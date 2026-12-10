@@ -44,6 +44,37 @@ driver = get_driver()
 DATA_DIR = store.get_plugin_data_dir()
 idmap = IdMap(DATA_DIR / "idmap.sqlite3")
 bridges: dict[str, Bridge] = {}
+BLOCKED_FILE = DATA_DIR / "blocked.json"  # 封禁的用户编号（JSON 列表）：他们的消息、按钮、通知都不交给插件
+_blocked: tuple[float, frozenset[str]] = (-1.0, frozenset())
+
+
+def blocked_users() -> frozenset[str]:
+    """封禁的用户编号。没有文件是空名单；按修改时间重读，读坏了沿用上一次读到的（同一份坏文件只记一次警告）。"""
+    global _blocked
+    try:
+        mtime = BLOCKED_FILE.stat().st_mtime
+    except OSError:
+        return frozenset()
+    if mtime != _blocked[0]:
+        try:
+            _blocked = (mtime, frozenset(map(str, json.loads(BLOCKED_FILE.read_text("utf-8")))))
+        except (OSError, ValueError, TypeError) as e:
+            logger.warning(f"official bridge: blocked list unreadable ({type(e).__name__}): the last good one stays in use")
+            _blocked = (mtime, _blocked[1])
+    return _blocked[1]
+
+
+def block_user(user_id: int | str) -> None:
+    """把一个用户编号加进封禁名单（先写临时文件再整个替换，600）。"""
+    users = blocked_users()
+    if str(user_id) in users:
+        return
+    tmp = BLOCKED_FILE.with_name(f".{BLOCKED_FILE.name}.tmp")
+    tmp.write_text(json.dumps(sorted(users | {str(user_id)})), "utf-8")
+    tmp.chmod(0o600)
+    tmp.replace(BLOCKED_FILE)
+
+
 online: set[str] = set()  # 当前连着的官方机器人（AppID）
 background: set[asyncio.Task] = set()  # 运行中的任务放在这里，免得被垃圾回收
 

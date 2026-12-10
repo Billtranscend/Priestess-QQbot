@@ -1,19 +1,16 @@
 """成员身份中两个机器人对照不出来的部分。
 
-成员被认出 QQ 号后，原先在占位编号下绑定的东西仍归他；成员也可以自己证明是哪个 QQ 号（认领）。
-原机器人下线后这两件事仍然需要。
+成员被认出 QQ 号后，原先在占位编号下绑定的东西仍归他。
 """
 
 from __future__ import annotations
 
 import asyncio
 
-from nonebot import get_bots, logger
-from nonebot.adapters import Bot as AnyBot
+from nonebot import logger
 
-from .bridge import BridgeBot
 from .idmap import USER_BASE
-from .state import background, official_uins, driver, idmap
+from .state import background, idmap
 
 # ---------------------------------------------------------------- 成员被认出前做过的绑定跟着他走
 
@@ -91,11 +88,7 @@ async def carried(number: int, wait: float = 5.0) -> None:
 
 idmap.on_link = _on_link
 
-# ---------------------------------------------------------------- 认领：成员通过别的途径证明自己是哪个 QQ 号
-#
-# 平台从不告诉一个 OpenID 对应哪个 QQ 号；原机器人下线后，也没法再靠两个机器人收到同一条消息来对照。
-# 有办法自行证明成员身份的插件（plugins/skland_bind_sign：成员在私聊里登录一个绑定了 QQ 号的
-# 森空岛账号）把证明交到这里。
+# ---------------------------------------------------------------- 官方机器人认识谁
 
 
 def recognised(number: str | int) -> bool:
@@ -104,30 +97,3 @@ def recognised(number: str | int) -> bool:
         return False
     row = idmap.user(int(number))
     return row is not None and (int(number) >= USER_BASE or bool(row["linked"]))
-
-
-def served_as_placeholder(bot: AnyBot, uid: int) -> bool:
-    """本桥接以占位编号服务、尚未被认出任何 QQ 号的成员返回 True。"""
-    return isinstance(bot, BridgeBot) and uid >= USER_BASE and idmap.user_openid(uid) is not None
-
-
-def claimable(numbers: list[int]) -> bool:
-    """用户表里同一身份的这些号能否被认领：其中没有任何一个是官方机器人已认识的人。
-
-    特权号（超级用户、机器人）一律不行：要被当成这些号，光在别处登录一次是不够的。
-    """
-    barred = {str(s) for s in driver.config.superusers} | {b.self_id for b in get_bots().values()} | official_uins
-    if not numbers or any(n >= USER_BASE or str(n) in barred for n in numbers):
-        return False
-    return not any((row := idmap.user(n)) is not None and row["linked"] for n in numbers)
-
-
-def claim_number(bot: AnyBot, placeholder: int, numbers: list[int]) -> int | None:
-    """把以 `placeholder` 服务的成员认定为 `numbers` 背后的人；返回他今后使用的号。"""
-    if not served_as_placeholder(bot, placeholder) or not claimable(numbers):
-        return None
-    openid = idmap.user_openid(placeholder)
-    number = numbers[0]
-    idmap.link_user(openid, number)
-    logger.info(f"official bridge: member {placeholder} recognised as {number} (proved by a login of their own)")
-    return number
