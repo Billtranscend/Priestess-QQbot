@@ -534,9 +534,8 @@ def _game_count(game: str, entries: list) -> str:
 def round_text(report, at: datetime) -> str:
     """/全体签到 签完回的那一条：每款游戏签上、失败多少，哪些账号按规则没签。"""
     parts = [f"全体签到完成（{at:%H:%M}）：" + "；".join(_game_count(game, report.entries.get(game, [])) for game in SIGN_GAMES) + "。"]
-    skipped = [f"等认出来的 {report.left_out} 个账号" if report.left_out else "", f"疑似已离开的 {report.paused} 个账号" if report.paused else ""]
-    if any(skipped):
-        parts.append("和".join(filter(None, skipped)) + "没签。")
+    if report.paused:
+        parts.append(f"疑似已离开的 {report.paused} 个账号没签。")
     if report.broken:
         parts.append(f"另有 {report.broken} 处出错没签成，下一次自动签到会再签。")
     if any(sign_failed(entry) for entries in report.entries.values() for entry in entries):

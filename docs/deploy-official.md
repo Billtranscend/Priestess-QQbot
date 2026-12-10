@@ -92,10 +92,6 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
    第一次启动要下载森空岛资源和 AKEData 的数据表，要等几分钟。日志里出现 `official bridge: <AppID> connected`，就是连上平台了。
    把机器人拉进一个群，上线前只能是沙箱里的测试群，然后 @机器人 发 `/skl帮助` 试一下。
 
-   连上以后还要等 3 分钟，日志里出现 `official bridge: scheduled pushes now go through the official bot`，
-   定时推送、发给超级用户的私聊提醒，还有绑定后抽卡记录拉完的那条回复才发得出去。以后每次启动、和平台断线重连之后都是这样。
-   这 3 分钟里指令照常能用，只是这时绑定的话，那条回复多半收不到。想试绑定，等这一行出来再发 `/skl绑定`。
-
 6. 把自己设成超级用户
 
    平台不给 QQ 号。桥接层给每个成员分一个从 90 亿起的编号，你自己也一样，所以 `SUPERUSERS` 里填 QQ 号没有用。
@@ -235,7 +231,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 
 [nonebot-bison](https://github.com/MountainDash/nonebot-bison) 单独运行，自己监听一个 OneBot v11 的反向 WebSocket 地址。
 在 `.env` 设置 `OFFICIAL_BRIDGE_ONEBOT_CLIENTS`，填上这个地址和 Bison 那边的 access token，桥接层就会连过去，Bison 的推送经官方机器人发出。
-没和 NapCat 并存过的机器人启动后过 3 分钟才去连，到时日志里有一行 `official bridge relay: connecting the other OneBot programs to the official bot`。
+机器人连上官方平台后马上去连，日志里有一行 `official bridge relay: connecting the other OneBot programs to the official bot`。
 
 Bison 那边不用为官方机器人改别的，只有它自己的 `SUPERUSERS` 要注意：Bison 看到的成员也是桥接层的编号，
 要填和这个机器人 `.env` 里 `SUPERUSERS` 一样的号码。从零部署的就是第 6 步查到的编号，不是 QQ 号。

@@ -79,21 +79,14 @@ CREATE INDEX IF NOT EXISTS members_by_openid ON members (openid);
 
 
 class IdMap:
-    on_link = None  # 关联完成后调用，参数为（成员原来的编号，成员现在的 QQ 号）
-
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
-        self._former: dict[int, str] = {}  # 本次运行中成员被认出前用的占位编号 -> 其 OpenID
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(_SCHEMA)
-        if "linked_at" not in {row["name"] for row in self._db.execute("PRAGMA table_info(users)")}:
-            self._db.execute("ALTER TABLE users ADD COLUMN linked_at REAL NOT NULL DEFAULT 0")
-        have = {row["name"] for row in self._db.execute("PRAGMA table_info(groups)")}
-        for column, kind in (("added_by", "TEXT NOT NULL DEFAULT ''"), ("hears_all", "INTEGER NOT NULL DEFAULT 0"), ("muted_at", "REAL NOT NULL DEFAULT 0")):
-            if column not in have:
-                self._db.execute(f"ALTER TABLE groups ADD COLUMN {column} {kind}")
+        if "muted_at" not in {row["name"] for row in self._db.execute("PRAGMA table_info(groups)")}:
+            self._db.execute("ALTER TABLE groups ADD COLUMN muted_at REAL NOT NULL DEFAULT 0")
 
     def close(self) -> None:
         self._db.close()
@@ -140,68 +133,6 @@ class IdMap:
     def user_by_openid(self, openid: str) -> sqlite3.Row | None:
         return self._db.execute("SELECT * FROM users WHERE openid = ?", (openid,)).fetchone()
 
-    def is_linked(self, openid: str) -> bool:
-        row = self.user_by_openid(openid)
-        return bool(row and row["linked"])
-
-    def link_user(self, openid: str, qq: int) -> int | None:
-        """给 `openid` 设定真实号码 `qq`。返回它之前的编号（新出现的为 None）。
-
-        如果该号码原来由另一个 OpenID 持有，那个 OpenID 改用一个新的虚拟编号：一个 QQ 号同一时间
-        只属于一个 OpenID，以最新的证明为准。
-        """
-        qq = int(qq)
-        self._db.execute("BEGIN IMMEDIATE")
-        try:
-            holder = self._db.execute("SELECT openid FROM users WHERE uid = ?", (qq,)).fetchone()
-            if holder is not None and holder["openid"] != openid:
-                self._db.execute(
-                    "UPDATE users SET uid = ?, linked = 0, updated_at = ? WHERE openid = ?",
-                    (self._next("users", "uid", USER_BASE), time.time(), holder["openid"]),
-                )
-            row = self._db.execute("SELECT uid FROM users WHERE openid = ?", (openid,)).fetchone()
-            if row is None:
-                self._db.execute(
-                    "INSERT INTO users (openid, uid, linked, updated_at, linked_at) VALUES (?, ?, 1, ?, ?)", (openid, qq, time.time(), time.time())
-                )
-            else:
-                self._db.execute(
-                    "UPDATE users SET uid = ?, linked = 1, updated_at = ?, linked_at = ? WHERE openid = ?", (qq, time.time(), time.time(), openid)
-                )
-            self._db.execute("COMMIT")
-        except BaseException:
-            self._db.execute("ROLLBACK")
-            raise
-        before = row["uid"] if row else None
-        if before is not None and before != qq and before >= USER_BASE:
-            self._former[before] = openid
-        if before is not None and before != qq and self.on_link is not None:
-            self.on_link(before, qq)
-        return before
-
-    def former_openid(self, uid: int) -> str | None:
-        """本次运行中，这个占位编号在被认出之前属于谁。
-
-        回复某条消息时如果发送者恰好被认出，那条消息带的仍是原来的编号。占位编号不会重复分配，
-        所以这条回复只可能是给这个人的。
-        """
-        return self._former.get(int(uid))
-
-    def unlink_user(self, qq: int) -> bool:
-        row = self._db.execute("SELECT openid FROM users WHERE uid = ? AND linked = 1", (int(qq),)).fetchone()
-        if row is None:
-            return False
-        self._db.execute(
-            "UPDATE users SET uid = ?, linked = 0, updated_at = ? WHERE openid = ?",
-            (self._next("users", "uid", USER_BASE), time.time(), row["openid"]),
-        )
-        return True
-
-    def linked_at(self, openid: str) -> float | None:
-        """这个 OpenID 何时关联到它的 QQ 号；尚未关联时为 None。"""
-        row = self.user_by_openid(openid)
-        return float(row["linked_at"]) if row and row["linked"] else None
-
     def meta(self, key: str) -> str | None:
         row = self._db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return row["value"] if row else None
@@ -214,7 +145,7 @@ class IdMap:
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
-        """里面的多次写入合成一次提交（一次写盘）。里面不能再调用自己开事务的方法（link_user 等）。"""
+        """里面的多次写入合成一次提交（一次写盘）。里面不能再调用自己开事务的方法（link_group 等）。"""
         self._db.execute("BEGIN IMMEDIATE")
         try:
             yield
@@ -254,15 +185,9 @@ class IdMap:
         where = " WHERE active = 1" if active_only else ""
         return self._db.execute(f"SELECT * FROM groups{where} ORDER BY gid").fetchall()
 
-    def note_group(self, openid: str, *, added_by: str | None = None, hears_all: bool | None = None, name: str | None = None) -> None:
-        """记录谁把机器人拉进群、该群是否把所有消息都推送给机器人（而不只是 @ 它的），
-        以及群名（向平台查到的，或并存时从原机器人那里抄的）。"""
-        if name is not None:
-            self._db.execute("UPDATE groups SET name = ? WHERE openid = ? AND name IS NOT ?", (name, openid, name))  # 没变就不写
-        if added_by is not None:
-            self._db.execute("UPDATE groups SET added_by = ? WHERE openid = ?", (added_by, openid))
-        if hears_all is not None:
-            self._db.execute("UPDATE groups SET hears_all = ? WHERE openid = ?", (int(hears_all), openid))
+    def note_group(self, openid: str, *, name: str) -> None:
+        """记下向平台查到的群名。"""
+        self._db.execute("UPDATE groups SET name = ? WHERE openid = ? AND name IS NOT ?", (name, openid, name))  # 没变就不写
 
     def set_group_muted(self, openid: str, muted: bool) -> None:
         """该群是否拒收官方机器人的主动消息（不拒收时为 0，否则为最近一次拒收的时间）。"""
@@ -444,25 +369,6 @@ class IdMap:
         )
         return {str(uid): float(at) for uid, at in rows}
 
-    # 另一个机器人最后一次给出的某群完整成员名单，留到那个机器人离开该群后使用
-
-    def save_roster(self, gid: int, members: list[dict]) -> None:
-        rows = [
-            (int(gid), int(m["user_id"]), str(m.get("nickname") or ""), str(m.get("card") or ""), str(m.get("role") or "member"), float(m.get("join_time") or 0))
-            for m in members if m.get("user_id")
-        ]
-        self._db.execute("BEGIN IMMEDIATE")
-        try:
-            self._db.execute("DELETE FROM roster WHERE gid = ?", (int(gid),))
-            self._db.executemany("INSERT OR REPLACE INTO roster (gid, uid, nickname, card, role, joined_at) VALUES (?, ?, ?, ?, ?, ?)", rows)
-            self._db.execute(
-                "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (f"roster_taken:{int(gid)}", str(time.time()))
-            )
-            self._db.execute("COMMIT")
-        except BaseException:
-            self._db.execute("ROLLBACK")
-            raise
-
     def forget_group(self, openid: str) -> int | None:
         """机器人不在这个群了（被移出或群已解散）：删掉关于它的一切，返回它原来的编号。
         再被拉进来时，它会是一个全新的群。"""
@@ -511,21 +417,10 @@ class IdMap:
         )
         return {uid for (uid,) in rows}
 
+    # 名单表：一些群早先保存下来的完整成员名单（按 QQ 号），不再更新；和见过的成员一起算作群成员
+
     def roster(self, gid: int) -> list[sqlite3.Row]:
         return self._db.execute("SELECT * FROM roster WHERE gid = ?", (int(gid),)).fetchall()
 
     def roster_member(self, gid: int, uid: int) -> sqlite3.Row | None:
         return self._db.execute("SELECT * FROM roster WHERE gid = ? AND uid = ?", (int(gid), int(uid))).fetchone()
-
-    def roster_taken(self, gid: int) -> float:
-        return float(self.meta(f"roster_taken:{int(gid)}") or 0)
-
-    def roster_final(self, gid: int) -> bool:
-        """给出名单的机器人离开该群后为 True：此后不会再有新的名单。"""
-        return self.meta(f"roster_final:{int(gid)}") is not None
-
-    def set_roster_final(self, gid: int, final: bool) -> None:
-        if final:
-            self.set_meta(f"roster_final:{int(gid)}", str(time.time()))
-        else:
-            self._db.execute("DELETE FROM meta WHERE key = ?", (f"roster_final:{int(gid)}",))

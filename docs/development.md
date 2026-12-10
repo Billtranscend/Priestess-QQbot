@@ -54,7 +54,7 @@ deploy/
   restart_when_idle.py         等到没有指令在处理、也没有战绩收集、卫戍榜统计、账号体检或夜间签到在进行时，再重启服务
   restore_health_backup.py     把账号体检删掉的账号、角色和抽卡记录从备份写回数据库（先核对，加 --apply 才写）
 plugins/
-  official_bridge/             QQ 官方机器人桥接层；coexist/ 是和 NapCat 账号并存时才用的部分
+  official_bridge/             QQ 官方机器人桥接层
   quick_buttons.py             快捷按钮；按钮发不出时的文字；按钮菜单和带 recall_text 的文字菜单的撤回
   friend_welcome/              加好友时的欢迎语和可点的指令，机器人进群时的设置说明；/抽卡记录 问看哪一款游戏
   ef_theme/                    共用的终末地风格样式和字体
@@ -70,7 +70,7 @@ plugins/
   weekly_report/               本周任务（/本周任务，发指令时生成）
   game_calendar/               两款游戏的活动日历和活动开启通知
   skland_health/               账号体检；每晚签到（00:05 一轮签完两款）和森空岛请求的超时重试；backup.py 是删除前的备份（backups/skland-health/ 下只追加的 .jsonl）；
-                               inactive.py 是 14 天规则的判断；dormant.py 是迁移期间未认出成员的暂停和 45 天后解绑
+                               inactive.py 是 14 天规则的判断
   skland_away.py               疑似已离开的成员（不在机器人任何群里、也不是好友）：先停掉为他跑的定时任务，周一体检时解绑
   skland_activity/             活跃档：每晚的抽卡同步、竞速和配装按最近玩得多不多决定读不读一个成员（tiers.py 打分定档，
                                status.py 读角色状态，记录在 data/skland_activity/activity.sqlite3）
@@ -94,7 +94,6 @@ plugins/
   skland_shortcuts/            指令别名，上游提示语改成这里的指令名；没绑定、没有默认角色时说明接着发什么
   skland_resource_resilience/  上游资源下载的超时和重试；启动时先读本地数据，资源检查放到启动以后
   command_tolerance/           指令进来前统一写法：去掉开头的文字版「@机器人」、「角色2」换成 -r 2、去掉末尾的空白
-  temp_session_forward/        和 NapCat 账号并存时，群临时会话里触发的合并转发只发给本人（随 coexist/ 一起删）
   forward_reply_owner/         群里不发上游「…过多，将以多张图片形式发送」这类预告
   strict_command.py            指令严格匹配的规则
   shared.py                    共用的小工具：原子写 JSON、取当前的 OneBot 机器人、私聊通知超级用户、
@@ -109,7 +108,7 @@ local_plugins/                 只在本机用的插件：放进来的包会被 
 好几个本地插件是包着上游函数工作的，启动时会核对上游文件的 SHA-256，所以 `requirements.txt` 固定了 nonebot-plugin-skland 的版本。
 升级上游后要是对不上，对应的插件会拒绝启动，或者退回上游原来的行为。这时要重新看过上游的改动，再更新代码里的校验值。
 
-间接依赖也要固定。`skland_shortcuts`、`forward_reply_owner`、`temp_session_forward` 这些依赖 nonebot-plugin-alconna 的内部行为，
+间接依赖也要固定。`skland_shortcuts`、`forward_reply_owner` 这些依赖 nonebot-plugin-alconna 的内部行为，
 版本对不上时可能启动就报错，也可能悄悄失效。`requirements.lock` 是线上机器人正在用的完整版本表，安装时带上 `-c requirements.lock`。
 nonebot-plugin-htmlrender 固定在 0.6.7，不要升级。
 
@@ -119,7 +118,6 @@ nonebot-plugin-htmlrender 固定在 0.6.7，不要升级。
 
 | 标记 | 保留的条件 |
 |---|---|
-| `<!--migration-->…<!--/migration-->` | `HELP_MIGRATION_NOTE=true` |
 | `<!--bison-->…<!--/bison-->` | `HELP_BISON=true`。Bison 的指令不属于这个项目，没装 Bison 时不应该出现 |
 
 文中的 `BOT_NAME` 会换成 `.env` 的 `HELP_BOT_NAME`，默认「机器人」。机器人启动时比较这次生成的页面和上次的是否一样，

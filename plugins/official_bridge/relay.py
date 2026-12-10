@@ -1,10 +1,9 @@
 """让其他 OneBot v11 程序也能用上官方机器人。
 
-为 OneBot v11 编写的独立程序（这里是跑在自己容器里的 nonebot-bison）等着某个 OneBot 实现像 NapCat
-那样通过反向 WebSocket 连上它。本模块就是桥接这一侧的连接：以桥接机器人的号码连接配置的地址，
+为 OneBot v11 编写的独立程序（这里是跑在自己容器里的 nonebot-bison）等着某个 OneBot 实现
+通过反向 WebSocket 连上它。本模块就是桥接这一侧的连接：以桥接机器人的号码连接配置的地址，
 转发桥接机器人处理的事件，并像执行桥接机器人自身插件的调用那样（bridge.py）执行对方发回的 API 调用。
-
-对方程序那边什么都不用改：地址、access token、指令都和原来一样。
+对方程序按连一个普通的 OneBot 实现来配置（地址、access token）。
 """
 
 from __future__ import annotations

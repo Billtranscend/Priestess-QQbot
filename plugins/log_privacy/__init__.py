@@ -25,7 +25,7 @@ __plugin_meta__ = PluginMetadata(
     type="application",
 )
 
-EVENT = re.compile(r"^(?P<head>.*? \| \[message(?:_sent)?\.[\w.]*\]: )(?P<rest>.*)$", re.S)
+EVENT = re.compile(r"^(?P<head>.*? \| \[message\.[\w.]*\]: )(?P<rest>.*)$", re.S)
 UNPARSED = re.compile(r"^(?P<head>QQ \| Failed to parse event )(?P<rest>.*)$", re.S)
 UNKNOWN = re.compile(r"^(?P<head>QQ \| Unknown payload from server: )")  # 只认适配器自己这一行：聊天文字和载荷里也会出现这句话
 KIND = re.compile(r"\btype='([A-Z_]+)'")

@@ -5,8 +5,6 @@
 删除前的备份留 14 天）。平台不给成员名单时，「不在任何群」是靠退群记录和见过谁推断的：只在私聊里用过机器人、
 又删了好友的人，即使还在某个群里也会被当成离开；重新绑定就能再用。
 两次查询之间露过一面也算：桥接记着每个号最后一次能证明在场的时间（last_present）。
-等待重新绑定的人（官方机器人从未认出）怎么认、留多久不归这里管（见 plugins/skland_health/dormant.py），
-但全员任务一样跳过他们：paused_owners 把两种人合在一起。
 
 普通模块，不是插件：每个全员任务和体检（预览也是）开始时问一次、记下计时，所以不逐群读名单。
 """
@@ -29,6 +27,17 @@ from plugins.shared import write_json
 
 AWAY_DAYS = 0  # 发现后多少天才解绑：0 = 遇到的第一次每周体检（包括当场发现的那次）
 AWAY_FILE = Path(__file__).resolve().parents[1] / "data" / "skland_health" / "away.json"
+DAY = 86400
+
+
+def overdue(since: float, now: float, days: int = AWAY_DAYS) -> bool:
+    """从 since 起是否已满 days 天。"""
+    return now - since >= days * DAY
+
+
+def days_left(since: float, now: float, days: int = AWAY_DAYS) -> int:
+    """从 since 起到满 days 天还剩几整天（到期后为 0）。"""
+    return max(0, int((since + days * DAY - now + DAY - 1) // DAY))
 
 
 def away_members(binds: Iterable[tuple[str, int]], present: set[str], recognised: Callable[[str], bool],
@@ -98,13 +107,8 @@ async def superuser_owners(session) -> set[int]:
 
 
 async def paused_owners(session) -> set[int]:
-    """全员任务这一次要跳过的所有者：疑似已离开的，加上等官方机器人认出的；哪一种查不清，那一种就当作没有。"""
-    paused = set(await away_owners(session) or ())
-    health = sys.modules.get("plugins.skland_health")  # 它导入本模块，这里绝不导入它
-    if health is not None:
-        waiting, _ = await health.members_waiting(session)
-        paused |= waiting or set()
-    return paused
+    """全员任务这一次要跳过的所有者：疑似已离开的；查不清时当作没有。"""
+    return set(await away_owners(session) or ())
 
 
 async def still_away(session, owner: int, since: float) -> bool:

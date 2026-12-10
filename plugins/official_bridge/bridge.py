@@ -291,7 +291,6 @@ class Inbound:
     text: str = ""  # 去掉空白后的文字
     at_me: bool = False  # 它 @ 了机器人（这条消息是不是对机器人说的，靠它判断）
     ref_idx: str | None = None  # 引用它时所指向的引用标识
-    taken_for: int | None = None  # 另一个机器人听到的那条消息，这条已被判定为它在平台上的副本
     event: bool = False  # 不是消息，而是一个可以回复的事件（成员添加了机器人）；这时 msg_id 是事件的 id
     private_refused: bool = False  # 用私聊回复这条群消息被平台拒过（多半对方不是机器人好友）：不再试
 
@@ -398,10 +397,6 @@ class BridgeAdapter(BaseAdapter):
         return "OneBot V11"
 
     async def _call_api(self, bot: OneBot, api: str, **data: Any) -> Any:
-        if self.bridge.route is not None:  # 原机器人还在时，只有它能做的事交给它
-            other = await self.bridge.route(api, data)
-            if other is not None:
-                return await other.call_api(api, **data)
         handler = getattr(self.bridge, f"api_{api}", None)
         if handler is None:
             raise ActionFailed(status="failed", retcode=1404, msg=f"{api} is not available on the official bot", wording="官方机器人不支持该操作")
@@ -417,7 +412,6 @@ class BridgeAdapter(BaseAdapter):
 
 
 class Bridge:
-    copy_wait = 3.0  # 回复等待它所回复消息的平台副本到达的秒数（见 _await_copy）
     media_needs_text = False  # API 拒收过不带任何文字的图片后置为 True
 
     def __init__(self, driver: Driver, idmap: IdMap, qq_bot: QQBot, self_id: str, *, mention_markup: bool = False, members_authoritative: bool = False) -> None:
@@ -446,17 +440,8 @@ class Bridge:
         self._state_next_at = 0.0  # time.monotonic() 到这个时刻之前不问 bot_state（全机器人共用）
         # 正在读成员名单的群 -> 每次读一组（读期间发言、进群的人，读期间发言、进群、退群的人，读期间进群、退群的人）
         self._reading: dict[str, list[tuple[set[str], set[str], set[str]]]] = {}
-        self.on_sent: Any = None  # 每向群里发出一段文字就调用一次，参数为（群 OpenID，文字）
-        self.route: Any = None  # async (api, params) -> 应该接手该调用的另一个 OneBot 机器人，或 None
-        self.other_groups: Any = None  # async () -> 那个机器人的群列表
         self.stitch_height = 0  # 合并转发卡片的各页拼成不超过这个高度的图（0：每页单独发）
-        self.census_groups: Any = None  # async () -> 那个机器人所在的全部群（尽可能确定）；无法确定时抛异常
-        self.old_bot_gone_at: Any = None  # () -> 那个机器人被确认已不在任何群的时间；还在某个群、或没确认过时为 None
-        self.other_role: Any = None  # async (群号) -> 那个机器人在该群的身份，或 None
-        self.speak_for: Any = None  # async (群号, 消息) -> 由那个机器人发出，失败时抛异常
-        self.names: OrderedDict[int, str] = OrderedDict()  # 只知道编号的成员的名字（原机器人听到的）
         self._unprompted: dict[tuple[str, str], deque[float]] = {}
-        self._copy_awaited: OrderedDict[int, None] = OrderedDict()  # 已经等过一次平台副本的消息
 
     # ------------------------------------------------------------------ 接收
 
@@ -637,7 +622,6 @@ class Bridge:
             common = dict(time=self._timestamp(event.timestamp), self_id=self.self_id, post_type="notice", user_id=self.self_id, group_id=gid, operator_id=operator)
             if isinstance(event, qe.GroupAddRobotEvent):
                 self.idmap.set_group_active(event.group_openid, True)
-                self.idmap.note_group(event.group_openid, added_by=event.op_member_openid)
                 if event.op_member_openid:  # 拉机器人进群的人此刻一定在群里：记成成员，去掉更早的退群标记；身份不知道，不覆盖已有的
                     self._present(event.group_openid, event.op_member_openid)
                     self._note_member(gid, event.group_openid, event.op_member_openid, None, None, listed=True, at=self._timestamp(event.timestamp))
@@ -738,20 +722,13 @@ class Bridge:
     # ------------------------------------------------------------------ 发送
 
     def _name_of(self, uid: int, group_openid: str | None) -> str:
-        openid = (self.idmap.user_openid(uid) or self.idmap.former_openid(uid)) if group_openid else None  # 刚被认领的成员：事件里还是旧编号
+        openid = self.idmap.user_openid(uid) if group_openid else None
         if openid and group_openid:
             row = self.idmap.member(group_openid, openid)
             if row and row["nickname"]:
                 return row["nickname"]
         row = self.idmap.user(uid)
-        return (row["nickname"] if row and row["nickname"] else "") or self.names.get(uid) or str(uid)
-
-    def remember_name(self, uid: int, name: str) -> None:
-        if name:
-            self.names[uid] = name
-            self.names.move_to_end(uid)
-            while len(self.names) > 5000:
-                self.names.popitem(last=False)
+        return (row["nickname"] if row and row["nickname"] else "") or str(uid)
 
     async def _pace(self, kind: str, openid: str) -> None:
         """对同一个聊天的主动消息每分钟限 20 条：宁可等一等，也不要被拒。"""
@@ -868,15 +845,6 @@ class Bridge:
         quote = _quotes_question()
         if self._about_others(event) or quote:
             copy = _current.get()
-            if copy is None:
-                # 由另一个机器人听到：平台上的副本是该成员发出指令之后的那条消息（有多条时取文字相同的），
-                # 未被认出的成员则取文字相同的最新一条。
-                text, sent = self._answering()[1], float(getattr(event, "time", 0) or 0)
-                recent = [i for i in self.recent.get((GROUP, group_openid), ()) if time.time() - i.at < PASSIVE[GROUP][0] and i.taken_for in (None, mid)]
-                own = [i for i in recent if i.author == int(uid) and i.at >= sent - 5]
-                copy = next((i for i in own if text and i.text == text), None) or next(iter(own), None) or next((i for i in reversed(recent) if text and i.text == text), None)
-                if copy is not None:
-                    copy.taken_for = mid  # 一个副本只代表一条消息：该成员的下一条指令是另一条
             if self.ledger.get(mid) is not None or (copy is not None and copy.ref_idx):
                 first.quote_ref = copy.ref_idx if copy is not None else None
                 return
@@ -949,8 +917,7 @@ class Bridge:
     def _pick_inbound(self, kind: str, openid: str) -> Inbound | None:
         """回复可以挂靠的那条收到的消息（回复不像主动消息那样有数量限制）。
 
-        在群里只用被回复成员的消息，不借用别人的：他自己的，或原机器人
-        听到的那条消息在平台上的副本。不针对任何人发的东西（推送）不挂靠任何消息。
+        在群里只用被回复成员自己的消息，不借用别人的。不针对任何人发的东西（推送）不挂靠任何消息。
         """
         current = _current.get()
         if current and current.kind == kind and current.openid == openid and current.usable():
@@ -964,38 +931,10 @@ class Bridge:
             if kind != GROUP or item.author == uid or (text and item.text == text and time.time() - item.at < 30):
                 return item
         if kind == C2C and current and current.kind == GROUP and not current.event and not current.private_refused and current.usable():
-            if openid in (self.idmap.user_openid(current.author), self.idmap.former_openid(current.author)):
+            if openid == self.idmap.user_openid(current.author):
                 # 正在处理这位成员的群消息：平台允许用私聊回复它（对方得是机器人好友），次数和群里的回复共用
                 return current
         return None
-
-    async def _await_copy(self, openid: str) -> None:
-        """给被回复消息的平台副本一点时间到达。
-
-        消息可能在平台把它投递到这里之前就到了插件那里：群里另一个机器人先听到了。这时立即给出的回复
-        找不到可以挂靠的消息，只能作为主动消息发出；群不允许主动消息时就根本发不出去（成员的指令在
-        同一秒内被回复）。每条消息只等一次，而且只在确实会有副本时才等：该群推送全部消息，
-        或这条消息 @ 了机器人。
-        """
-        if self.copy_wait <= 0 or _current.get() is not None:
-            return  # 平台自己投递的：处理的就是它的副本
-        try:
-            event = current_event.get()
-        except LookupError:
-            return  # 没有回复对象（推送）
-        mid = getattr(event, "message_id", None)
-        if mid is None or getattr(event, "user_id", None) is None or mid in self._copy_awaited:
-            return
-        self._copy_awaited[mid] = None
-        while len(self._copy_awaited) > 500:
-            self._copy_awaited.popitem(last=False)
-        row = self.idmap.group_by_openid(openid)
-        mentions_me = any(seg.type == "at" and str(seg.data.get("qq")) == str(self.self_id) for seg in getattr(event, "original_message", None) or ())
-        if row is None or not (row["hears_all"] or mentions_me):
-            return
-        deadline = time.monotonic() + self.copy_wait
-        while self._pick_inbound(GROUP, openid) is None and time.monotonic() < deadline:
-            await asyncio.sleep(0.1)
 
     async def _download(self, url: str) -> bytes | None:
         try:
@@ -1162,8 +1101,6 @@ class Bridge:
             else:
                 raise
             result = await attempt(retry)
-        if self.on_sent is not None and kind == GROUP and part.text.strip():
-            self.on_sent(openid, part.text)
         if kind == GROUP and part.file_type and part.mentions:
             self._mention_later(openid, next(iter(part.mentions.values())))
         ref = getattr(getattr(result, "ext_info", None), "ref_idx", None)
@@ -1176,46 +1113,26 @@ class Bridge:
             raise ActionFailed(status="failed", retcode=1200, msg="nothing to send", wording="消息为空")
         ids: list[str] = []
         ref: str | None = None
-        if kind == GROUP and self._pick_inbound(kind, openid) is None:
-            await self._await_copy(openid)
         if kind == GROUP:
             self._address(parts, openid)
             if self.mention_markup:
                 parts = self._words_apart(parts)
-        for index, part in enumerate(parts):
+        for part in parts:
             try:
                 if kind == GROUP and self._muted(openid) and self._pick_inbound(kind, openid) is None and not await self._allowed_again(openid):
                     raise _Muted()
                 official_id, ref_idx = await self._post(kind, openid, part)
             except Exception as e:
-                # 不允许机器人主动发言的群只接受对平台投递的消息的回复。原机器人还在时，其余的经它发出，
-                # 免得原机器人听到的指令没人回应。
-                # 官方一侧的其他故障（机器人被下架、API 连不上）也一样：有回复比由哪个机器人回复更重要。
-                if _passive_only():
-                    if isinstance(e, _Muted):  # 只许被动回复：不交给原机器人代发，按平台的拒收码报出
-                        raise ActionFailed(status="failed", retcode=UNPROMPTED_REFUSED, msg="the group does not let the bot speak unprompted", wording="本群未允许机器人主动发言") from None
-                    raise  # 只许被动回复：也不交给原机器人代发
-                row = self.idmap.group_by_openid(openid) if kind == GROUP else None
+                # 不允许机器人主动发言的群只接受对平台投递的消息的回复：平台拒收时记下这个群（只许被动回复的插件不记），
+                # 已知拒收而没有可回复的消息时按平台的拒收码报出
+                row = self.idmap.group_by_openid(openid) if kind == GROUP and not _passive_only() else None
                 if row is not None and getattr(e, "code", None) == UNPROMPTED_REFUSED:
                     self._refusals[openid] = self._refusals.get(openid, 0) + 1 if row["muted_at"] else 1
                     self.idmap.set_group_muted(openid, True)
-                    logger.info(f"official bridge: group {row['gid']} does not let the official bot speak unprompted" + ("; the old bot says it instead" if self.speak_for is not None else "; not sent"))
-                if row is None or self.speak_for is None:
-                    if isinstance(e, _Muted):
-                        raise ActionFailed(status="failed", retcode=UNPROMPTED_REFUSED, msg="the group does not let the bot speak unprompted", wording="本群未允许机器人主动发言") from None
-                    raise
-                if getattr(e, "code", None) == UNPROMPTED_REFUSED:
-                    pass
-                elif not isinstance(e, _Muted):
-                    logger.warning(f"official bridge: sending to group {row['gid']} failed ({getattr(e, 'code', None) or type(e).__name__}); the old bot says it instead")
-                rest = Message()
-                for later in parts[index:]:
-                    rest += self._as_segments(later)
-                try:
-                    await self.speak_for(row["gid"], rest)
-                except Exception:
-                    raise e from None  # 那里其实没有别的机器人：维持原来的失败
-                break
+                    logger.info(f"official bridge: group {row['gid']} does not let the official bot speak unprompted; not sent")
+                if isinstance(e, _Muted):
+                    raise ActionFailed(status="failed", retcode=UNPROMPTED_REFUSED, msg="the group does not let the bot speak unprompted", wording="本群未允许机器人主动发言") from None
+                raise
             else:
                 if kind == GROUP and not _was_reply.get():
                     row = self.idmap.group_by_openid(openid)
@@ -1402,18 +1319,6 @@ class Bridge:
         logger.info(f"official bridge: group {row['gid'] if row else '?'} lets the official bot speak unprompted again (bot_state)")
         return True
 
-    @staticmethod
-    def _as_segments(part: Part) -> Message:
-        """为官方 API 切开的一段消息，重新表示成 OneBot 消息。"""
-        out = Message()
-        if part.text.strip():
-            out.append(MessageSegment.text(part.text))
-        if part.file_type:
-            kind = {1: "image", 2: "video", 3: "record", 4: "file"}[part.file_type]
-            source = "base64://" + base64.b64encode(part.data).decode() if part.data is not None else part.url
-            out.append(MessageSegment(kind, {"file": source, **({"name": part.name} if part.name else {})}))
-        return out
-
     def _group(self, group_id: Any) -> str:
         openid = self.idmap.group_openid(int(group_id))
         if openid is None:
@@ -1421,7 +1326,7 @@ class Bridge:
         return openid
 
     def _user(self, user_id: Any) -> str:
-        openid = self.idmap.user_openid(int(user_id)) or self.idmap.former_openid(int(user_id))
+        openid = self.idmap.user_openid(int(user_id))
         if openid is None:
             raise ActionFailed(status="failed", retcode=1200, msg=f"user {user_id} has never talked to the official bot", wording="该用户尚未使用过官方机器人")
         return openid
@@ -1449,8 +1354,6 @@ class Bridge:
         buttons = [[(str(label), str(command)) for label, command in row] for row in rows or [] if row]
         if not buttons:
             raise ActionFailed(status="failed", retcode=1200, msg="no buttons to send", wording="没有按钮")
-        if kind == GROUP and self._pick_inbound(kind, openid) is None:
-            await self._await_copy(openid)
         text = str(text or "").strip() or "请选择"
         if kind == GROUP and str(mention or "").isdigit():
             member = self.idmap.user_openid(int(mention))
@@ -1619,23 +1522,12 @@ class Bridge:
         }
 
     async def api_get_group_list(self, no_cache: bool = False, **_: Any) -> list[dict]:
-        groups = {row["gid"]: self._group_info(row) for row in self.idmap.groups()}
-        theirs = await self.census_groups() if no_cache and self.census_groups is not None else None
-        if theirs is not None:
-            # 要求重新查询时，这份列表是用来判断谁还在机器人服务的任何一个群里的（见
-            # api_get_group_member_list）：两个机器人所在的全部群。只有本机器人在、还没见过任何成员的群
-            # 不计入，因为对它什么也说不了。
-            # 原机器人的群无法确定时，整个查询失败。
-            groups = {gid: group for gid, group in groups.items() if gid < GROUP_BASE or group["member_count"]}
-            for group in theirs:
-                gid = int(group["group_id"])
-                groups[gid] = {**groups.get(gid, {}), **group}
-            return list(groups.values())
-        if self.other_groups is not None:  # 给定时任务的统一列表：两个机器人所在的全部群
-            for group in await self.other_groups():
-                gid = int(group["group_id"])
-                groups[gid] = {**groups.get(gid, {}), **group}
-        return list(groups.values())
+        groups = [self._group_info(row) for row in self.idmap.groups()]
+        if no_cache:
+            # 要求重新查询时，这份列表是用来判断谁还在机器人的任何一个群里的（见 api_get_group_member_list）：
+            # 占位群号、还没见过任何成员的群不计入，对它什么也说不了。
+            groups = [group for group in groups if group["group_id"] < GROUP_BASE or group["member_count"]]
+        return groups
 
     async def api_get_group_info(self, group_id: Any, **_: Any) -> dict:
         row = self.idmap.group(int(group_id))
@@ -1663,9 +1555,9 @@ class Bridge:
         }
 
     def _members_known(self, gid: int, group_openid: str) -> list[dict]:
-        """本机器人见过的成员，后面再接上另一个机器人最后一次给出的该群完整名单上的成员。
+        """见过的成员，后面再接上名单表里该群那份名单上的其他人。
 
-        那份名单停留在那个机器人最后在群里的那天：之后退群的人仍在上面，之后进群的人要等他发言才有。
+        那份名单不再更新：之后退群的人仍在上面，之后进群的人要等他露面才有。
         """
         seen = [self._member_info(gid, row) for row in self.idmap.members(group_openid)]
         have = {member["user_id"] for member in seen} | {self.self_id}
@@ -1674,13 +1566,11 @@ class Bridge:
     async def api_get_group_member_info(self, group_id: Any, user_id: Any, **_: Any) -> dict:
         gid, uid = int(group_id), int(user_id)
         if uid == self.self_id:
-            # 问“机器人是不是这里的管理员”是为了知道它在群里能做什么；原机器人也在时，需要管理员的事
-            # 由它来做：取两者中较高的身份。
+            # 问“机器人是不是这里的管理员”是为了知道它在群里能做什么
             info = await self.api_get_login_info()
             openid = self.idmap.group_openid(gid)
             own = self.idmap.member(openid, SELF) if openid else None
-            roles = [own["role"] if own else ("member" if openid else None), await self.other_role(gid) if self.other_role is not None else None]
-            role = max((r for r in roles if r), key=("member", "admin", "owner").index, default=None)
+            role = own["role"] if own else ("member" if openid else None)
             if role is None:
                 raise ActionFailed(status="failed", retcode=1200, msg=f"group {gid} is unknown", wording="机器人不在该群")
             return {"group_id": gid, "user_id": uid, "nickname": info["nickname"], "card": "", "role": role, "sex": "unknown", "age": 0, "join_time": 0, "last_sent_time": 0, "level": "0", "title": ""}
@@ -2007,33 +1897,6 @@ class Bridge:
     async def api_get_group_member_list(self, group_id: Any, no_cache: bool = False, **_: Any) -> list[dict]:
         gid = int(group_id)
         group_openid = self._group(gid)
-        if no_cache and not self.members_authoritative:
-            # 调用方要一份最新的完整名单，是拿它当谁已退群的证据（周检现在不读它，改问 present_numbers）。原机器人在的群，
-            # 由原机器人给出名单（调用不会到这里）。其他情况以本机器人自己的记录为准：
-            # 只有它待过的群，用它见过的成员；原机器人已离开的群，用这些成员加上原机器人离开那天保存的最后
-            # 一份完整名单。其他情况不回答：带着原群号却没有这样一份最终名单的群（原机器人只是离线，或留过
-            # 名单却没标成最终），会让所有没发过言的人看起来都已退群。只有一种例外，见下面的分支。
-            refused = ActionFailed(status="failed", retcode=1403, msg="member list is not authoritative on the official bot", wording="官方机器人的成员列表不完整")
-            if gid >= GROUP_BASE:
-                if self.census_groups is None:
-                    raise refused
-                try:
-                    await self.census_groups()
-                except Exception:
-                    raise refused from None
-            elif not (self.idmap.roster_final(gid) and self.idmap.roster(gid)):
-                # 例外：这个群在名单表里一行都没有，而且原机器人已被确认不在任何群。没有名单的来历有三种：
-                # 它退出之后本机器人才进群、又被绑上原群号；对上之后它在第一次存名单之前就走了；名单一直没读成。
-                # 这时这个群和只有本机器人待过的群一样，用它见过的成员；通过原机器人绑定、还没被认出的人
-                # 由等待期管着，不靠这份名单。原机器人只是离线、还在别的群、或留过名单却没标成最终的，照旧不回答。
-                if self.idmap.roster(gid) or self.census_groups is None or self.old_bot_gone_at is None:
-                    raise refused
-                try:
-                    theirs = await self.census_groups()  # 现问一次：它若又回到了某个群，“已不在任何群”的记录会随之收回
-                except Exception:
-                    raise refused from None
-                if theirs or not self.old_bot_gone_at():
-                    raise refused
         task = self._member_task(group_openid)  # 平台成员名单（开了权限才有）在后台读
         complete = False
         if no_cache and task is not None:
@@ -2046,6 +1909,8 @@ class Bridge:
         if no_cache and self.members_authoritative and not (complete or time.time() - self._list_read_at(group_openid) < MEMBERS_REFRESH_EVERY):
             # 把名单当作权威的部署：最近没有一次完整读完这个群，就不回答（见过的人不等于群里的人）
             raise ActionFailed(status="failed", retcode=1403, msg="member list not read in full lately", wording="官方机器人的成员列表不完整")
+        # 要最新完整名单（no_cache）的调用方拿它当谁已退群的证据（周检不读它，改问 present_numbers）：占位群号的群是见过的成员，
+        # 真实群号的群是见过的成员加上名单表里该群的名单（没有名单就只是见过的成员）
         if no_cache and gid >= GROUP_BASE:
             return [self._member_info(gid, row) for row in self.idmap.members(group_openid)]
         if no_cache:

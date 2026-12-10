@@ -17,11 +17,8 @@
      下次或 /森空岛体检 清理 不限 时再删；
   0. 疑似已离开的成员（不在机器人任何一个群里，也不是机器人好友，见 plugins/skland_away.py）先停掉为他们
      跑的定时任务；每周体检时还是这样（体检当场才发现的也一样），在为他发出任何森空岛请求之前连同所有账号
-     一起解绑，删之前再查一次。发现之后又露过面的只查登录（过期的照样解绑），不同步、不探测角色。查不清谁离开、或查不清谁在等重新绑定
-     （见 0b）时，这次谁都不按离开解绑；超级用户保留；
-  0b. 官方 QQ 机器人接替了 OneBot 账号的地方（plugins/official_bridge）：通过旧账号绑定、官方机器人
-     从未认出的成员，从旧账号不在任何群里那天起，不参加每晚签到，也不参加这里的任何检查，
-     启动后一次性解绑清除（erase_waiting，不写备份；清完写 WAITING_CLEARED，之后不再做）。他们再来绑定就是新用户；
+     一起解绑，删之前再查一次。发现之后又露过面的只查登录（过期的照样解绑），不同步、不探测角色。查不清谁离开时，
+     这次谁都不按离开解绑；超级用户保留；
   4b. 14 天规则（inactive.py）：账号下每个明日方舟、终末地角色都超过 14 天没登录游戏（最近 14 天有官方抽卡的
      不用问），连同角色和全部抽卡记录清除，不写备份。所有账号查完再一起处理：清之前在账号锁里重新问一遍；
      多得不正常（超过本次上限，或问不清的太多）就这次一个都不清。北京时间 12-07 之前只统计。超级用户名下的不算；
@@ -107,9 +104,8 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from . import backup, inactive
-from .dormant import KEEP_DAYS, days_left, overdue, waiting_owners
 from plugins.shared import block_skland, blocked_skland, tell_superusers, write_json
-from plugins.skland_away import AWAY_DAYS, away_owners, paused_owners, still_away, superuser_owners
+from plugins.skland_away import AWAY_DAYS, away_owners, days_left, overdue, paused_owners, still_away, superuser_owners
 
 __plugin_meta__ = PluginMetadata(
     name="Skland health check",
@@ -144,9 +140,6 @@ BACKUP_DAYS = 14  # 删除前的备份留这么多天（两个周一），之后
 AUTO_GACHA_QUEUE = ROOT / "data" / "skland_auto_gacha" / "queue.sqlite3"  # 终末地
 ARK_GACHA_QUEUE = ROOT / "data" / "skland_auto_gacha" / "ark_queue.sqlite3"  # 明日方舟
 EXPIRY_TOLD = ROOT / "data" / "skland_health" / "expiry_told.json"  # 已经私聊告诉过超级用户“登录已过期”的、他自己的账号 id
-WAITING_CLEARED = ROOT / "data" / "skland_health" / "waiting_cleared"  # 没认领的成员已经清掉了：有这个文件就不再清
-WAITING_DELAY = 60  # 启动后多少秒清没认领的成员（不拖慢启动）
-_background: set[asyncio.Task] = set()
 
 checkup = on_command("森空岛体检", rule=strict, permission=SUPERUSER, priority=5, block=True)
 ban = on_command("封禁", rule=strict, permission=SUPERUSER, priority=5, block=True)
@@ -557,31 +550,6 @@ def _drop_queue(user_ids: list[int]) -> None:
             queue.execute(f"delete from pending where user_id in ({','.join('?' * len(user_ids))})", user_ids)
 
 
-# ── 体检本身 ───────────────────────────────────────────────────────────
-
-
-async def members_waiting(session) -> tuple[set[int] | None, float | None]:
-    """通过旧机器人绑定、官方机器人从未认出的所有者，以及他们从什么时候开始等待。
-
-    不涉及这个问题时（这里没有官方机器人，或者旧机器人还在某个群里）是空集合和 None；
-    有官方机器人、却查不清楚时是 (None, None)，由调用方决定怎么办。
-    """
-    bridge = sys.modules.get("plugins.official_bridge")  # 离线测试里没有它；绝不从这里导入
-    if bridge is None:
-        return set(), None
-    try:
-        gone_at = bridge.old_bot_gone_at()
-        if gone_at is None:
-            return set(), None
-        rows = (await session.execute(select(Bind.platform_id, Bind.bind_id).where(Bind.bind_id.in_(select(SkUser.owner_id))))).all()
-        superusers = {str(user) for user in get_driver().config.superusers}
-        return waiting_owners([(str(number), owner) for number, owner in rows], bridge.recognised, superusers), gone_at
-    except Exception as e:
-        logger.warning(f"Skland health check: who is waiting to be recognised could not be told ({_why(e)}); "
-                       "the nightly sign leaves nobody out, the weekly check unbinds nobody for leaving")
-        return None, None
-
-
 # ── 14 天规则（plugins/skland_health/inactive.py）──────────────────
 
 
@@ -682,7 +650,10 @@ async def _erase_inactive(account_id: int, owner_id: int, skland_user_id: str | 
     return True
 
 
-async def _check_account(account_id: int, session, apply: bool, away: dict[int, float], waiting: set[int], time_is_up: bool,
+# ── 体检本身 ───────────────────────────────────────────────────────────
+
+
+async def _check_account(account_id: int, session, apply: bool, away: dict[int, float],
                          stats: Counter, reasons: Counter, export: Counter, touched: set[int]) -> None:
     """检查一个账号（run 的一个 worker 调用）；session 只给这一个账号用，不自动 flush、提交后不过期（见 run）。export 见 _checkpoint。
 
@@ -737,14 +708,6 @@ async def _check_account(account_id: int, session, apply: bool, away: dict[int, 
         logger.info(f"Skland health check: removed {'an account' if char is None else 'a role'} ({stat})")
         return True
 
-    if owner_id in waiting:
-        # 官方机器人接手以来一直没认出的人：不为他们发任何请求，
-        # 也不按他们在哪些群里来判断。
-        if time_is_up:
-            await remove("waiting_removed", f"账号：机器人更换后 {KEEP_DAYS} 天内没有重新绑定")
-        else:
-            stats["waiting_accounts"] += 1
-        return
     since = away.get(owner_id)
     if since is not None and overdue(since, time.time(), AWAY_DAYS) and await still_away(session, owner_id, since):
         await remove("left_accounts", "账号：不在机器人所在的任何群，也不是机器人好友")
@@ -911,24 +874,15 @@ async def _check_all(apply: bool, unlimited: bool = False) -> dict:
         if away is None:
             stats["groups_unchecked"] = 1
         _superuser_owners.update(await superuser_owners(session))
-        waiting, gone_at = await members_waiting(session)
-        if waiting is None:
-            # 有官方机器人，却查不清谁在等：等的人多半也不在任何群里，这次谁都不按“已退群”解绑
-            waiting, away = set(), None
-            stats["waiting_unknown"] = 1
-        time_is_up = overdue(gone_at, time.time())
         now = time.time()
         away = away or {}
-        if waiting:
-            stats["waiting_days_left"] = days_left(gone_at, time.time()) or 0
         account_ids = list((await session.scalars(select(SkUser.id))).all())
-        outside = SkUser.owner_id.not_in(waiting)  # 上限按要检查的算：等重新绑定的不算
-        size = {"accounts": len((await session.scalars(select(SkUser.id).where(outside))).all()),
+        size = {"accounts": len(account_ids),
                 "roles": len((await session.scalars(select(Character.id).join(SkUser, Character.account_id == SkUser.id)
-                                                    .where(outside, Character.app_code.in_(CHECKED_APPS)))).all())}
+                                                    .where(Character.app_code.in_(CHECKED_APPS)))).all())}
         _taken.clear()
         _limits.clear()
-        if not unlimited:  # 等重新绑定的老账号（waiting_removed）不设上限
+        if not unlimited:
             _limits.update({stat: max(CAP_MIN, int(size[kind] * CAP_SHARE)) for stat, kind in CAPPED.items()})
         queue: asyncio.Queue[int] = asyncio.Queue()
         for account_id in account_ids:
@@ -940,7 +894,7 @@ async def _check_all(apply: bool, unlimited: bool = False) -> dict:
                 try:
                     # 不自动 flush、提交后不过期：什么时候写由 _check_account 决定，提交后手里的账号和角色照样能读
                     async with get_session(autoflush=False, expire_on_commit=False) as own:
-                        await _check_account(account_id, own, apply, away, waiting, time_is_up, stats, reasons, export, touched)
+                        await _check_account(account_id, own, apply, away, stats, reasons, export, touched)
                 except Exception as e:  # 一个账号出错不能停掉其他 worker；这个账号这次不动
                     stats["errors"] += 1
                     logger.warning(f"Skland health check: account skipped after {_why(e)}")
@@ -998,7 +952,7 @@ async def _check_all(apply: bool, unlimited: bool = False) -> dict:
 
 
 def summary(result: dict) -> str:
-    removed_accounts = result.get("invalid_accounts", 0) + result.get("empty_accounts", 0) + result.get("left_accounts", 0) + result.get("waiting_removed", 0)
+    removed_accounts = result.get("invalid_accounts", 0) + result.get("empty_accounts", 0) + result.get("left_accounts", 0)
     verb = "已解除" if result["apply"] else "将会解除"
     lines = [
         f"森空岛账号体检{'' if result['apply'] else '（仅检查，未改动）'}",
@@ -1015,8 +969,6 @@ def summary(result: dict) -> str:
         lines.append(f"因网络、接口报错或异常跳过 {skipped} 个账号（未改动，下次再查）")
     if result.get("groups_unchecked"):
         lines.append("没能查清谁还在群里或是好友：本次没有按「已退群」解除任何账号")
-    if result.get("waiting_unknown"):
-        lines.append("没能查清哪些成员还在等机器人更换后重新绑定：本次没有按「已退群」解除任何账号，这些成员的账号照常检查")
     held = sum(result.get(f"held_{stat}", 0) for stat in CAPPED)
     if held:
         lines.append(f"超过本次上限先保留 {held} 个（见上面标着「先保留」的原因）：确认是真的就发 /森空岛体检 清理 不限")
@@ -1035,8 +987,6 @@ def summary(result: dict) -> str:
         lines.append(f"角色都超过 {inactive.DAYS} 天没登录游戏的账号 {found} 个：" + (
             "12-07 起每周体检解绑并清除记录（不留备份），这次只统计" if result.get("inactive_counting")
             else "清除前再问时都登录过、问不清或正忙，这次都保留" if result["apply"] else "发送 /森空岛体检 清理 解绑并清除（不留备份）"))
-    if result.get("waiting_accounts"):
-        lines.append(f"机器人更换后还没重新绑定的老账号 {result['waiting_accounts']} 个：已停自动签到、未检查，{result.get('waiting_days_left', 0)} 天后解除")
     if result["apply"] and result["backup"]:
         lines.append(f"删除前已备份：backups/skland-health/{result['backup']}（含 {result['removed_gacha_records']} 条抽卡记录）")
     if result.get("backup_unverified"):
@@ -1050,10 +1000,10 @@ def summary(result: dict) -> str:
 
 # 有删除、有超过上限先保留的，或者体检本身出了错，才私聊（errors 也要说：备份写不成时要删的都只记在这里）。
 # 角色从绑定列表里消失按规则自己处理，不私聊。
-WEEKLY_DM_KEYS = ("invalid_accounts", "empty_accounts", "left_accounts", "invalid_roles", "erased_roles", "erased_accounts", "waiting_removed",
+WEEKLY_DM_KEYS = ("invalid_accounts", "empty_accounts", "left_accounts", "invalid_roles", "erased_roles", "erased_accounts",
                   "inactive_accounts", "inactive_found", "inactive_braked",
                   *(f"held_{stat}" for stat in CAPPED),
-                  "network_skipped", "errors", "groups_unchecked", "waiting_unknown", "backup_unverified", "defaults_unchecked")
+                  "network_skipped", "errors", "groups_unchecked", "backup_unverified", "defaults_unchecked")
 
 
 @scheduler.scheduled_job("cron", day_of_week="mon", hour=4, minute=0, timezone="Asia/Shanghai", id="skland_health", misfire_grace_time=3600)
@@ -1126,64 +1076,6 @@ async def _erase_blocked() -> None:
         await erase_blocked()
     except Exception as e:
         logger.warning(f"Skland blocked: accounts not checked ({type(e).__name__})")
-
-
-async def erase_waiting() -> Counter | None:
-    """通过旧机器人绑定、官方机器人一直没认出的成员：现在就解绑，连同角色、默认角色和抽卡记录删掉，不留备份，
-    回响榜和配装里的记录也删。删每个账号前再问一次桥接：这期间被认出的人不删。
-    查不清谁在等、或者旧机器人还在时返回 None，什么也不删。"""
-    bridge = sys.modules.get("plugins.official_bridge")
-    if bridge is None:
-        return None
-    async with get_session() as session:
-        waiting, gone_at = await members_waiting(session)
-        if waiting is None or gone_at is None:
-            return None
-        rows = (await session.execute(select(Bind.platform_id, Bind.bind_id).where(Bind.bind_id.in_(waiting)))).all()
-        accounts = (await session.execute(select(SkUser.id, SkUser.owner_id).where(SkUser.owner_id.in_(waiting)))).all()
-    numbers: dict[int, set[str]] = {}
-    for number, owner in rows:
-        numbers.setdefault(owner, set()).add(str(number))
-    done: Counter = Counter()
-    erased: set[int] = set()
-    for account_id, owner_id in accounts:
-        if any(bridge.recognised(number) for number in numbers.get(owner_id, ())):
-            done["recognised"] += 1
-            continue
-        before = done["accounts"]
-        await _erase_account(account_id, owner_id, done)
-        if done["accounts"] > before:
-            erased.add(owner_id)
-    done["owners"] = len(erased)
-    done["boards"] += await _forget_on_boards({number for owner in erased for number in numbers.get(owner, ())})
-    return done
-
-
-async def _erase_waiting_once(delay: float = WAITING_DELAY) -> None:
-    """启动一会儿以后清一次没认领的成员；全部清完（没有正忙的账号）才写 WAITING_CLEARED，否则下次启动接着清。"""
-    await asyncio.sleep(delay)
-    try:
-        done = await erase_waiting()
-    except Exception as e:
-        logger.warning(f"Skland waiting members: not erased ({_why(e)}); tried again at the next start")
-        return
-    if done is None:
-        logger.warning("Skland waiting members: who is waiting could not be told; nothing erased, tried again at the next start")
-        return
-    logger.info(f"Skland waiting members: {done['owners']} member(s), {done['accounts']} account(s), {done['roles']} role(s), "
-                f"{done['records']} gacha record(s) erased, no backup; {done['boards']} board record(s) removed; "
-                f"{done['recognised']} account(s) kept (recognised meanwhile), {done['busy']} busy")
-    if not done["busy"]:
-        WAITING_CLEARED.parent.mkdir(parents=True, exist_ok=True)
-        WAITING_CLEARED.write_text(f"{time.time():.0f}\n", "utf-8")
-
-
-@get_driver().on_startup
-async def _start_erase_waiting() -> None:
-    if not WAITING_CLEARED.exists():
-        task = asyncio.get_running_loop().create_task(_erase_waiting_once())
-        _background.add(task)
-        task.add_done_callback(_background.discard)
 
 
 @get_driver().on_startup
@@ -1329,7 +1221,6 @@ class SignRound:
     """一轮签到的结果（/全体签到 据此回一条）：各游戏的签到条目（和签到缓存里的一样），没签的账号数，出错的次数。"""
 
     entries: dict[str, list] = field(default_factory=dict)
-    left_out: int = 0  # 等官方机器人认出的成员的账号
     paused: int = 0  # 疑似已离开的成员的账号
     broken: int = 0  # 一个角色或整个账号出错没签成
 
@@ -1337,7 +1228,7 @@ class SignRound:
 async def run_daily_sign(*games: str, tell: bool = False) -> SignRound:
     """每晚签到（/全体签到 也用它）：不指定游戏时两款一轮签完。WORKERS 个账号同时签，每个账号用自己的会话，
     先方舟后终末地，第二款游戏用第一款签到时刚刷新的 token，同一个账号不会被两轮同时刷新；处理完一个账号就保存。
-    等待重新绑定的、疑似已离开的成员不签。上游的钩子按一款游戏调用，那时只签那一款。
+    疑似已离开的成员不签。上游的钩子按一款游戏调用，那时只签那一款。
 
     插件在 scoped session 上运行两个任务，而在指令之外，这个会话是整个进程共用的同一个：
     先跑完的任务会在另一个任务还在用时把它关掉，后者因 DetachedInstanceError 而死，当天剩下的
@@ -1355,13 +1246,11 @@ async def run_daily_sign(*games: str, tell: bool = False) -> SignRound:
 async def _sign_round(games: tuple[str, ...], tell: bool) -> SignRound:
     """run_daily_sign 的正文，拿着 _signing 跑。"""
     async with get_session() as session:
-        waiting = (await members_waiting(session))[0] or set()  # 查不清谁在等时照常全部签：多签几个人无害
         away = await paused_owners(session)
         own = await superuser_owners(session) if tell else set()
         accounts = [(account.id, account.owner_id) for account in await select_all_accounts(session)]
-    left_out = sum(1 for _, owner_id in accounts if owner_id in waiting)  # 通过旧机器人绑定、之后一直没出现：在他们回来之前不签到
-    paused = sum(1 for _, owner_id in accounts if owner_id in away and owner_id not in waiting)
-    todo = [account_id for account_id, owner_id in accounts if owner_id not in waiting and owner_id not in away]
+    paused = sum(1 for _, owner_id in accounts if owner_id in away)
+    todo = [account_id for account_id, owner_id in accounts if owner_id not in away]
     signed: list[dict[str, list]] = [{} for _ in todo]
     broken = [0]
     queue: asyncio.Queue[int] = asyncio.Queue()
@@ -1374,12 +1263,12 @@ async def _sign_round(games: tuple[str, ...], tell: bool) -> SignRound:
             signed[index] = await _sign_games(todo[index], games, broken)
 
     await asyncio.gather(*(worker() for _ in range(min(WORKERS, len(todo)) or 1)))
-    report = SignRound(left_out=left_out, paused=paused, broken=broken[0])
+    report = SignRound(paused=paused, broken=broken[0])
     for game in games:
         entries = report.entries[game] = [entry for account in signed for entry in account.get(game, [])]
         sign_service.write_sign_cache(game, entries)
         last = game == games[-1]  # 出错的次数两款合计，只记在最后一行
-        logger.info(f"Nightly sign-in ({game}): {len(entries)} roles done" + _sign_failures(entries) + (f", {broken[0]} ended with an error" if last and broken[0] else "") + (f"; {left_out} account(s) of members not recognised since the official bot took over left out" if left_out else "") + (f"; {paused} account(s) of members who seem to have left paused" if paused else ""))
+        logger.info(f"Nightly sign-in ({game}): {len(entries)} roles done" + _sign_failures(entries) + (f", {broken[0]} ended with an error" if last and broken[0] else "") + (f"; {paused} account(s) of members who seem to have left paused" if paused else ""))
     if tell:
         try:
             await _tell_own_expiry({account_id for account_id, owner_id in accounts if owner_id in own}, todo, signed, {account_id for account_id, _ in accounts})
