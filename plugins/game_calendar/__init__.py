@@ -162,17 +162,26 @@ def _endfield() -> dict:
             pool_rows.append(
                 {"key": row.get("id", ""), "name": row["name"], "kind": "武器" if row.get("kind") == "weapon" else "角色", "up": row.get("up") or [], "start": start, "end": end, "link": row.get("link") or ""}
             )
+    _mark_originals(pool_rows)
     return {"activities": _unique(rows), "pools": _pair_reruns(pool_rows), "source": f'AKEData 游戏解包（版本 {index.get("version", "")}）'}
 
 
+def _mark_originals(pool_rows: list[dict]) -> None:
+    """复刻池记下它复刻的那个卡池（同类、同 UP、最近一次）：复刻沿用原池的图，官方图出来之前先用原池的。"""
+    for p in pool_rows:
+        if p["key"].startswith("rerun_"):
+            before = [q for q in pool_rows if not q["key"].startswith("rerun_") and (q["kind"], q["up"]) == (p["kind"], p["up"]) and q["end"] <= p["start"]]
+            p["original"] = max(before, key=lambda q: q["start"])["key"] if before else ""
+
+
 def _pair_reruns(pool_rows: list[dict]) -> list[dict]:
-    """复刻的武器池和它的角色池同时开放：两者合为一行。"""
+    """复刻的武器池和它的角色池同时结束：两者合为一行（武器池可以晚几天开，那一行里写明）。"""
     by_key = {p["key"]: p for p in pool_rows}
     paired = []
     for p in pool_rows:
         char = by_key.get(p.get("link", ""))
-        if char and (char["start"], char["end"]) == (p["start"], p["end"]) and "weapon" not in char:
-            char["weapon"] = {"key": p["key"], "name": p["name"], "up": p["up"]}
+        if char and char["end"] == p["end"] and char["start"] <= p["start"] and "weapon" not in char:
+            char["weapon"] = {"key": p["key"], "name": p["name"], "up": p["up"], "start": p["start"], "original": p.get("original", "")}
             paired.append(p)
     return [p for p in pool_rows if p not in paired]
 
@@ -295,6 +304,8 @@ def _pool_rows(theme, items: list[dict], now: datetime, art: dict[str, str]) -> 
             right = f'<div class="dl"><b>{_moment(p["start"])} 开启</b><span>{_moment(p["end"])} 截止</span></div>'
         else:
             right = _deadline(p["end"], now)
+        if weapon and weapon["start"] > max(now, p["start"]):  # 武器池晚几天开
+            right = right.removesuffix("</div>") + f'<span>武器池 {_moment(weapon["start"])} 开启</span></div>'
         name = f'<b>{escape(p["name"])}</b>' if p["name"] != p["kind"] else ""
         tags = theme.tag(p["kind"], True)
         src, box = art.get(p["key"], ""), ""
@@ -429,17 +440,21 @@ async def _endfield_pool_url(pool_id: str, render: bool = False) -> str:
     return render_url if render else url
 
 
+async def _original_url(pool: dict, render: bool = False) -> str:
+    return await _endfield_pool_url(pool["original"], render) if pool.get("original") else ""
+
+
 async def _pool_banners(game: Game, pool_rows: list[dict]) -> dict[str, str]:
     """卡池 key -> 本地横幅。"""
     if game.key == "endfield":
-        urls = [await _endfield_pool_url(p["key"]) for p in pool_rows]  # 逐个请求：每个结果都写进同一个缓存文件
+        urls = [await _endfield_pool_url(p["key"]) or await _original_url(p) for p in pool_rows]  # 逐个请求：每个结果都写进同一个缓存文件
     else:
         urls = [p.get("art", "") for p in pool_rows]
     keys = [p["key"] for p in pool_rows]
     for p in pool_rows:
         if game.key == "endfield" and p.get("weapon"):
             keys.append(p["weapon"]["key"] + RENDER)
-            urls.append(await _endfield_pool_url(p["weapon"]["key"], render=True))
+            urls.append(await _endfield_pool_url(p["weapon"]["key"], render=True) or await _original_url(p["weapon"], render=True))
     wanted = [(key, url) for key, url in zip(keys, urls) if url and url.startswith("https://")]
     sources = await asyncio.gather(*(_banner(url) for _, url in wanted))
     return {key: src for (key, _), src in zip(wanted, sources) if src}
