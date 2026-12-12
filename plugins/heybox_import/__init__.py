@@ -33,7 +33,9 @@ import asyncio
 import contextlib
 import json
 import socket
+import re
 import time
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,9 +50,6 @@ from nonebot.params import CommandArg
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
 
-from nonebot.adapters import Event
-from nonebot.rule import Rule
-from nonebot.typing import T_State
 
 
 require("nonebot_plugin_htmlrender")
@@ -77,7 +76,7 @@ from plugins import skland_ark_gacha as ark_gacha
 from plugins import skland_auto_gacha as auto_gacha
 from plugins.quick_buttons import Rows, send_buttons
 from plugins.skland_roles import default_role, other_roles, switch_default
-from plugins.strict_command import command_ends_cleanly, strict
+from plugins.strict_command import strict
 
 from .ark_plan import UNRECORDED, GamePool, build_ark_plan
 from .plan import Official, Plan, build_plan
@@ -103,13 +102,11 @@ RECONCILE_ATTEMPTS = 3
 QUEUE_WAIT = 300  # 前面有人在导入时最多排队等多少秒（一次导入两款游戏，通常半分钟左右）
 RETRY_WINDOW = 3300  # UID 对不上的那次导入记多久：官方机器人只能在 3500 秒内回复一条消息，回复里说“一小时内”
 CN = timezone(timedelta(hours=8))
+ID_RUN = re.compile(r"(?<![0-9])[0-9]{4,12}(?![0-9])")
+LINK_ID = re.compile(r"user_?id=([0-9]{4,12})(?![0-9])", re.I)
 
-async def _id_may_follow(event: Event, state: T_State) -> bool:
-    """和 strict_command 一样，但也接受 "/导入小黑盒12345678"（数字紧贴在指令后面）。"""
-    return command_ends_cleanly(event, state, digits=True)
-
-
-import_cmd = on_command("导入小黑盒", rule=Rule(_id_may_follow), priority=5, block=True)
+# 不用 strict：指令名够长，不会误触发；"/导入小黑盒ID12345678"、"/导入小黑盒：12345678" 也要回答
+import_cmd = on_command("导入小黑盒", priority=5, block=True)
 _lock = asyncio.Lock()
 _last_run: dict[tuple[int, str], float] = {}
 _running: set[int] = set()  # 正在导入（含排队）的成员：重复发送时不再排第二次
@@ -678,12 +675,23 @@ async def _import_game(app_code: str, user_id: int, heybox_id: str, session) -> 
     return GameImport("imported" if plan.imported else "nothing", summary(plan, app_code), heybox_uid, role_id, role_name)
 
 
+def heybox_id_in(text: str) -> str:
+    """成员发来的文字里的小黑盒 ID：全角数字也认，前后带别的字也行（"ID：12345678"）；
+    链接里的 user_id 优先，否则要正好一串 4–12 位数字，几串时不猜。"""
+    text = unicodedata.normalize("NFKC", text)
+    if found := LINK_ID.search(text):
+        return found.group(1)
+    runs = ID_RUN.findall(text)
+    return runs[0] if len(runs) == 1 else ""
+
+
 async def _import(matcher, user_session: UserSession, session, arg: Message) -> None:
     """/导入小黑盒：同一个小黑盒 ID 依次导入终末地和明日方舟，一条回复写两款游戏的结果。"""
     asked_at = time.time()  # 官方机器人能回复这条消息的时间从它收到时算起
-    heybox_id = arg.extract_plain_text().strip()
-    if not (heybox_id.isdigit() and 4 <= len(heybox_id) <= 12):
-        logger.info("Heybox import refused: usage")  # 原因只记类别，不记成员填的内容
+    text = arg.extract_plain_text().strip()
+    heybox_id = heybox_id_in(text)
+    if not heybox_id:
+        logger.info(f"Heybox import refused: usage ({'no text' if not text else 'no single id in the text'})")  # 只记类别，不记成员填的内容
         await matcher.finish(
             f"用法：{COMMAND} 小黑盒ID，例如 {COMMAND} 12345678\n"
             f"{WHERE_ID}。一次导入终末地和明日方舟两款游戏，小黑盒里没有哪款游戏的数据就跳过哪款。"
