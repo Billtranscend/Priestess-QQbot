@@ -85,9 +85,9 @@ CUSTOM_SHORTCUTS = (
     *_query(r"(明日方舟|方舟|mrfz)签到详情", "skland arksign status"),
     ShortcutSpec(r"(明日方舟|方舟|mrfz)签到", "skland arksign sign --all"),
     *_query(r"(明日方舟|方舟|mrfz)抽卡记录", "skland gacha"),
-    # 需要好几张图的记录中的一张（plugins.skland_ark_gacha）：抽卡记录下面的按钮发的就是这个
-    ShortcutSpec(r"(明日方舟|方舟|mrfz)抽卡记录\s*第\s*(\d+)\s*页", "skland gacha -p {1}"),
-    ShortcutSpec(r"(明日方舟|方舟|mrfz)抽卡记录\s*第\s*(\d+)\s*页" + ROLE, "skland gacha -p {1} -r {2}"),
+    # 某一类卡池（plugins.skland_ark_gacha.page.KINDS）：抽卡记录下面的按钮发的就是这个
+    ShortcutSpec(r"(明日方舟|方舟|mrfz)抽卡记录\s*(限定池|常驻池|中坚池)", "skland gacha -k {1}"),
+    ShortcutSpec(r"(明日方舟|方舟|mrfz)抽卡记录\s*(限定池|常驻池|中坚池)" + ROLE, "skland gacha -k {1} -r {2}"),
 )
 
 if any(not spec.prefix for spec in CUSTOM_SHORTCUTS):
@@ -139,6 +139,9 @@ RETIRED_SHORTCUTS = (
     r"(森空岛|skl|skd)token绑定",
     # 明日方舟按小黑盒 ID 导入（plugins.heybox_import），不转给上游按导出链接导入。
     r"(明日方舟|方舟|mrfz)导入小黑盒",
+    # 明日方舟抽卡记录按卡池类型看（plugins.skland_ark_gacha），不再按年份翻页。
+    r"(明日方舟|方舟|mrfz)抽卡记录\s*第\s*(\d+)\s*页",
+    r"(明日方舟|方舟|mrfz)抽卡记录\s*第\s*(\d+)\s*页" + ROLE,
 )
 
 # 上游改过写法的快捷指令：新写法沿用原来的名称，旧写法的匹配规则就没了名称，按名称删不掉，

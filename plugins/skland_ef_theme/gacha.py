@@ -264,14 +264,14 @@ def _split(heights: list[float], columns: int) -> list[list[int]]:
     return runs(high)
 
 
-def arrange(heights: list[float], chrome: float) -> list[list[list[int]]]:
+def arrange(heights: list[float], chrome: float, counts: tuple[int, ...] = tuple(range(1, MAX_COLUMNS + 1))) -> list[list[list[int]]]:
     """一类卡池的：图片 -> 列 -> 卡池编号。
 
     `heights`：各卡池卡片的高度（CSS 像素），按显示顺序；`chrome`：页面上其他所有部分。
-    图片能保持在 MAX_HEIGHT_PX 以下就一列，否则两列，再否则三列；再多的卡池接着放到更多的
-    三列图片里。单个卡池比整张图还高时，仍然单独占一列。
+    按 `counts` 依次试列数：图片能保持在 MAX_HEIGHT_PX 以下就一列，否则两列，再否则三列；再多的卡池
+    接着放到更多的三列图片里。单个卡池比整张图还高时，仍然单独占一列。
     """
-    for columns in range(1, MAX_COLUMNS + 1):
+    for columns in counts:
         runs = _split(heights, columns)
         tallest = max(sum(heights[i] for i in run) + COLUMN_GAP * (len(run) - 1) for run in runs)
         if (chrome + tallest) * SCALE[len(runs)] <= MAX_HEIGHT_PX or len(heights) == 1:

@@ -233,26 +233,39 @@ box.render_operator_roster = render_operator_roster
 _avatar_retry: dict[Path, float] = {}
 
 
+def _avatar_jobs(char_ids) -> dict[Path, str]:
+    """这些干员里还没缓存、也不在下载或等重试的头像。"""
+    now = time.monotonic()
+    jobs = {_avatar_path(char_id): AVATAR_URL.format(quote(char_id, safe="")) for char_id in set(char_ids)}
+    return {path: url for path, url in jobs.items() if not path.is_file() and path not in _pending and _avatar_retry.get(path, 0) <= now}
+
+
+async def _fetch_avatars(jobs: dict[Path, str]) -> None:
+    if jobs:
+        await _wait_for(jobs)
+        retry = time.monotonic() + AVATAR_RETRY
+        _avatar_retry.update((path, retry) for path in jobs if not path.is_file())
+
+
+async def ensure_avatars(char_ids) -> None:
+    """画抽卡记录之前先下载缺的头像（最多等 ENSURE_TIMEOUT）；没拿到的 AVATAR_RETRY 之后再去请求。"""
+    await _fetch_avatars(_avatar_jobs(char_ids))
+
+
 def _gacha_jobs(props, begin: int | None, limit: int | None) -> dict[Path, str]:
     """抽卡记录某一页里还没缓存的头像。"""
     ids: set[str] = set()
     for pool in props.pools[begin:limit]:
         ids.update(pool.up_six_chars)
         ids.update(pull.char_id for group in pool.records for pull in group.pulls)
-    now = time.monotonic()
-    jobs = {_avatar_path(char_id): AVATAR_URL.format(quote(char_id, safe="")) for char_id in ids}
-    return {path: url for path, url in jobs.items() if not path.is_file() and path not in _pending and _avatar_retry.get(path, 0) <= now}
+    return _avatar_jobs(ids)
 
 
 _original_gacha_render = render.render_gacha_history
 
 
 async def render_gacha_history(props, status, nickname, channel_master_id, begin=None, limit=None):
-    jobs = _gacha_jobs(props, begin, limit)
-    if jobs:
-        await _wait_for(jobs)
-        retry = time.monotonic() + AVATAR_RETRY
-        _avatar_retry.update((path, retry) for path in jobs if not path.is_file())
+    await _fetch_avatars(_gacha_jobs(props, begin, limit))
     return await _original_gacha_render(props, status, nickname, channel_master_id, begin=begin, limit=limit)
 
 

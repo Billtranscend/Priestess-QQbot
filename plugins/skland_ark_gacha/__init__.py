@@ -2,14 +2,14 @@
 
 上游的 `skland gacha` 每次都先去问游戏，也没有同步。这里和终末地一样：
 
-    /mrfz抽卡记录        直接显示已保存的记录（不请求游戏的抽卡记录 API）
-    /mrfz抽卡记录更新    请求游戏、保存所选角色新增的记录，再像上面一样显示
-    /mrfz抽卡记录 第2页   记录需要好几张图时，只看其中一张（选项 -p）
+    /mrfz抽卡记录         显示已保存的记录（不请求游戏的抽卡记录 API）
+    /mrfz抽卡记录更新     请求游戏、保存所选角色新增的记录，再像上面一样显示
+    /mrfz抽卡记录 限定池   只看一类卡池：限定池、常驻池、中坚池（选项 -k）
 
-成员自己保存的记录按卡池开放的年份一年一张图，先发最新的一张；一年里卡池太多时再按月份平均切开
-（year_pages）。有好几张时图下方写着第几页、怎么看其他页（page_note）。其余每张图各有一个按钮
-（按钮上写年份或月份），另有一个按钮拉取最新记录（刚拉取过时没有）。看别人的记录、用 -b / -l 截取时
-一次画出（超过上限分成几张）。
+图是本项目自己画的（page.py：明日方舟终端风格，版式照 /zmd抽卡记录）。和 /zmd抽卡记录 一样，
+成员自己的记录一次只看一类：不带参数的指令不画图，回答记录里每类卡池一个按钮，另有一个拉取最新记录的
+按钮（刚拉取过时没有）；选中的那一类画出来，其他类的按钮跟在后面。看别人的记录一次画出所有类。
+一类卡池太多时分成三列，再多分成几张图。
 
 此外，成员绑定的每个账号下的每个明日方舟角色每天同步一次，和终末地同在 00:30 开始
 （有自己的队列和 worker，用同一个 Queue 类；登录已过期时的处理也一样）。官方 API 只保留有限时间内的抽卡记录，所以游戏
@@ -23,20 +23,17 @@ from __future__ import annotations
 import asyncio
 import functools
 import re
+import time
 from datetime import datetime, timezone
-from html import escape
-from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
-from PIL import Image
 from apscheduler.triggers.cron import CronTrigger
 from nonebot import get_driver, logger, on_command, require
 from nonebot.matcher import current_matcher
 from nonebot.adapters import Bot, Message
 from nonebot.exception import MatcherException
-from playwright.async_api import TimeoutError as PageTimeout
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
 from sqlalchemy import select
@@ -45,16 +42,16 @@ require("nonebot_plugin_skland")
 require("nonebot_plugin_apscheduler")
 require("nonebot_plugin_orm")
 require("nonebot_plugin_htmlrender")
+require("plugins.skland_ark_assets")
+require("plugins.skland_ef_theme")  # 分列排版（page.sheets 用它的 arrange）
 
 from nonebot_plugin_alconna import Args, At, CustomNode, Match, Option, UniMessage, command_manager
 from nonebot_plugin_alconna.consts import ALCONNA_RESULT
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import async_scoped_session, get_session
-from nonebot_plugin_skland import render
 from nonebot_plugin_skland.api import SklandAPI, SklandLoginAPI
 from nonebot_plugin_skland.commands import gacha as gacha_command
 from nonebot_plugin_skland.commands.selection import check_user_character
-from nonebot_plugin_skland.config import config
 from nonebot_plugin_skland.db_handler import get_character_gacha_records
 from nonebot_plugin_skland.exception import SklandException
 from nonebot_plugin_skland.matcher import skland_command
@@ -65,12 +62,14 @@ from nonebot_plugin_skland.utils.message import send_request_error
 from nonebot_plugin_user import UserSession, get_user
 
 import plugins.skland_activity as activity
-from plugins import ef_theme
+from plugins import ef_theme, skland_ark_assets
 from plugins.skland_away import paused_owners
 from plugins.skland_auto_gacha.core import DAY_STARTS, Queue, TZ, login_expired
-from plugins.quick_buttons import plain, rows_fit, send_buttons
-from plugins.shared import begin_write, heybox_hint, insert_new, retry_deadlock
+from plugins.quick_buttons import plain, send_buttons
+from plugins.shared import begin_write, heybox_hint, heybox_hints_left, insert_new, retry_deadlock
 from plugins.strict_command import strict
+
+from . import page
 
 __plugin_meta__ = PluginMetadata(
     name="Skland Arknights gacha",
@@ -104,116 +103,64 @@ _stopping = False
 
 # ── 指令 ───────────────────────────────────────────────────────
 
-PAGE_POOLS = 8  # 一张图最多画几个卡池（导入小黑盒的早期记录后，一张图画全部卡池太长）
+SERVERS = {"1": "官服"}  # 其余渠道都是 B 服（同上游的页面）
 
 
-def _opened(pool) -> datetime:
-    """卡池开放的时间；游戏表里还没有的卡池，用它最新一抽的时间。"""
-    return datetime.fromtimestamp(pool.openTime or max((group.gacha_ts for group in pool.records), default=0), TZ)
-
-
-def year_pages(pools: list) -> list[tuple[str, int, int]]:
-    """按开放年份分页（最新的在前）：(按钮上的字, 开始, 结束)。一年多于 PAGE_POOLS 个卡池时，
-    按月份平均切成几张（9 个是 5 + 4，不是 8 + 1）。"""
-    pages, start = [], 0
-    while start < len(pools):
-        year = _opened(pools[start]).year
-        end = next((i for i in range(start, len(pools)) if _opened(pools[i]).year != year), len(pools))
-        count = -(-(end - start) // PAGE_POOLS)  # 这一年切成几张
-        cuts = [start - (-(end - start) * k // count) for k in range(count + 1)]
-        for begin, stop in zip(cuts, cuts[1:]):
-            if count == 1:
-                label = f"{year}年"
-            else:
-                newest, oldest = _opened(pools[begin]).month, _opened(pools[stop - 1]).month
-                short = year % 100  # 按钮一行放两个，“2025年10-12月”就放不下
-                label = f"{short}年{oldest}月" if newest == oldest else f"{short}年{oldest}-{newest}月"
-            pages.append((label, begin, stop))
-        start = end
-    return pages
-
-
-def page_menu(labels: list[str], number: int, role: str, fetched: int | None = None) -> tuple[str, list[list[tuple[str, str]]]]:
-    """图下面的按钮：其余每张图一个（按钮上写年份或月份），外加拉取最新记录；刚拉取过时（`fetched`
-    是新增的记录数）不再给拉取的按钮，标题说新增了多少。按标签长短排行（rows_fit），带月份的一行两个，免得字被截掉。"""
-    others = [(label, f"/mrfz抽卡记录 第{n}页{role}") for n, label in enumerate(labels, 1) if n != number]
-    current = f" 当前：{labels[number - 1]}" if len(labels) > 1 else ""
-    if fetched is not None:
-        return f"**明日方舟抽卡记录** {FETCHED.format(fetched)}{current}", rows_fit(others)
-    return f"**更新明日方舟抽卡记录**{current}", [*rows_fit(others), [("拉取最新记录", f"/mrfz抽卡记录更新{role}")]]
-
-
-def page_note(labels: list[str], number: int, role: str) -> list[str]:
-    """写在图下方的翻页说明。按钮消息没人点会被撤回，图上也要看得出还有别的页、怎么翻。"""
-    other = 2 if number == 1 else 1
-    return [f"第 {number}/{len(labels)} 页 · {labels[number - 1]}（第 1 页最新）",
-            f"看其他页发 /mrfz抽卡记录 第{other}页{role}，数字换成 1 到 {len(labels)}"]
-
-
-NOTE_HTML = """<html><head><meta charset="utf-8"><style>
-body {{ margin: 0; background: rgb{bg}; }}
-div {{ padding: 12px 24px 16px; color: #e6e6e6; font-size: 20px; line-height: 1.6; text-align: center; font-family: sans-serif; }}
-</style></head><body><div>{lines}</div></body></html>"""
-NOTE_WIDTH = 720  # 和上游抽卡记录页面的宽度相同（截图时再按同样的缩放放大）
-
-
-async def _with_note(picture: bytes, lines: list[str]) -> bytes:
-    """在图的下方接一条同色的说明栏；做不到时原样返回（成员要的是记录本身）。"""
-    try:
-        with Image.open(BytesIO(picture)) as im:
-            width, colour = im.width, im.convert("RGB").getpixel((2, im.height - 2))
-        bar = await ef_theme.screenshot(NOTE_HTML.format(bg=tuple(colour), lines="<br>".join(escape(line) for line in lines)),
-                                        NOTE_WIDTH, height=10, scale=width / NOTE_WIDTH)
-        return await asyncio.to_thread(_stack, picture, bar)
-    except Exception as e:
-        logger.warning(f"Arknights gacha page note not added: {type(e).__name__}")
-        return picture
-
-
-def _stack(picture: bytes, bar: bytes) -> bytes:
-    with Image.open(BytesIO(picture)) as top, Image.open(BytesIO(bar)) as bottom:
-        kind = top.format or "PNG"
-        top, bottom = top.convert("RGB"), bottom.convert("RGB")
-        if bottom.width != top.width:
-            bottom = bottom.resize((top.width, round(bottom.height * top.width / bottom.width)), Image.LANCZOS)
-        sheet = Image.new("RGB", (top.width, top.height + bottom.height))
-        sheet.paste(top, (0, 0))
-        sheet.paste(bottom, (0, top.height))
-    out = BytesIO()
-    if kind == "WEBP":  # 和 skland_compact_images 压缩出来的一样
-        sheet.save(out, "WEBP", quality=60, method=4)
-    else:
-        sheet.save(out, kind)
-    return out.getvalue()
-
-
-def _page_requested() -> int | None:
+def _kind_requested() -> str | None:
     matcher = current_matcher.get(None)
     result = getattr(matcher.state.get(ALCONNA_RESULT), "result", None) if matcher else None
-    value = result.query("gacha.page.page") if result else None
-    return int(value) if value else None
+    value = result.query("gacha.kind.kind") if result else None
+    return str(value) if value else None
+
+
+def kind_menu(titles: list[str], role: str, total: int, fetched: int | None = None) -> tuple[str, list[list[tuple[str, str]]]]:
+    """还没画图之前给成员的选项：记录里每类卡池一个按钮，外加拉取最新记录（刚拉取过时没有，标题写新增了多少）。"""
+    title = f"**明日方舟抽卡记录** {FETCHED.format(fetched)}，选一类卡池查看" if fetched is not None else f"**明日方舟抽卡记录** 共 {total} 抽，选一类卡池查看"
+    rows = [[(kind, f"/mrfz抽卡记录 {kind}{role}") for kind in titles]]
+    if fetched is None:
+        rows.append([("拉取最新记录", f"/mrfz抽卡记录更新{role}")])
+    return title, rows
+
+
+def after_menu(titles: list[str], shown: str, role: str, fetched: int | None, hint: str) -> tuple[str, list, str]:
+    """图后面的按钮：其他类卡池和拉取最新记录（刚拉取过时没有），以及按钮发不出时改发的文字。"""
+    others = [(kind, f"/mrfz抽卡记录 {kind}{role}") for kind in titles if kind != shown]
+    rows = ([others] if others else []) + ([[("拉取最新记录", f"/mrfz抽卡记录更新{role}")]] if fetched is None else [])
+    said = ([FETCHED.format(fetched)] if fetched is not None else []) + (["其他卡池：" + "　".join(command for _, command in others)] if others else [])
+    title = "**明日方舟抽卡记录** " + (f"{FETCHED.format(fetched)}，" if fetched is not None else "") + f"当前：{shown}"
+    return title + (f"\n{plain(hint)}" if hint else ""), rows, "\n".join(said + ([hint] if hint else []))
 
 
 async def show_saved(user_session: UserSession, *args, **kwargs) -> None:
-    """出图或发送意外出错时，至少告诉成员没成功（不能一声不响）。森空岛的错误照旧交给上游；
-    截图超时由 skland_compact_images 说过了，这里不再重复。"""
+    """出图或发送意外出错（包括截图超时：这一页不经过 skland_compact_images）时，至少告诉成员没成功
+    （不能一声不响）。森空岛的错误照旧交给上游。"""
     try:
         await _show_saved(user_session, *args, **kwargs)
-    except (MatcherException, SklandException, PageTimeout):
+    except (MatcherException, SklandException):
         raise
     except Exception as e:
         logger.warning(f"Arknights gacha page failed: {type(e).__name__}")
         await UniMessage.text("抽卡记录图片生成失败，请稍后再试").send(reply_to=True)
 
 
-async def _after_page(labels: list[str], number: int, role: str, fetched: int | None, hint: str) -> None:
-    """自己的记录的一张图之后：挂上其他各页和拉取最新记录的按钮，标题里写新增条数和小黑盒提示；
-    挂不了按钮（只有一张图又刚拉取过、按钮被拒）时，新增条数和提示改发文字。"""
-    title, rows = page_menu(labels, number, role, fetched)
-    said = ([FETCHED.format(fetched)] if fetched is not None else []) + ([hint] if hint else [])
-    # 无文字兜底：怎么看其他页已写在图下方（page_note），这里另发的只是新增条数和提示，不算菜单
-    if not await send_buttons(title + (f"\n{plain(hint)}" if hint else ""), rows) and said:
-        await UniMessage.text("\n".join(said)).send()
+async def _pictures(summary: page.Summary, keys: list[str], card, nickname: str, channel: str, span: slice) -> list[tuple[str, bytes]]:
+    """这几类卡池的图（-b / -l 按每类分别截取卡池）：（标签，图片），按发送顺序。"""
+    now = time.time()
+    chosen = {key: summary.kinds[key].pools[span] for key in keys}
+    await skland_ark_assets.ensure_avatars(page.avatar_ids([pool for pools in chosen.values() for pool in pools]))
+
+    def draw(sheet) -> str:
+        return page.page_html(summary, sheet, avatar=skland_ark_assets.charId_to_avatarUrl, avatar_url=card.status.avatar.url,
+                              level=card.status.level, nickname=nickname, server=SERVERS.get(channel, "B服"), now=now)
+
+    sheets = [sheet for key, pools in chosen.items() if pools for sheet in await page.sheets(summary, key, draw, pools)]
+    limiter = asyncio.Semaphore(3)
+
+    async def shot(sheet) -> bytes:
+        async with limiter:
+            return await ef_theme.render_page(draw(sheet), sheet.page_width, scale=sheet.scale)
+
+    return list(zip((sheet.label for sheet in sheets), await asyncio.gather(*(shot(sheet) for sheet in sheets))))
 
 
 async def _show_saved(
@@ -227,8 +174,10 @@ async def _show_saved(
     role_index: int | None = None,
     fetched: int | None = None,
 ) -> None:
-    """只用已保存的记录生成上游的页面；页面上的资料（头像、等级）仍然来自角色卡。
-    `fetched`：刚由 /mrfz抽卡记录更新 拉取过，新增了多少条。"""
+    """只用已保存的记录出图；头像和等级仍然来自角色卡。`fetched`：刚由 /mrfz抽卡记录更新 拉取过，新增了多少条。
+
+    看自己的记录时一次一类：不带参数先回答每类卡池一个按钮（不画图；要提醒小黑盒时才取角色卡），
+    选中的那一类画出来，其他类的按钮跟在后面。看别人的记录一次画出所有类。"""
     if target.available:
         target_platform_id = target.result.target if isinstance(target.result, At) else target.result
         target_id = (await get_user(user_session.platform, str(target_platform_id))).id
@@ -243,70 +192,82 @@ async def _show_saved(
         await session.rollback()
         await UniMessage.text(NO_RECORDS if fetched is None else NONE_FETCHED).send(reply_to=True)
         return
-    character_id = character.id
-    earliest, imported = min((r.gacha_ts for r in records), default=None), any((r.pos or 0) < 0 for r in records)  # 会话结束前先取出来
-    grouped = group_gacha_records(records)
-    grouped.pools.sort(key=_opened, reverse=True)  # 游戏表里还没有的新卡池（开放时间为 0）也按时间排，不落到最后
-    nickname, channel = character.nickname, character.channel_master_id
+    character_id, nickname, channel = character.id, character.nickname, character.channel_master_id  # 会话结束前先取出来
+    earliest, imported = min((r.gacha_ts for r in records), default=None), any((r.pos or 0) < 0 for r in records)
+    summary = page.summarize(group_gacha_records(records), time.time())
+    titles = [page.TITLES[key] for key in summary.kinds]
+    kind = _kind_requested()
+    own = not target.available
+    menu = own and kind is None
+    hinting = own and earliest is not None and not imported and heybox_hints_left(character_id)  # 小黑盒提醒只对看自己记录的人说
+    card = None
+    if not menu:
+        card = await _card(session, user, character)
+        if card is None:  # 原因已经发给成员了
+            return
+    elif hinting:
+        card = await _card(session, user, character, quiet=True)  # 取不到就不提醒，菜单照发（同 /zmd抽卡记录）
+    else:
+        await session.rollback()
+    hint = heybox_hint(earliest, imported, "arknights", card.status.registerTs, character_id) if hinting and card else ""
+    role = f" 角色{role_index}" if role_index is not None else ""
+    if menu:
+        title, rows = kind_menu(titles, role, summary.pulls, fetched)
+        # 无文字兜底：按钮被拒时下面改画第一类，其他类在图后用文字列出
+        if await send_buttons(title + (f"\n{plain(hint)}" if hint else ""), rows):
+            logger.info(f"Arknights gacha: kinds offered {titles}, {summary.pulls} pulls")
+            return
+        kind = titles[0]
+        if card is None:
+            await session.refresh(user)  # 回滚、提交之后 ORM 对象已过期：先重新读，否则取角色卡时 MissingGreenlet
+            await session.refresh(character)
+            if (card := await _card(session, user, character)) is None:
+                return
+    keys = [key for key in summary.kinds if kind in (None, page.TITLES[key])]
+    if not keys:
+        await UniMessage.text(f"没有「{kind}」的抽卡记录，可以看的有：{'、'.join(titles)}").send(reply_to=True)
+        return
+    span = slice(begin.result if begin.available else None, limit.result if limit.available else None)
+    pictures = await _pictures(summary, keys, card, nickname, channel, span)
+    if not pictures:
+        await UniMessage.text("这个范围里没有卡池").send(reply_to=True)
+        return
+    if len(pictures) == 1:
+        await UniMessage.image(raw=pictures[0][1]).send()
+    elif user_session.platform == "QQClient":
+        await UniMessage.text(SEVERAL_PICTURES).send(reply_to=True)
+        await UniMessage.reference(*(CustomNode(bot.self_id, f"{nickname} | {label}", UniMessage.image(raw=image)) for label, image in pictures)).send()
+    else:
+        for _, image in pictures:
+            await UniMessage.image(raw=image).send()
+    if own:
+        title, rows, said = after_menu(titles, page.TITLES[keys[0]], role, fetched, hint)
+        if rows:
+            await send_buttons(title, rows, fallback=said)
+        elif said:
+            await UniMessage.text(said).send()
+    logger.info(f"Arknights gacha page sent: {summary.pulls} pulls, pictures {[label for label, _ in pictures]}")
+
+
+async def _card(session: async_scoped_session, user, character, *, quiet: bool = False):
+    """角色卡（头像、等级、建号时间）；刷新过的 token 一并存下。取不到时返回 None，原因告诉成员（`quiet` 时不说）。"""
     try:
         card = await get_ark_card(user, character)
     except SklandException as error:
         await session.commit()
-        await send_request_error(error)
-        return
+        if not quiet:
+            await send_request_error(error)
+        return None
     await session.commit()  # 保存刷新过的 token
-    if not card:
-        return
-    hint = "" if target.available else heybox_hint(earliest, imported, "arknights", card.status.registerTs, character_id)  # 只对看自己记录的人说
-    first = begin.result if begin.available else None
-    last = limit.result if limit.available else None
-    start, stop, _ = slice(first, last).indices(len(grouped.pools))  # 负数和越界的 -b / -l 按切片的规则换算
-    shown = max(0, stop - start)
-    asked_page = _page_requested()
-    # 成员自己的记录（没用 -b / -l）一次显示一张图。
-    by_year = not target.available and first is None and last is None
-    if asked_page is not None or by_year:
-        pages = [(label, start + b, start + e) for label, b, e in year_pages(grouped.pools[start:stop])] or [("", start, stop)]
-        number = min(max(asked_page or 1, 1), len(pages))
-        labels = [text for text, _, _ in pages]
-        _, begin_at, end_at = pages[number - 1]
-        page = await render.render_gacha_history(grouped, card.status, nickname=nickname, channel_master_id=channel, begin=begin_at, limit=end_at)
-        role = f" 角色{role_index}" if role_index is not None else ""
-        if len(pages) > 1 and not target.available:
-            page = await _with_note(page, page_note(labels, number, role))
-        await UniMessage.image(raw=page).send()
-        if by_year:
-            await _after_page(labels, number, role, fetched, hint)
-        elif hint:
-            await UniMessage.text(hint).send()
-        return
-    if shown <= config.gacha_render_max:
-        page = await render.render_gacha_history(grouped, card.status, nickname=nickname, channel_master_id=channel, begin=first, limit=last)
-        await UniMessage.image(raw=page).send()
-    else:
-        await UniMessage.text(SEVERAL_PICTURES).send(reply_to=True)
-        gate = asyncio.Semaphore(4)
-        step = config.gacha_render_max
-
-        async def draw(index: int) -> bytes:
-            async with gate:
-                return await render.render_gacha_history(grouped, card.status, nickname=nickname, channel_master_id=channel, begin=index, limit=min(index + step, stop))
-
-        starts = range(start, stop, step)
-        pages = await asyncio.gather(*(draw(index) for index in starts))
-        await UniMessage.reference(
-            *(CustomNode(bot.self_id, f"{nickname} | {index}-{min(index + step, stop)}", UniMessage.image(raw=page)) for index, page in zip(starts, pages))
-        ).send()
-    if hint:
-        await UniMessage.text(hint).send()
+    return card or None
 
 
 gacha_command.gacha_handler = show_saved  # 上游的 `skland gacha` 在运行时才导入它
 
 _gacha = next(option for option in skland_command.options if getattr(option, "name", "") == "gacha")
-if not any(getattr(option, "name", "") == "--page" for option in _gacha.options):
+if not any(getattr(option, "name", "") == "--kind" for option in _gacha.options):
     with command_manager.update(skland_command):
-        _gacha.options.append(Option("-p|--page|page", Args["page", int], help_text="记录分成多张图时，只看第几张"))
+        _gacha.options.append(Option("-k|--kind|kind", Args["kind", str], help_text="只看一类卡池：限定池、常驻池、中坚池"))
 
 update_command = on_command("mrfz抽卡记录更新", aliases={"方舟抽卡记录更新", "明日方舟抽卡记录更新"}, rule=strict, priority=5, block=True)
 
