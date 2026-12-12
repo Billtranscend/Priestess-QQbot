@@ -156,10 +156,11 @@ driver = get_driver()
 
 
 RESCAN = "森空岛登录已失效，请发送 /skl绑定 重新扫码"
+OTHER_RESCAN = "对方的森空岛登录已失效，需要对方发送 /skl绑定 重新扫码"  # 查别人时：发指令的人扫码没有用
 
 
-def rescan_text(e: Exception) -> str | None:
-    """森空岛说登录不能用了时该回的话；别的错误是 None。
+def rescan_text(e: Exception, *, own: bool = True) -> str | None:
+    """森空岛说登录不能用了时该回的话（`own` 为假：过期的是被查的人的登录）；别的错误是 None。
 
     给自己去请求森空岛的指令用：上游指令的同类提示由 HINT_REWRITES 改写。
     """
@@ -167,7 +168,9 @@ def rescan_text(e: Exception) -> str | None:
 
     from plugins.skland_health import _says_expired  # 在本插件之后加载
 
-    return RESCAN if isinstance(e, SklandException) and _says_expired(str(e)) else None
+    if not (isinstance(e, SklandException) and _says_expired(str(e))):
+        return None
+    return RESCAN if own else OTHER_RESCAN
 
 
 # 上游的提示里写的是原始选项参数，用快捷指令的人从来不打这些；改成说快捷指令。

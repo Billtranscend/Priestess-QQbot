@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import re
+import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -241,6 +242,10 @@ async def _show_saved(
     else:
         for index, (_, image) in enumerate(pictures):
             await UniMessage.image(raw=image).send(reply_to=index == 0 and not own)
+    if target_id != user_session.user_id and login_lost(target_id):  # 对方的记录停在登录过期之前（/skland gacha @自己 不算对方）
+        from plugins.skland_shortcuts import OTHER_RESCAN  # 用到时再取：不依赖插件的加载顺序
+
+        await UniMessage.text(OTHER_RESCAN).send(reply_to=True)
     if own:
         title, rows, said = after_menu(titles, page.TITLES[keys[0]], role, fetched, hint)
         if rows:
@@ -457,6 +462,18 @@ def queue_after_binding(owner_id: int) -> bool:
 def bind_sync_pending(owner_id: int) -> bool:
     """绑定时排入的同步，第一次尝试还没结束。"""
     return _queue is not None and _queue.waiting(owner_id)
+
+
+def login_lost(owner_id: int) -> bool:
+    """最后一次同步因登录已过期失败，还没有重新扫码：查他的记录时提醒一句记录不是最新的。
+    队列读不了时当作没有：这只是图后的一句提醒，不能让已经发出去的图再报一次失败。"""
+    if _queue is None:
+        return False
+    try:
+        return _queue.login_lost(owner_id)
+    except sqlite3.Error as exc:
+        logger.warning("auto-arkgacha login_lost unreadable error_type={}", type(exc).__name__)
+        return False
 
 
 # 排队的同步结束时通知其他插件，与 skland_auto_gacha 的 sync_listeners 相同：

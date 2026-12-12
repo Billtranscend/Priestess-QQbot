@@ -725,6 +725,12 @@ async def _ef_gacha_history(
     else:
         for index, (_, image) in enumerate(pages):
             await UniMessage.image(raw=image).send(reply_to=index == 0 and not one_at_a_time)
+    if target_id != user_session.user_id:  # 对方的记录停在登录过期之前（/skland efgacha @自己 不算对方）
+        from plugins import skland_auto_gacha  # 用到时才导入：不依赖插件的加载顺序
+        from plugins.skland_shortcuts import OTHER_RESCAN
+
+        if skland_auto_gacha.login_lost(target_id):
+            await UniMessage.text(OTHER_RESCAN).send(reply_to=True)
     if one_at_a_time:
         shown = pages[0][0].title
         others = [(title, f"/zmd抽卡记录 {title}{role}") for title in kinds if title != shown]

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import re
+import sqlite3
 import hashlib
 import time
 from collections.abc import Awaitable, Callable, Container
@@ -259,6 +260,18 @@ def queue_after_binding(owner_id: int) -> bool:
 def bind_sync_pending(user_id: int) -> bool:
     """绑定时排入的同步，第一次尝试还没结束。"""
     return _queue is not None and _queue.waiting(user_id)
+
+
+def login_lost(owner_id: int) -> bool:
+    """最后一次同步因登录已过期失败，还没有重新扫码：查他的记录时提醒一句记录不是最新的。
+    队列读不了时当作没有：这只是图后的一句提醒，不能让已经发出去的图再报一次失败。"""
+    if _queue is None:
+        return False
+    try:
+        return _queue.login_lost(owner_id)
+    except sqlite3.Error as exc:
+        logger.warning("auto-efgacha login_lost unreadable error_type={}", type(exc).__name__)
+        return False
 
 
 # ── 上游用 ORM 保存时与后台同步撞车 ──────────────────────

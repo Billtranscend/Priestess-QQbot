@@ -147,6 +147,12 @@ class Queue:
             row = db.execute("SELECT status, updated FROM results WHERE user_id=?", (user_id,)).fetchone()
         return row[1] if row and row[0] in ("success", "partial") else None
 
+    def login_lost(self, user_id: int) -> bool:
+        """最后一次同步因登录已过期失败，之后也没有重新扫码（重新扫码会排一次绑定后的同步）：记录停在那之前。"""
+        with self.connection() as db:
+            row = db.execute("SELECT status FROM results WHERE user_id=?", (user_id,)).fetchone()
+        return row is not None and row[0] == LOGIN_EXPIRED and not self.waiting(user_id)
+
     def skip(self, item) -> None:
         """这一晚不同步这个人（活跃档）：去掉这一项，不记结果，上一次的结果（包括登录已过期）照旧。"""
         uid, generation, _, _ = item
