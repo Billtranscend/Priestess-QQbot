@@ -8,7 +8,8 @@
 
 图是本项目自己画的（page.py：明日方舟终端风格，版式照 /zmd抽卡记录）。和 /zmd抽卡记录 一样，
 成员自己的记录一次只看一类：不带参数的指令不画图，回答记录里每类卡池一个按钮，另有一个拉取最新记录的
-按钮（刚拉取过时没有）；选中的那一类画出来，其他类的按钮跟在后面。看别人的记录一次画出所有类。
+按钮（刚拉取过时没有）；选中的那一类画出来，其他类的按钮跟在后面。看别人的记录（/mrfz抽卡记录 @群友）一次画出所有类，
+引用指令回复、后面不跟按钮。快捷指令按整句匹配、接不住后面的 @，带 @ 的写法由本插件的 others_command 另接。
 一类卡池太多时分成三列，再多分成几张图。
 
 此外，成员绑定的每个账号下的每个明日方舟角色每天同步一次，和终末地同在 00:30 开始
@@ -32,7 +33,7 @@ import httpx
 from apscheduler.triggers.cron import CronTrigger
 from nonebot import get_driver, logger, on_command, require
 from nonebot.matcher import current_matcher
-from nonebot.adapters import Bot, Message
+from nonebot.adapters import Bot, Event, Message
 from nonebot.exception import MatcherException
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
@@ -67,14 +68,14 @@ from plugins.skland_away import paused_owners
 from plugins.skland_auto_gacha.core import DAY_STARTS, Queue, TZ, login_expired
 from plugins.quick_buttons import plain, send_buttons
 from plugins.shared import begin_write, heybox_hint, heybox_hints_left, insert_new, retry_deadlock
-from plugins.strict_command import strict
+from plugins.strict_command import AT_TO_VIEW, about_member, member_or_number, strict
 
 from . import page
 
 __plugin_meta__ = PluginMetadata(
     name="Skland Arknights gacha",
     description="明日方舟抽卡记录：查看已保存的记录、手动更新，以及每天 00:30 起自动同步。",
-    usage="/mrfz抽卡记录　/mrfz抽卡记录更新",
+    usage="/mrfz抽卡记录　/mrfz抽卡记录 @群友　/mrfz抽卡记录更新",
     type="application",
 )
 
@@ -88,6 +89,7 @@ SEEN_SECONDS = 60
 WORKERS = 10  # 同时同步的成员数：10 个时森空岛没有变慢，和终末地同步、竞速榜采集三项同时开也没有限流
 REQUEST_GAP = 2  # 同一个 worker 两个成员之间的秒数
 NO_RECORDS = "还没有保存的抽卡记录，请发送 /mrfz抽卡记录更新 拉取数据"
+OTHER_NO_RECORDS = "对方还没有保存的明日方舟抽卡记录"
 NONE_FETCHED = "刚才没有拉取到明日方舟的抽卡记录：官方接口只提供最近几个月的记录。更早的记录可发送 /导入小黑盒 小黑盒ID 补全"
 SYNC_FAILED = "抽卡记录拉取失败，请稍后再试。如果一直失败，可能是登录凭证过期了，重新发送 /skl绑定 扫码即可"
 USAGE = "用法：/mrfz抽卡记录更新，查看另一个角色时加 角色序号（如 角色2）"
@@ -149,9 +151,9 @@ async def _pictures(summary: page.Summary, keys: list[str], card, nickname: str,
     chosen = {key: summary.kinds[key].pools[span] for key in keys}
     await skland_ark_assets.ensure_avatars(page.avatar_ids([pool for pools in chosen.values() for pool in pools]))
 
-    def draw(sheet) -> str:
-        return page.page_html(summary, sheet, avatar=skland_ark_assets.charId_to_avatarUrl, avatar_url=card.status.avatar.url,
-                              level=card.status.level, nickname=nickname, server=SERVERS.get(channel, "B服"), now=now)
+    def draw(sheet) -> str:  # 别人的角色卡没取到（card 为 None）时不画头像和等级
+        return page.page_html(summary, sheet, avatar=skland_ark_assets.charId_to_avatarUrl, avatar_url=card.status.avatar.url if card else "",
+                              level=card.status.level if card else "", nickname=nickname, server=SERVERS.get(channel, "B服"), now=now)
 
     sheets = [sheet for key, pools in chosen.items() if pools for sheet in await page.sheets(summary, key, draw, pools)]
     limiter = asyncio.Semaphore(3)
@@ -177,12 +179,12 @@ async def _show_saved(
     """只用已保存的记录出图；头像和等级仍然来自角色卡。`fetched`：刚由 /mrfz抽卡记录更新 拉取过，新增了多少条。
 
     看自己的记录时一次一类：不带参数先回答每类卡池一个按钮（不画图；要提醒小黑盒时才取角色卡），
-    选中的那一类画出来，其他类的按钮跟在后面。看别人的记录一次画出所有类。"""
-    if target.available:
-        target_platform_id = target.result.target if isinstance(target.result, At) else target.result
-        target_id = (await get_user(user_session.platform, str(target_platform_id))).id
-    else:
-        target_id = user_session.user_id
+    选中的那一类画出来，其他类的按钮跟在后面。看别人的记录一次画出所有类，引用指令回复。"""
+    own = not target.available
+    if not own and not isinstance(target.result, At):  # 号码（/skland gacha 12345）：只认 @，也不为随手写的号码建成员
+        await UniMessage.text(AT_TO_VIEW).send(reply_to=True)
+        return
+    target_id = user_session.user_id if own else (await get_user(user_session.platform, str(target.result.target))).id
     selected = await check_user_character(target_id, user_session, session, app_code="arknights", role_index=role_index)
     if selected is None:  # 原因已经发给成员了
         return
@@ -190,20 +192,19 @@ async def _show_saved(
     records = await get_character_gacha_records(character.id, session)
     if not records:
         await session.rollback()
-        await UniMessage.text(NO_RECORDS if fetched is None else NONE_FETCHED).send(reply_to=True)
+        await UniMessage.text(OTHER_NO_RECORDS if not own else NO_RECORDS if fetched is None else NONE_FETCHED).send(reply_to=True)
         return
     character_id, nickname, channel = character.id, character.nickname, character.channel_master_id  # 会话结束前先取出来
     earliest, imported = min((r.gacha_ts for r in records), default=None), any((r.pos or 0) < 0 for r in records)
     summary = page.summarize(group_gacha_records(records), time.time())
     titles = [page.TITLES[key] for key in summary.kinds]
     kind = _kind_requested()
-    own = not target.available
     menu = own and kind is None
     hinting = own and earliest is not None and not imported and heybox_hints_left(character_id)  # 小黑盒提醒只对看自己记录的人说
     card = None
     if not menu:
-        card = await _card(session, user, character)
-        if card is None:  # 原因已经发给成员了
+        card = await _card(session, user, character, quiet=not own)  # 别人的角色卡只是头像和等级：取不到照样出图
+        if card is None and own:  # 原因已经发给成员了
             return
     elif hinting:
         card = await _card(session, user, character, quiet=True)  # 取不到就不提醒，菜单照发（同 /zmd抽卡记录）
@@ -233,13 +234,13 @@ async def _show_saved(
         await UniMessage.text("这个范围里没有卡池").send(reply_to=True)
         return
     if len(pictures) == 1:
-        await UniMessage.image(raw=pictures[0][1]).send()
+        await UniMessage.image(raw=pictures[0][1]).send(reply_to=not own)
     elif user_session.platform == "QQClient":
         await UniMessage.text(SEVERAL_PICTURES).send(reply_to=True)
         await UniMessage.reference(*(CustomNode(bot.self_id, f"{nickname} | {label}", UniMessage.image(raw=image)) for label, image in pictures)).send()
     else:
-        for _, image in pictures:
-            await UniMessage.image(raw=image).send()
+        for index, (_, image) in enumerate(pictures):
+            await UniMessage.image(raw=image).send(reply_to=index == 0 and not own)
     if own:
         title, rows, said = after_menu(titles, page.TITLES[keys[0]], role, fetched, hint)
         if rows:
@@ -250,13 +251,22 @@ async def _show_saved(
 
 
 async def _card(session: async_scoped_session, user, character, *, quiet: bool = False):
-    """角色卡（头像、等级、建号时间）；刷新过的 token 一并存下。取不到时返回 None，原因告诉成员（`quiet` 时不说）。"""
+    """角色卡（头像、等级、建号时间）；刷新过的 token 一并存下。取不到时返回 None，原因告诉成员。
+    `quiet`：卡只是锦上添花（别人的头像、小黑盒提醒），什么错都不说、都当作取不到（接口回了不是 JSON 的页面也一样）。"""
     try:
         card = await get_ark_card(user, character)
     except SklandException as error:
         await session.commit()
         if not quiet:
             await send_request_error(error)
+        return None
+    except MatcherException:
+        raise
+    except Exception as error:
+        if not quiet:
+            raise
+        logger.warning(f"Arknights role card unavailable: {type(error).__name__}")
+        await session.commit()
         return None
     await session.commit()  # 保存刷新过的 token
     return card or None
@@ -268,6 +278,21 @@ _gacha = next(option for option in skland_command.options if getattr(option, "na
 if not any(getattr(option, "name", "") == "--kind" for option in _gacha.options):
     with command_manager.update(skland_command):
         _gacha.options.append(Option("-k|--kind|kind", Args["kind", str], help_text="只看一类卡池：限定池、常驻池、中坚池"))
+
+others_command = on_command("mrfz抽卡记录", aliases={"方舟抽卡记录", "明日方舟抽卡记录"}, rule=member_or_number, priority=5, block=True)
+
+
+@others_command.handle()
+async def _(event: Event, user_session: UserSession, session: async_scoped_session, bot: Bot, arg: Message = CommandArg()) -> None:
+    """/mrfz抽卡记录 @群友（可再带角色序号）；@ 自己就是看自己的。只写号码的，告诉他要 @。"""
+    asked = about_member(arg)
+    if asked is None:
+        await others_command.finish(AT_TO_VIEW)
+    at, role_index = asked
+    nothing = Match(None, False)
+    target = nothing if at == event.get_user_id() else Match(At("user", at), True)
+    await show_saved(user_session, session, nothing, nothing, target, bot, role_index=role_index)
+
 
 update_command = on_command("mrfz抽卡记录更新", aliases={"方舟抽卡记录更新", "明日方舟抽卡记录更新"}, rule=strict, priority=5, block=True)
 

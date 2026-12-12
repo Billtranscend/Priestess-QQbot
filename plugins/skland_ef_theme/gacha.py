@@ -25,7 +25,9 @@ nonebot-plugin-skland 0.7.2 把页面换成了每次查询都同步、在浏览�
 “放得下”是指成图的像素高度（MAX_HEIGHT_PX）。各卡池的高度先在浏览器里测量：页面排好版但不绘制。
 
 成员自己的记录一次只显示一类。不带参数的指令什么都不画：它回答记录里每一类卡池各一个按钮，
-另有一个拉取最新记录的按钮；选中的那一类会被画出来，其他类的按钮跟在下面。
+另有一个拉取最新记录的按钮；选中的那一类会被画出来，其他类的按钮跟在下面。看别人的记录
+（/zmd抽卡记录 @群友）一次画出所有类，引用指令回复、后面不跟按钮；快捷指令按整句匹配、接不住后面的 @，
+这个写法由下面的 others_command 另接。
 
 上游的处理函数作为模块属性被替换（上游每次调用都会重新查找它），它的 `efgacha` 子指令找回了
 0.7.2 去掉的 `-u` 选项，并新增 `-k`。
@@ -42,10 +44,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from nonebot import logger
-from nonebot.adapters import Bot
+from nonebot import logger, on_command
+from nonebot.adapters import Bot, Event, Message
 from nonebot.exception import MatcherException
 from nonebot.matcher import current_matcher
+from nonebot.params import CommandArg
 from playwright.async_api import TimeoutError as PageTimeout
 from nonebot_plugin_alconna import Args, At, CustomNode, Match, Option, UniMessage, command_manager
 from nonebot_plugin_alconna.consts import ALCONNA_RESULT
@@ -74,6 +77,7 @@ from plugins import ef_theme, skland_limited
 from plugins.quick_buttons import plain, send_buttons
 from plugins.shared import heybox_hint, heybox_hints_left
 from plugins.skland_pools import POOL_CONTENT_URL
+from plugins.strict_command import AT_TO_VIEW, about_member, member_or_number
 
 LOCAL_DIR = Path(__file__).with_name("templates")
 TEMPLATE = "ef_gacha.html.jinja2"
@@ -89,6 +93,7 @@ OTHER_COLUMNS = ((("standard", "常驻池"), ("beginner", "新手池")),)
 CN = timezone(timedelta(hours=8))
 SEVERAL_PICTURES = "抽卡记录将按卡池类型分成多张图片发送"  # plugins.forward_reply_owner 会识别这一行
 NO_RECORDS = "暂无抽卡记录，请先发送 /zmd抽卡记录更新 拉取数据"
+OTHER_NO_RECORDS = "对方还没有保存的终末地抽卡记录"
 NO_TOKEN = "这个角色所属的森空岛账号没有保存登录凭证，无法拉取抽卡记录。请重新发送 /skl绑定 扫码"
 FETCHED = "已拉取最新记录，新增 {} 条"
 SYNC_FAILED = "抽卡记录拉取失败，请稍后再试。如果一直失败，可能是登录凭证过期了，重新发送 /skl绑定 扫码即可"
@@ -638,11 +643,10 @@ async def _ef_gacha_history(
     role_index: int | None = None,
 ) -> None:
     update = _update_requested()
-    if target.available:
-        target_platform_id = target.result.target if isinstance(target.result, At) else target.result
-        target_id = (await get_user(user_session.platform, str(target_platform_id))).id
-    else:
-        target_id = user_session.user_id
+    if target.available and not isinstance(target.result, At):  # 号码（/skland efgacha 12345）：只认 @，也不为随手写的号码建成员
+        await UniMessage.text(AT_TO_VIEW).send(reply_to=True)
+        return
+    target_id = (await get_user(user_session.platform, str(target.result.target))).id if target.available else user_session.user_id
     selected = await check_user_character(target_id, user_session, session, app_code="endfield", role_index=role_index)
     if selected is None:  # 原因已经发给成员了
         return
@@ -679,7 +683,7 @@ async def _ef_gacha_history(
     gacha_data = regroup(group_ef_gacha_records(records))
     await session.rollback()
     if not gacha_data.total_pulls:
-        await UniMessage.text("已拉取，暂时没有抽卡记录" if update else NO_RECORDS).send(reply_to=True)
+        await UniMessage.text("已拉取，暂时没有抽卡记录" if update else OTHER_NO_RECORDS if target.available else NO_RECORDS).send(reply_to=True)
         return
     kind = _kind_requested()
     # 成员自己的记录一次只显示一类卡池，
@@ -713,14 +717,14 @@ async def _ef_gacha_history(
     if not pages:
         await UniMessage.text(f"没有「{kind}」的抽卡记录，可以看的有：{'、'.join(kinds)}" if kind and kinds else NO_RECORDS).send(reply_to=True)
         return
-    if len(pages) == 1:
-        await UniMessage.image(raw=pages[0][1]).send(at_sender=True)
+    if len(pages) == 1:  # 看自己的 @ 本人，看别人的引用指令
+        await UniMessage.image(raw=pages[0][1]).send(at_sender=one_at_a_time, reply_to=not one_at_a_time)
     elif user_session.platform == "QQClient":
         await UniMessage.text(SEVERAL_PICTURES).send(reply_to=True)
         await UniMessage.reference(*(CustomNode(bot.self_id, f"{nickname} | {sheet.label}", UniMessage.image(raw=image)) for sheet, image in pages)).send()
     else:
-        for _, image in pages:
-            await UniMessage.image(raw=image).send()
+        for index, (_, image) in enumerate(pages):
+            await UniMessage.image(raw=image).send(reply_to=index == 0 and not one_at_a_time)
     if one_at_a_time:
         shown = pages[0][0].title
         others = [(title, f"/zmd抽卡记录 {title}{role}") for title in kinds if title != shown]
@@ -731,6 +735,21 @@ async def _ef_gacha_history(
         f"(characters {gacha_data.char_total_pulls} + weapons {gacha_data.weapon_total_pulls}), {new_count} new, "
         f"pictures {[f'{sheet.label} x{len(sheet.columns)}' for sheet, _ in pages]}"
     )
+
+
+others_command = on_command("zmd抽卡记录", aliases={"终末地抽卡记录", "ef抽卡记录"}, rule=member_or_number, priority=5, block=True)
+
+
+@others_command.handle()
+async def _(event: Event, user_session: UserSession, session: async_scoped_session, bot: Bot, arg: Message = CommandArg()) -> None:
+    """/zmd抽卡记录 @群友（可再带角色序号）；@ 自己就是看自己的。只写号码的，告诉他要 @。"""
+    asked = about_member(arg)
+    if asked is None:
+        await others_command.finish(AT_TO_VIEW)
+    at, role_index = asked
+    nothing = Match(None, False)
+    target = nothing if at == event.get_user_id() else Match(At("user", at), True)
+    await ef_gacha_history_handler(user_session, session, nothing, nothing, target, bot, role_index=role_index)
 
 
 # ── 安装 ───────────────────────────────────────────────────────

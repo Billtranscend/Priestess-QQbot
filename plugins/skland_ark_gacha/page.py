@@ -489,7 +489,7 @@ def head(summary: Summary, sheet, *, avatar_url: str, level: int | str, nickname
     return (
         f'<div class="ak-head gh"><span class="ak-corner tl"></span>'
         f'<div class="k"><span>Arknights · Headhunting Record</span><span class="sheet"><b>{escape(sheet.title)}</b>{part}</span></div>'
-        f'<div class="who"><div class="avatar">{_img(avatar_url)}{level_html}</div>'
+        f'<div class="who"><div class="avatar">{_img(avatar_url) if avatar_url else ""}{level_html}</div>'
         f'<div><h1>{escape(nickname)}</h1><p><span class="ak-tag b">{escape(server)}</span></p></div></div>'
         f'<div class="code">TOTAL<b>{summary.pulls}<small>抽</small></b><div class="split">{split}</div></div></div>'
     )

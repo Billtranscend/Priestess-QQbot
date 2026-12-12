@@ -82,7 +82,7 @@ plugins/
   skland_ark_assets/           上游明日方舟页面的外部图片改用本地缓存，缺的先补齐，免得外站慢时出图超时
   skland_auto_gacha/           终末地抽卡记录每天自动同步
   skland_ef_pools/             用 AKEData 的数据生成终末地卡池表；全新部署第一次启动、还没有表时，先用上游从 GitHub 下载的表
-  skland_ark_gacha/            明日方舟抽卡记录：按年份分页看已保存的记录、手动更新、每天自动同步
+  skland_ark_gacha/            明日方舟抽卡记录：按卡池类型看已保存的记录（自己画的明日方舟风格页面）、手动更新、每天自动同步
   skland_bind_sign/            绑定规则和保护、/skl添加账号、绑定后的签到和抽卡同步通知；私聊扫码认回原有绑定
   skland_buttons/              给上游的肉鸽战绩、/方舟干员、/skl角色 加快捷按钮
   skland_index_tolerance/      选账号序号时接受「01」和全角数字
