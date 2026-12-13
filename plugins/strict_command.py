@@ -4,18 +4,27 @@
 个别指令允许选项紧贴指令名（"/卫3"、"/zmd开盒-r 2"），用 command_ends_cleanly 的参数说明哪些开头算选项。
 
 另有 about_member：指令后面只有 @群友（可再带角色序号）。抽卡记录的快捷指令按整句匹配，带 @ 的写法由它另接。
+看群友记录时的卡池按钮放不了真的 @，按钮里带一个编号（code_for），按下去发的"限定池 #1234"由 about_kind 认出来。
 """
 
+import random
 import re
+import time
 
 from nonebot.adapters import Event, Message
 from nonebot.consts import CMD_ARG_KEY, PREFIX_KEY, RAW_CMD_KEY
+from nonebot.matcher import current_event
 from nonebot.rule import Rule
 from nonebot.typing import T_State
 
 MEMBER_ROLE = re.compile(r"(?:-r\s*(\d+))?")  # "角色2" 已由 command_tolerance 换成 "-r 2"
 TYPED_NUMBER = re.compile(r"\d{5,}")
 AT_TO_VIEW = "看群友的记录请 @ 对方（不能直接写号码）"
+CODE_EXPIRED = "按钮已过期，请重新 @ 对方查一次"
+KIND_CODE = re.compile(r"(限定池|武器池|其他卡池|常驻池|中坚池)\s*#(\d+)")  # 两款游戏的卡池类型（同 skland_shortcuts 的按钮快捷指令）
+CODE_SECONDS = 3600  # 按钮里的编号最后一次用到之后这么久有效（群里的按钮 90 秒没人按就撤回了，私聊里的留着）
+CODE_LIMIT = 1000  # 同时有效的编号最多这么多，满了丢掉最久没用的（四位数的编号不会挑不出来）
+_codes: dict[str, tuple[str, str, str, int | None, float]] = {}  # 编号 → （会话，游戏，被查的人，角色序号，最后用到的 time.monotonic()）
 
 
 def command_ends_cleanly(event: Event, state: T_State, glued: tuple[str, ...] = (), digits: bool = False) -> bool:
@@ -48,6 +57,48 @@ def about_member(arg: Message) -> tuple[str, int | None] | None:
     return (at, int(role[1]) if role[1] else None) if at and role else None
 
 
+def about_kind(arg: Message) -> tuple[str, str] | None:
+    """指令后面是"卡池类型 #编号"（看群友记录时按钮发的）时：（卡池类型，编号）；否则 None。"""
+    if any(seg.type != "text" for seg in arg):
+        return None
+    match = KIND_CODE.fullmatch(arg.extract_plain_text().strip())
+    return (match[1], match[2]) if match else None
+
+
+def _chat() -> str:
+    """当前消息所在的会话。编号只在发出它的群里认得：拿到别的群去用，就能看到不在那个群的人的记录。"""
+    event = current_event.get(None)
+    group = getattr(event, "group_id", None)
+    return f"group {group}" if group else f"private {getattr(event, 'user_id', None)}"
+
+
+def code_for(game: str, at: str, role_index: int | None) -> str:
+    """记下这次在这个会话里看的是谁，返回按钮里用的编号。同一个人、同一个角色接着看时用同一个编号。"""
+    chat, now = _chat(), time.monotonic()
+    for code, (seen_chat, seen_game, seen_at, seen_role, used) in list(_codes.items()):
+        if now - used > CODE_SECONDS:
+            del _codes[code]
+        elif (seen_chat, seen_game, seen_at, seen_role) == (chat, game, at, role_index):
+            _codes[code] = (chat, game, at, role_index, now)
+            return code
+    if len(_codes) >= CODE_LIMIT:
+        del _codes[min(_codes, key=lambda code: _codes[code][4])]
+    code = str(random.randint(1000, 9999))  # 随机：重启后旧按钮上的编号多半认不出，而不是指到别人
+    while code in _codes:
+        code = str(random.randint(1000, 9999))
+    _codes[code] = (chat, game, at, role_index, now)
+    return code
+
+
+def member_of(game: str, code: str) -> tuple[str, int | None] | None:
+    """编号对应的（被查的人，角色序号），用到就续期；过期的、别的群或别的游戏的、不认识的编号返回 None。"""
+    entry, now = _codes.get(code), time.monotonic()
+    if entry is None or entry[:2] != (_chat(), game) or now - entry[4] > CODE_SECONDS:
+        return None
+    _codes[code] = (*entry[:4], now)
+    return entry[2], entry[3]
+
+
 def typed_number(arg: Message) -> bool:
     """指令后面只写了一个号码（想看别人却没有 @）。"""
     return all(seg.type == "text" for seg in arg) and bool(TYPED_NUMBER.fullmatch(arg.extract_plain_text().strip()))
@@ -55,7 +106,7 @@ def typed_number(arg: Message) -> bool:
 
 async def _member_or_number(event: Event, state: T_State) -> bool:
     arg = state.get(PREFIX_KEY, {}).get(CMD_ARG_KEY)
-    return command_ends_cleanly(event, state) and arg is not None and (about_member(arg) is not None or typed_number(arg))
+    return command_ends_cleanly(event, state) and arg is not None and (about_member(arg) is not None or about_kind(arg) is not None or typed_number(arg))
 
 
 member_or_number = Rule(_member_or_number)
