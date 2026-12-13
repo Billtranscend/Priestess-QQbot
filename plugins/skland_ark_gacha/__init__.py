@@ -185,7 +185,8 @@ async def _show_saved(
     if not own and not isinstance(target.result, At):  # 号码（/skland gacha 12345）：只认 @，也不为随手写的号码建成员
         await UniMessage.text(AT_TO_VIEW).send(reply_to=True)
         return
-    target_id = user_session.user_id if own else (await get_user(user_session.platform, str(target.result.target))).id
+    viewer_id = user_session.user_id  # 回滚之后成员对象就过期了，再读编号会 MissingGreenlet：开头先取成普通值
+    target_id = viewer_id if own else (await get_user(user_session.platform, str(target.result.target))).id
     selected = await check_user_character(target_id, user_session, session, app_code="arknights", role_index=role_index)
     if selected is None:  # 原因已经发给成员了
         return
@@ -242,7 +243,7 @@ async def _show_saved(
     else:
         for index, (_, image) in enumerate(pictures):
             await UniMessage.image(raw=image).send(reply_to=index == 0 and not own)
-    if target_id != user_session.user_id and login_lost(target_id):  # 对方的记录停在登录过期之前（/skland gacha @自己 不算对方）
+    if target_id != viewer_id and login_lost(target_id):  # 对方的记录停在登录过期之前（/skland gacha @自己 不算对方）
         from plugins.skland_shortcuts import OTHER_RESCAN  # 用到时再取：不依赖插件的加载顺序
 
         await UniMessage.text(OTHER_RESCAN).send(reply_to=True)
