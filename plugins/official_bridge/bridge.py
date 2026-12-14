@@ -37,6 +37,7 @@ from nonebot.adapters.onebot.v11.event import (
 )
 from nonebot.adapters.onebot.v11.exception import ActionFailed
 from nonebot.adapters.qq import Bot as QQBot
+from nonebot.adapters.qq import Message as QQMessage
 from nonebot.adapters.qq import event as qe
 from nonebot.adapters.qq.exception import ActionFailed as QQActionFailed
 from nonebot.adapters.qq.exception import RateLimitException as QQRateLimited
@@ -142,7 +143,7 @@ _URL = re.compile(r"https?://[^\s]+|(?<![\w@])(?:[\w-]+\.)+[a-z]{2,}(?:/[^\s]*)?
 MENTION_WAIT = 4.0  # 秒：图片里 @ 不了人，等这么久看后面有没有按钮消息可以带上这个 @，没有就单独发一条（带一句说明）
 MENTION_HOLD_MAX = 120.0  # 秒：这个群还有消息在发（多页图片的下一张还在上传）时，补发的 @ 最多再等这么久（到上限后再留一次 MENTION_WAIT）
 GROUP_GONE = 11255  # 平台：请求的资源不存在（用户/群已注销）
-GROUP_INFO_PACE = 2.2  # 秒：群信息接口每分钟最多 30 次
+GROUP_INFO_PACE = 0.1  # 秒：获取群基本信息按 AppID 每秒最多 30 次，按每秒 10 次留出余量
 
 
 def mention_tag(openid: str) -> str:
@@ -457,23 +458,51 @@ class Bridge:
     def _convert_message(self, event: qe.QQMessageEvent, at_me: bool) -> Message:
         own = {m.id for m in (event.mentions or []) if getattr(m, "is_you", False) and getattr(m, "id", None)}
         own.add(self.qq.self_id)
+        # get_message() 会在正文没有 @ 时用列表里的 id 自动补人，无法再分清哪些人只在列表里。
+        group_at = isinstance(event, qe.GroupAtMessageCreateEvent)
+        segments = QQMessage(event.content.lstrip()) if group_at and event.mentions else event.get_message()
+        in_content: set[str] = set()
         out = Message()
         if at_me:
             out.append(MessageSegment.at(self.self_id))
-        for seg in event.get_message():
+        for seg in segments:
             kind = seg.type
             if kind == "text":
                 out.append(MessageSegment.text(seg.data.get("text", "")))
             elif kind == "mention_user":
                 target = str(seg.data.get("user_id", ""))
+                in_content.add(target)
                 if target and target not in own:
                     out.append(MessageSegment.at(self.idmap.user_id(target)))
             elif kind == "mention_everyone":
                 out.append(MessageSegment.at("all"))
             elif kind == "emoji":
                 out.append(MessageSegment.face(int(seg.data.get("id", 0) or 0)))
+        if group_at:
+            self._append_mentions(out, event, in_content)
         out.extend(self._attachments(event.attachments))
         return without_trailing_space(out)
+
+    def _append_mentions(self, out: Message, event: qe.QQMessageEvent, in_content: set[str]) -> None:
+        """按成员去重，保留列表里第一次出现的顺序。"""
+        members: dict[str, bool] = {}
+        for mention in event.mentions or []:
+            if mention.is_you or getattr(mention, "bot", False) or mention.scope == "all":
+                continue
+            if openid := getattr(mention, "member_openid", None):
+                # 正文里的标记可能使用列表的 id，也可能直接使用 member_openid。
+                present = openid in in_content or getattr(mention, "id", None) in in_content
+                members[openid] = present or members.get(openid, False)
+        if not members:
+            return
+        added = 0
+        for openid, present in members.items():
+            if not present:
+                out.append(MessageSegment.at(self.idmap.user_id(openid)))
+                added += 1
+        logger.info(
+            f"official bridge: an @ message lists {len(members)} other member(s), {added} of them only in the list"
+        )
 
     @staticmethod
     def _attachments(attachments: Any) -> list[MessageSegment]:
@@ -1127,8 +1156,7 @@ class Bridge:
                 # 已知拒收而没有可回复的消息时按平台的拒收码报出
                 row = self.idmap.group_by_openid(openid) if kind == GROUP and not _passive_only() else None
                 if row is not None and getattr(e, "code", None) == UNPROMPTED_REFUSED:
-                    self._refusals[openid] = self._refusals.get(openid, 0) + 1 if row["muted_at"] else 1
-                    self.idmap.set_group_muted(openid, True)
+                    self._mark_refused(row)
                     logger.info(f"official bridge: group {row['gid']} does not let the official bot speak unprompted; not sent")
                 if isinstance(e, _Muted):
                     raise ActionFailed(status="failed", retcode=UNPROMPTED_REFUSED, msg="the group does not let the bot speak unprompted", wording="本群未允许机器人主动发言") from None
@@ -1137,8 +1165,7 @@ class Bridge:
                 if kind == GROUP and not _was_reply.get():
                     row = self.idmap.group_by_openid(openid)
                     if row is not None and row["muted_at"]:
-                        self.idmap.set_group_muted(openid, False)  # 一条主动消息发出去了：又允许了
-                        self._refusals.pop(openid, None)
+                        self._clear_refusals(openid)
             if official_id:
                 ids.append(official_id)
             ref = ref or ref_idx
@@ -1282,6 +1309,26 @@ class Bridge:
         left = 0 if self.idmap.meta(f"everyone:{self._group(int(group_id))}") == self._today() else 1
         return {"can_at_all": True, "remain_at_all_count_for_group": left, "remain_at_all_count_for_uin": left}
 
+    def _mark_refused(self, row: sqlite3.Row) -> None:
+        openid = row["openid"]
+        self._refusals[openid] = self._refusals.get(openid, 0) + 1 if row["muted_at"] else 1
+        self.idmap.set_group_muted(openid, True)
+
+    def _clear_refusals(self, openid: str) -> None:
+        self.idmap.set_group_muted(openid, False)
+        self._refusals.pop(openid, None)
+
+    def proactive_changed(self, row: sqlite3.Row, allowed: bool) -> None:
+        openid, gid = row["openid"], row["gid"]
+        if allowed:
+            self._clear_refusals(openid)
+            logger.info(f"official bridge: group {gid} lets the official bot speak unprompted again (event)")
+        else:
+            self._mark_refused(row)
+            # 事件已经给了最新答案，下一条推送不必再问 bot_state。
+            self._state_asked[openid] = time.monotonic()
+            logger.info(f"official bridge: group {gid} no longer lets the official bot speak unprompted (event)")
+
     def _muted(self, group_openid: str) -> bool:
         """该群拒收过主动消息，还没到再试的时候：连续拒收越多次，隔得越久（最多一天）。"""
         row = self.idmap.group_by_openid(group_openid)
@@ -1311,10 +1358,10 @@ class Bridge:
         except Exception as e:
             logger.info(f"official bridge: bot_state not read ({getattr(e, 'code', None) or type(e).__name__})")
             return False
-        if answer.get("allow_proactive_msg") is not True:
+        # 等待回复期间收到的关闭事件优先于这次查询。
+        if self._state_asked.get(group_openid) != now or answer.get("allow_proactive_msg") is not True:
             return False
-        self.idmap.set_group_muted(group_openid, False)
-        self._refusals.pop(group_openid, None)
+        self._clear_refusals(group_openid)
         row = self.idmap.group_by_openid(group_openid)
         logger.info(f"official bridge: group {row['gid'] if row else '?'} lets the official bot speak unprompted again (bot_state)")
         return True

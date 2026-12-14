@@ -48,11 +48,14 @@ from nonebot.adapters import Bot as AnyBot
 from nonebot.adapters.qq import Adapter as QQAdapter
 from nonebot.adapters.qq import Bot as QQBot
 from nonebot.adapters.qq import event as qe
+from nonebot.adapters.qq.models import Dispatch
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
+from pydantic import ValidationError
 
 from .bridge import Bridge, remember_author
 from .relay import wire
+from .schemas.group_events import GROUP_CHANGES, GroupChange, ProactiveChange, ScopeChange
 from .state import background, bridges, online, config, driver, idmap, relay, strict
 from .state import block_user, blocked_users  # noqa: F401  （plugins/skland_bind_sign、skland_health 会用）
 from .identity import recognised  # noqa: F401  （plugins/skland_away 会用）
@@ -62,6 +65,8 @@ __plugin_meta__ = PluginMetadata(
     description="不改写现有插件，让机器人跑在 QQ 官方机器人平台上。",
     usage="/群检查",
 )
+
+GROUP_CHECK_START = "开始检查 {count} 个群。"
 
 
 def present_numbers() -> set[str]:
@@ -175,7 +180,7 @@ async def _on_official_event(bot: QQBot, event: qe.Event) -> None:
     bridge.dispatch(ob_event, inbound)
 
 
-GROUP_CHECK_UTC = (16, 0)  # 每天检查各群（群名、是否已解散）的时间：北京时间 0:00，每群约 2 秒，赶在夜里的签到之前
+GROUP_CHECK_UTC = (16, 0)  # 每天北京时间 0:00 检查各群，赶在夜里的签到之前
 GROUP_CHECK_EVERY = 20 * 3600  # 启动时上次检查已过去这么久、且离例行检查还远时，先补查一次
 GROUP_CHECK_SOON = 6 * 3600  # 离下一次例行检查不到这么久时不补查，等那一次
 
@@ -246,23 +251,72 @@ async def _start_member_lists() -> None:
     task.add_done_callback(background.discard)
 
 
-async def _handle_event(self: QQBot, event: qe.Event) -> None:
+def _group_changed(bot: QQBot, event: GroupChange) -> None:
+    if not isinstance(event, (ProactiveChange, ScopeChange)):
+        logger.debug(f"official bridge: {type(event).__name__} ignored")
+        return
+    bridge = bridge_for(bot)
+    # group_id 会分配编号，迟到的设置事件不能把已清理的群加回来。
+    row = bridge.idmap.group_by_openid(event.group_openid)
+    if row is None:
+        logger.debug(f"official bridge: {type(event).__name__} for an unknown group ignored")
+        return
+    if isinstance(event, ProactiveChange):
+        bridge.proactive_changed(row, event.allow_proactive_msg)
+    else:
+        gid = row["gid"]
+        old, new = event.previous_recv_msg_setting, event.recv_msg_setting
+        logger.info(f"official bridge: group {gid} receive scope {old} -> {new} (event)")
+
+
+async def _handle_event(self: QQBot, event: qe.Event | GroupChange | None) -> None:
+    if event is None:
+        return  # 适配器无条件派发解析结果，包括校验未通过的事件
     try:
-        await _on_official_event(self, event)
-    except Exception:
-        logger.opt(exception=True).error(f"official bridge: {type(event).__name__} not handled")
+        if isinstance(event, GroupChange):
+            _group_changed(self, event)
+        else:
+            await _on_official_event(self, event)
+    except Exception as e:
+        # 调用栈和异常文字都可能带有 OpenID。
+        logger.error(f"official bridge: {type(event).__name__} not handled ({type(e).__name__})")
 
 
 # 这里没有插件是针对官方适配器写的：它的所有事件都经过桥接。
 QQBot.handle_event = _handle_event  # type: ignore[method-assign]
 
 _payload_to_event = QQAdapter.payload_to_event
+_dispatch_repr = Dispatch.__repr__
 
 
-def _keep_author_extras(payload):
+def _safe_dispatch_repr(payload: Dispatch) -> str:
+    # 适配器的 WebSocket 和 Webhook 都在 payload_to_event 之前用 repr 写 TRACE。
+    if payload.type in GROUP_CHANGES:
+        return f"Dispatch(type={payload.type!r})"
+    return _dispatch_repr(payload)
+
+
+def _keep_author_extras(payload: Dispatch) -> qe.Event | GroupChange | None:
     data = getattr(payload, "data", None)
+    if model := GROUP_CHANGES.get(payload.type):
+        if isinstance(data, dict):
+            try:
+                return model.model_validate(data)
+            except ValidationError:
+                pass
+        if model in (ProactiveChange, ScopeChange):
+            logger.info(f"official bridge: {payload.type} not understood; ignored")
+        return None
     if isinstance(data, dict) and isinstance(data.get("author"), dict) and data.get("id"):
         remember_author(str(data["id"]), data)
+        if payload.type == "GROUP_AT_MESSAGE_CREATE" and isinstance(data.get("mentions"), list):
+            # 适配器要求单人 @ 同时有 id 和 member_openid，缺一项会丢掉整条消息。
+            mentions = [
+                item if item.get("scope") == "all" else {"id": item["member_openid"], **item}
+                for item in data["mentions"]
+                if isinstance(item, dict) and (item.get("scope") == "all" or item.get("member_openid"))
+            ]
+            payload = payload.model_copy(update={"data": {**data, "mentions": mentions}})
     if isinstance(data, dict) and isinstance(data.get("msg_elements"), list):
         # 被引用的聊天记录作为元素传来时缺少适配器要求引用消息必须有的两个字段，整条消息会因此
         # 被丢弃。
@@ -273,6 +327,7 @@ def _keep_author_extras(payload):
     return _payload_to_event(payload)
 
 
+Dispatch.__repr__ = _safe_dispatch_repr  # type: ignore[method-assign]
 QQAdapter.payload_to_event = staticmethod(_keep_author_extras)  # type: ignore[method-assign]
 
 
@@ -326,7 +381,7 @@ async def _group_check() -> None:
     """立刻查一遍各群（平时每天北京时间 0:00 自动查）：更新群名，清除已解散的群。"""
     if not bridges:
         await group_check.finish("官方机器人还没连上。")
-    await group_check.send(f"开始检查 {len(idmap.groups(active_only=False))} 个群，每个约 2 秒。")
+    await group_check.send(GROUP_CHECK_START.format(count=len(idmap.groups(active_only=False))))
     tally: dict[str, int] = {}
     for bridge in list(bridges.values()):
         for outcome, count in (await bridge.check_groups()).items():
