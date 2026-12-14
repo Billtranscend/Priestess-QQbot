@@ -356,7 +356,9 @@ async def _sync(force: bool) -> str:
             current = current or {}
             # 增辉条件的文件和数据表分开发布，可能晚一些才出。
             late_goals = changes.goal_gaps(current) and time.time() - state.get("synced_at", 0) >= GOAL_RETRY_SECONDS
-            force = force or outdated or bool(late_goals)
+            # 手写的活动名改了：同一个版本也要重建，日历才跟得上
+            renamed = (current.get("calendar") or {}).get("named", {}) != data.activity_names(DATA_DIR)
+            force = force or outdated or bool(late_goals) or renamed
             manifest = await data.fetch_manifest(client)
             latest = next(v for v in manifest["versions"] if v["id"] == manifest["latest"])
             previous = state.get("version")

@@ -75,7 +75,7 @@ TABLES = (
     "ActivityWeeklyTaskTable",
     "ActivityWeeklyTaskMileStoneTable",
 )
-INDEX_SCHEMA = 28  # 索引结构变化时加一以强制重建（28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
+INDEX_SCHEMA = 29  # 索引结构变化时加一以强制重建（29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
 EXTRA_GOAL_FILES = ("GameplayConfig/SubGameInstanceDataTable.json", "GameplayConfig/ScriptTaskExtraInfoTable.json")
 # 卡池表的 `type` -> nonebot-plugin-skland 的 pool_type。新手 (1) 和 常驻 (2) 不收录，与它自己的表一致。
 CHAR_POOL_TYPES = {0: "special", 3: "extra", 4: "rerun"}
@@ -651,7 +651,7 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
         "equip_items": build_equip_items(load, text, maps),
         "endgame": build_endgame(load, text, maps, table_dir),
         "leaders": build_leaders(load, text),
-        "calendar": build_calendar(load, text),
+        "calendar": build_calendar(load, text, activity_names(out_file.parent)),
         "gacha_pools": build_gacha_pools(load, text),
         "version": version.get("id", ""),
         "published_at": version.get("publishedAt", ""),
@@ -1048,8 +1048,29 @@ def enemy_icon_url(enemy_id: str) -> str:
     return f"{IMAGE_BASE}/monstericonbig/{enemy_id}.png"
 
 
-def build_calendar(load, text) -> dict:
-    """活动、卡池和通行证每周任务，以及它们的开始/结束时间（Asia/Shanghai）。"""
+ACTIVITY_NAMES = "activity_names.json"  # 数据目录里手写的 {活动 id: 名字}
+
+
+def activity_names(folder: Path) -> dict[str, str]:
+    """手写的活动名（数据目录里的 ACTIVITY_NAMES）；没有文件或写坏了就是空的。
+
+    游戏数据有时先放出活动的时间（time_<活动 id>），活动表里的那一行和名字要到活动开放前后才补上；
+    这期间日历靠这里的名字把它列出来。
+    """
+    try:
+        raw = json.loads((folder / ACTIVITY_NAMES).read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(key): value.strip() for key, value in raw.items() if isinstance(value, str) and value.strip()}
+
+
+def build_calendar(load, text, named: dict[str, str] | None = None) -> dict:
+    """活动、卡池和通行证每周任务，以及它们的开始/结束时间（Asia/Shanghai）。
+
+    named：手写的活动名（activity_names），只用于活动表里还没有这一行、但时间表里已有 time_<活动 id> 的活动。
+    """
     ranges = load("TimeRangeTable")
     chars, items = load("CharacterTable"), load("ItemTable")  # 武器名在 ItemTable 里
 
@@ -1088,6 +1109,11 @@ def build_calendar(load, text) -> dict:
                 # 仍然没有结束时间，所以不会一直留在正在开放里
                 entry.update(name=f"{name}·新关卡", open=shown[0])
             activities.append(entry)
+    listed = {entry["id"] for entry in activities}
+    for activity_id, name in (named or {}).items():
+        span = window(f"time_{activity_id}")
+        if span and activity_id not in listed:  # 活动表里有了这一行就以它为准
+            activities.append({"id": activity_id, "name": name, "open": span[0], "close": span[1], "tab": "", "color": ""})
 
     pools = []
     char_pools = load("GachaCharPoolTable")
@@ -1156,7 +1182,7 @@ def build_calendar(load, text) -> dict:
         if span:
             versions.append({"name": f"{match.group(1)}.{match.group(2)}", "open": span[0], "close": span[1]})
     return {
-        "activities": activities, "pools": pools, "passes": passes, "weekly": weekly, "versions": versions,
+        "activities": activities, "pools": pools, "passes": passes, "weekly": weekly, "versions": versions, "named": dict(named or {}),
         "gifts": build_gacha_gifts(load, text),
     }
 
