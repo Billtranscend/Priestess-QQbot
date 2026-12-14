@@ -359,7 +359,7 @@ async def _avatars_from_platform() -> None:
 # ---------------------------------------------------------------- /群检查
 
 group_check = on_command("群检查", rule=strict, permission=SUPERUSER, priority=5, block=True)
-CHECK_WORDS = {"named": "取到群名", "gone": "已解散或机器人已不在，已清除", "doubtful": "平台说不存在（下次再这么说才清除）", "failed": "查询失败（下次再查）"}
+CHECK_WORDS = {"named": "取到群名", "gone": "已解散或机器人已不在，已清除", "failed": "查询失败（下次再查）"}
 
 
 def adopt_group(group_id: int) -> bool:

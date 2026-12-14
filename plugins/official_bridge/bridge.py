@@ -72,7 +72,6 @@ MEMBERS_BACKOFF = 60.0  # 平台说请求太频繁（429）时，全机器人暂
 MEMBERS_BACKOFF_MAX = 600.0
 MEMBERS_DAILY_AFTER = 15 * 3600  # 距上次读完这么久的群，每小时那一轮就再读：留出轮询和一次失败后等 6 小时，一天至少一次
 MEMBER_IDS_SEEN = "member_ids_seen"  # meta：平台名单上出现过在那个群发过言的人（名单和事件用的是同一套编号）
-GROUP_GONE_CONFIRM = 3600.0  # 平台第一次说某群不存在之后，至少隔这么久、再说一次，才当它真没了
 STITCH_GAP = 16  # 拼成一张图的两页之间的间隔像素
 FORWARD_WORDS_MAX = 2000  # 合并转发卡片的文字页合成一条消息时，每条消息的字数上限
 FORWARD_LINE_MAX = 80  # 这么短的文字页写成一行，跟在它的标题后面
@@ -1887,23 +1886,11 @@ class Bridge:
             raise
 
     async def check_group(self, openid: str) -> str:
-        """取一个群的群名记下来，返回 "named"。平台说群不存在（已解散，或机器人已不在群里）时，第一次只记下时间、
-        返回 "doubtful"；至少隔 GROUP_GONE_CONFIRM 秒的一次检查又这么说，才和被移出一样清掉这个群并告诉各插件，
-        返回 "gone"。平台答错一次，就会让只在这个群被见过的人全部失去在场的证据。查询失败时抛出异常。"""
-        key = f"group_gone_once:{openid}"
+        """记录群名并返回 "named"，平台报告群不存在时立即清理并通知各插件，返回 "gone"，查询失败时抛出异常。"""
         info = await self.group_info(openid)
         if info is None:
-            first = float(self.idmap.meta(key) or 0)
-            if first and time.time() - first >= GROUP_GONE_CONFIRM:
-                self.leave_group(openid)  # forget_group 一并清掉这条记录
-                return "gone"
-            if not first:
-                self.idmap.set_meta(key, str(time.time()))
-            row = self.idmap.group_by_openid(openid)
-            logger.info(f"official bridge: group {row['gid'] if row else '?'} was said not to exist; it is cleared only if a later check says so again")
-            return "doubtful"
-        if self.idmap.meta(key) is not None:
-            self.idmap.drop_meta(key)
+            self.leave_group(openid)
+            return "gone"
         if name := str(info.get("group_name") or "").strip():
             self.idmap.note_group(openid, name=name)
         return "named"
