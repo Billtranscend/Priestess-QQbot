@@ -73,10 +73,11 @@ PLACEHOLDER_FROM = 9_000_000_000  # 官方机器人给没认出 QQ 号的成员�
 
 
 class EchoStore:
-    def __init__(self, data_file: Path, optout_file: Path, layout_file: Path | None = None) -> None:
+    def __init__(self, data_file: Path, optout_file: Path, layout_file: Path | None = None, frozen_file: Path | None = None) -> None:
         self.data_file = data_file
         self.optout_file = optout_file
         self.layout_file = layout_file or data_file.with_name("layout.json")
+        self.frozen_file = frozen_file or optout_file.with_name("frozen.json")
         self.lock = asyncio.Lock()  # 通关记录（echoes.json）：全员采集和个人更新一次只能有一个在写
         self.builds_lock = asyncio.Lock()  # 配装（只读名片的那一轮不碰通关记录，所以不占上面那把锁）
         self.collecting = False  # 正在全员采集通关记录（不只是某个人在更新自己）
@@ -122,6 +123,29 @@ class EchoStore:
         if not self.optout_file.exists():
             return set()
         return set(json.loads(self.optout_file.read_text("utf-8")))
+
+    def frozen(self) -> dict[tuple[str, str], dict]:
+        """按成员和关卡读取冻结记录，任一项有误就忽略整份清单。"""
+        try:
+            entries = json.loads(self.frozen_file.read_text("utf-8"))
+            if not isinstance(entries, list):
+                raise ValueError
+            frozen = {}
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    raise ValueError
+                member, stage, record = entry["member"], entry["stage"], entry["record"]
+                if not isinstance(member, str) or not member.strip():
+                    raise ValueError
+                if not isinstance(stage, str) or not stage.strip() or not _valid_record(record):
+                    raise ValueError
+                frozen[member, stage] = record
+            return frozen
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, KeyError) as e:
+            _log_once("frozen", f"War Echoes: ignoring frozen.json ({type(e).__name__})", warning=True)
+            return {}
 
     def set_optout(self, qq: str, out: bool) -> None:
         ids = self.optout()
@@ -284,6 +308,9 @@ class EchoStore:
                 records.update(_extract_monument(monument["indieHard"]))
                 if not stats["ok"]:  # 对每位群友都一样：每轮取一份就够了
                     self.save_layout(extract_layout(monument["indieHard"]))
+                for (member, stage), record in self.frozen().items():
+                    if member == qq:
+                        records[stage] = record  # 每次从文件新读，不会和别处共用
                 data["members"][qq] = {"ts": time.time(), "records": records}
                 stats["ok"] += 1
                 break
@@ -478,13 +505,32 @@ def _record(best: dict, plus: bool = False) -> dict:
     }
 
 
+def _valid_record(record: object) -> bool:
+    """冻结记录要能直接用于排名和编队展示。"""
+    if not isinstance(record, dict) or "time" not in record:
+        return False
+    seconds = record["time"]
+    if seconds is not None and (type(seconds) is not int or seconds <= 0):
+        return False
+    if type(record.get("at")) is not int or record["at"] < 0 or not isinstance(record.get("plus", False), bool):
+        return False
+    team = record.get("team")
+    return isinstance(team, list) and all(
+        isinstance(char, dict)
+        and isinstance(char.get("id"), str)
+        and type(char.get("lv")) is int
+        and type(char.get("pot")) is int
+        for char in team
+    )
+
+
 _logged: set[str] = set()  # 已经记过的日志行：每次启动每种只记一次
 
 
-def _log_once(key: str, line: str) -> None:
+def _log_once(key: str, line: str, warning: bool = False) -> None:
     if key not in _logged:
         _logged.add(key)
-        logger.info(line)
+        (logger.warning if warning else logger.info)(line)
 
 
 LEVEL_FIELDS = ("difficultyLevel", "level", "difficulty")  # dungeons 里的级别要是没写在关卡名里，可能单独写在这几个字段
