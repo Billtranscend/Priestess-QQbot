@@ -162,6 +162,9 @@ async def _on_official_event(bot: QQBot, event: qe.Event) -> None:
     if isinstance(event, qe.GroupAddRobotEvent):
         background.add(task := asyncio.create_task(_name_new_group(bridge, event.group_openid)))
         task.add_done_callback(background.discard)
+    if isinstance(event, qe.FriendAddEvent):
+        background.add(task := asyncio.create_task(_name_new_friend(bridge, event.openid)))
+        task.add_done_callback(background.discard)
     if isinstance(event, (qe.GroupMsgReceiveEvent, qe.GroupMsgRejectEvent)):  # 管理员开启或关闭了机器人的主动消息
         gid = bridge.idmap.group_id(event.group_openid)
         muted = isinstance(event, qe.GroupMsgRejectEvent)
@@ -194,6 +197,14 @@ async def _name_new_group(bridge: Bridge, group_openid: str) -> None:
         logger.info(f"official bridge: new group's name not read ({type(e).__name__})")
 
 
+async def _name_new_friend(bridge: Bridge, openid: str) -> None:
+    """加好友事件没有昵称，后台补查以免耽误欢迎消息。"""
+    try:
+        await bridge.name_friend(openid)
+    except Exception as e:
+        logger.info(f"official bridge: new friend's name not read ({type(e).__name__})")
+
+
 def _until_group_check() -> float:
     """距下一次例行检查（每天 GROUP_CHECK_UTC）的秒数。"""
     now = time.gmtime()
@@ -209,7 +220,7 @@ def _first_group_check_in() -> float:
 
 
 async def _check_groups_daily() -> None:
-    """每天查一遍各群：群名跟着群改名更新，已解散的群清除。"""
+    """每天更新群名、清除已解散的群，再补查缺少的好友昵称。"""
     await asyncio.sleep(_first_group_check_in())
     while True:
         for bridge in list(bridges.values()):
@@ -217,6 +228,10 @@ async def _check_groups_daily() -> None:
                 await bridge.check_groups()
             except Exception:
                 logger.opt(exception=True).warning("official bridge: daily group check failed")
+            try:
+                await bridge.name_friends()
+            except Exception as e:
+                logger.warning(f"official bridge: daily friend name check failed ({type(e).__name__})")
         await asyncio.sleep(_until_group_check())
 
 

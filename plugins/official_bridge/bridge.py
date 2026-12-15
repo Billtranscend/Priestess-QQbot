@@ -45,6 +45,7 @@ from nonebot.adapters.qq.models import Action, Button, InlineKeyboard, InlineKey
 from nonebot.adapters.qq.models import MessagePromptKeyboard, PromptAction, PromptButton, PromptContent, PromptKeyboardModel, PromptRenderData, PromptRow
 from nonebot.drivers import Driver, Request
 from nonebot.matcher import current_event, current_matcher
+from pydantic import BaseModel, ConfigDict
 
 from .idmap import GROUP_BASE, SELF, USER_BASE, IdMap
 
@@ -142,7 +143,13 @@ _URL = re.compile(r"https?://[^\s]+|(?<![\w@])(?:[\w-]+\.)+[a-z]{2,}(?:/[^\s]*)?
 MENTION_WAIT = 4.0  # 秒：图片里 @ 不了人，等这么久看后面有没有按钮消息可以带上这个 @，没有就单独发一条（带一句说明）
 MENTION_HOLD_MAX = 120.0  # 秒：这个群还有消息在发（多页图片的下一张还在上传）时，补发的 @ 最多再等这么久（到上限后再留一次 MENTION_WAIT）
 GROUP_GONE = 11255  # 平台：请求的资源不存在（用户/群已注销）
+NOT_A_FRIEND = 40_184_001  # 平台：用户与机器人无好友关系
 GROUP_INFO_PACE = 0.1  # 秒：获取群基本信息按 AppID 每秒最多 30 次，按每秒 10 次留出余量
+
+
+class _UserInfo(BaseModel):
+    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+    username: str | None = None
 
 
 def mention_tag(openid: str) -> str:
@@ -434,7 +441,7 @@ class Bridge:
         self._members_next_at = 0.0  # time.monotonic() 到这个时刻之前不发成员名单相关的请求（全机器人共用）
         self._members_backoff = 0.0  # 上一次 429 之后的暂停秒数；成功一次就归零
         self._member_tasks: dict[str, asyncio.Task] = {}  # 群 OpenID -> 正在排队或在读的那一次（每群最多一个）
-        self._info_next_at = 0.0  # time.monotonic() 到这个时刻之前不发群信息请求（查群和读名单时的核对共用）
+        self._info_next_at = 0.0  # 群和用户的基本信息请求共用同一个时间间隔
         self._refusals: dict[str, int] = {}  # 群 OpenID -> 连续拒收主动消息的次数（重启后从头算）
         self._state_asked: dict[str, float] = {}  # 群 OpenID -> 上次问 bot_state 的 time.monotonic()
         self._state_next_at = 0.0  # time.monotonic() 到这个时刻之前不问 bot_state（全机器人共用）
@@ -1869,10 +1876,9 @@ class Bridge:
         except sqlite3.Error as e:
             logger.warning(f"official bridge: a failed member list read not written to the id map ({type(e).__name__})")
 
-    async def group_info(self, group_openid: str) -> dict | None:
-        """GET /v2/groups/{group_openid}/info：群名、人数等（没有群号）。群已解散或机器人已不在群里时返回 None。
-        全机器人共用一个节奏：两次之间至少隔 GROUP_INFO_PACE 秒。"""
-        url = self.qq.adapter.get_api_base().joinpath("v2", "groups", group_openid, "info")
+    async def _basic_info(self, resource: str, openid: str, missing_code: int) -> dict | None:
+        """群和用户的基本信息共用一个节奏，两次请求至少隔 GROUP_INFO_PACE 秒。"""
+        url = self.qq.adapter.get_api_base().joinpath("v2", resource, openid, "info")
         now = time.monotonic()
         wait = self._info_next_at - now
         self._info_next_at = max(now, self._info_next_at) + GROUP_INFO_PACE  # 先占下这一格：同时来问的各等各的
@@ -1881,9 +1887,44 @@ class Bridge:
         try:
             return await self.qq._request(Request("GET", url)) or {}
         except QQActionFailed as e:
-            if e.code == GROUP_GONE:
+            if e.code == missing_code:
                 return None
             raise
+
+    async def group_info(self, group_openid: str) -> dict | None:
+        """读取群名、人数等，群已解散或机器人已不在群里时返回 None。"""
+        return await self._basic_info("groups", group_openid, GROUP_GONE)
+
+    async def user_info(self, openid: str) -> dict | None:
+        """读取用户基本信息，平台报告无好友关系时返回 None。"""
+        return await self._basic_info("users", openid, NOT_A_FRIEND)
+
+    async def name_friend(self, openid: str) -> str:
+        """只补昵称，好友关系由加删好友事件维护。"""
+        info = await self.user_info(openid)
+        if info is None:
+            return "not a friend"
+        username = (_UserInfo.model_validate(info).username or "").strip()
+        if not username:
+            return "no name"
+        self.idmap.user_id(openid, username)
+        return "named"
+
+    async def name_friends(self) -> dict[str, int]:
+        """逐个补查还没有昵称的好友。"""
+        tally: dict[str, int] = {}
+        for row in self.idmap.friends():
+            if row["nickname"]:
+                continue
+            try:
+                outcome = await self.name_friend(row["openid"])
+            except Exception as e:
+                outcome = "failed"
+                logger.info(f"official bridge: friend name not read ({type(e).__name__})")
+            tally[outcome] = tally.get(outcome, 0) + 1
+        if tally:
+            logger.info(f"official bridge: friend names checked: {tally}")
+        return tally
 
     async def check_group(self, openid: str) -> str:
         """记录群名并返回 "named"，平台报告群不存在时立即清理并通知各插件，返回 "gone"，查询失败时抛出异常。"""
