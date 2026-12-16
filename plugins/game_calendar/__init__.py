@@ -347,8 +347,10 @@ def _pool_rows(theme, items: list[dict], now: datetime, art: dict[str, str]) -> 
             tags += theme.tag("武器", True)
             render = art.get(weapon["key"] + RENDER, "")
             box = f'<div class="duo">{_art_box(src, "pool")}<i class="wpn" style="background-image:url(\'{escape(render)}\')"></i></div>' if src and render else ""
+        elif not src and (render := art.get(p["key"] + RENDER, "")):
+            box = f'<div class="solo"><i style="background-image:url(\'{escape(render)}\')"></i></div>'
         box = box or _art_box(src, "pool")
-        rows += f'<div class="row{" pic" if src else ""}"><div class="nm">{tags}{name}{up}</div>{box}{right}</div>'
+        rows += f'<div class="row{" pic" if src or box else ""}"><div class="nm">{tags}{name}{up}</div>{box}{right}</div>'
     return rows
 
 
@@ -429,6 +431,9 @@ async def _banner(url: str) -> str:
             try:
                 async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=8), follow_redirects=True, headers={"User-Agent": arknights.USER_AGENT}) as client:
                     response = await client.get(url)
+                if response.status_code == 404 and (name := url.rpartition("/")[2]) != name.lower():
+                    url = url[: -len(name)] + name.lower()  # 图鉴站有的图只存了全小写的文件名，表里却写着大写（幸运萝卜的 cardGame）
+                    continue
                 response.raise_for_status()
                 if not response.headers.get("content-type", "").startswith("image/") or len(response.content) > ART_LIMIT:
                     return ""
@@ -495,10 +500,13 @@ async def _pool_banners(game: Game, pool_rows: list[dict]) -> dict[str, str]:
     else:
         urls = [p.get("art", "") for p in pool_rows]
     keys = [p["key"] for p in pool_rows]
-    for p in pool_rows:
+    for p, url in zip(pool_rows, list(urls)):
         if game.key == "endfield" and p.get("weapon"):
             keys.append(p["weapon"]["key"] + RENDER)
             urls.append(await _endfield_pool_url(p["weapon"]["key"], render=True) or await _original_url(p["weapon"], render=True))
+        elif game.key == "endfield" and not url:  # 卡池页没有横幅（月映申领）：只有卡池物品本身的透明图
+            keys.append(p["key"] + RENDER)
+            urls.append(await _endfield_pool_url(p["key"], render=True))
     wanted = [(key, url) for key, url in zip(keys, urls) if url and url.startswith("https://")]
     sources = await asyncio.gather(*(_banner(url) for _, url in wanted))
     return {key: src for (key, _), src in zip(wanted, sources) if src}
