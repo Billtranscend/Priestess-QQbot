@@ -81,6 +81,7 @@ from plugins.skland_away import paused_owners
 from plugins.shared import write_json
 from plugins.skland_roles import default_role, member_numbers
 
+from . import event as board_event
 from . import render, server
 from .live import catch_up
 from .season import History, _listing, role_key, season_view
@@ -240,6 +241,7 @@ async def view_of(user: SkUser, character: Character, **choice) -> GarrisonView:
     activity = res.current_activity_id
     data = await _fetch_data(user, character.uid, activity)
     records = HISTORY.remember(activity, str(character.uid), [*data.history.records, *data.history.favourRecords])
+    board_event.note_role(user, str(character.uid), data, activity, records)
     view = GarrisonView.from_data(
         data, res, uid=str(character.uid), server_name=character.server_name, channel_master_id=character.channel_master_id,
         activity_id=activity, **choice,
@@ -543,7 +545,8 @@ async def collect(multi_only: bool = False) -> tuple[int, int]:
         _counting = True
         logger.info("Arknights stronghold board: count started" + (" (members with several roles)" if multi_only else ""))
         try:
-            return await _collect(multi_only)
+            with board_event.track_count(multi_only):
+                return await _collect(multi_only)
         except Exception as e:
             logger.opt(exception=e).warning(f"Arknights stronghold board: count failed: {type(e).__name__}")
             raise
@@ -641,8 +644,11 @@ COLD_START_DELAY = 60  # 启动后多少秒补做第一次统计（还没有任�
 _tasks: set[asyncio.Task] = set()
 
 
-async def _count_after_start(multi_only: bool = False) -> None:
+async def _count_after_start(multi_only: bool = False, *, freeze: bool = False) -> None:
     await asyncio.sleep(COLD_START_DELAY)
+    if freeze or board_event.freeze_due():  # 启动时还没截止，延时期间可能已到点
+        await board_event.freeze_after_count()
+        return
     with contextlib.suppress(Exception):  # 原因 collect 已记下
         await collect(multi_only)
 
@@ -658,10 +664,11 @@ async def _count_if_nothing_kept() -> None:
         asked = ""
     with contextlib.suppress(OSError):
         RECOUNT_FILE.unlink(missing_ok=True)
-    if asked is not None or not load_board()[0]:
+    freeze = board_event.freeze_due()
+    if freeze or asked is not None or not load_board()[0]:
         # 重启脚本从这一行起就等着（包括统计开始前的这一分钟）：否则刚删掉的 recount 文件就白放了
         logger.info(f"Arknights stronghold board: count scheduled in {COLD_START_DELAY} s")
-        task = asyncio.create_task(_count_after_start(asked == "multi"))
+        task = asyncio.create_task(_count_after_start(asked == "multi", freeze=freeze))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
 
@@ -745,9 +752,13 @@ def visible(standings: list[Standing], ids: dict[int, set[str]]) -> list[Standin
     return ranked([s for s in standings if s.owner in ids and not (ids[s.owner] & optout)])
 
 
-async def _names(bot: Bot, event: MessageEvent, rows: list[Standing]) -> tuple[dict[int, tuple[str, bool]], dict[int, set[str]]]:
+async def _names(
+    bot: Bot, event: MessageEvent, rows: list[Standing] | list[board_event.EventRow],
+    *, ids: dict[int, set[str]] | None = None,
+) -> tuple[dict[int, tuple[str, bool]], dict[int, set[str]]]:
     """成员 -> (显示的名字, 是否本群)，以及成员 -> 他被认出的号码。"""
-    ids = await _bound_ids()
+    if ids is None:
+        ids = await _bound_ids()
     cards: dict[str, str] = {}
     if isinstance(event, GroupMessageEvent):
         try:
@@ -765,6 +776,14 @@ async def _names(bot: Bot, event: MessageEvent, rows: list[Standing]) -> tuple[d
 @garrison_board.handle()
 async def _(bot: Bot, event: MessageEvent, user_session: UserSession, arg: Message = CommandArg()) -> None:
     action = arg.extract_plain_text().strip()
+    now = board_event.time()
+    active = now < board_event.CLAIM_UNTIL.timestamp()
+    if active and action == "活动":
+        await board_event.show(bot, event, user_session.user_id, now)
+        return
+    if active and action == "领奖":
+        await board_event.claim(bot, event, user_session.user_id)
+        return
     qq = str(event.user_id)
     if action in ("退出", "加入"):
         optout = _load_optout()
@@ -789,7 +808,7 @@ async def _(bot: Bot, event: MessageEvent, user_session: UserSession, arg: Messa
     if action == "更新":
         await garrison_board.finish(await refresh_one(qq), at_sender=True)
     if action:
-        await garrison_board.finish("用法：/卫戍榜 | /卫戍榜 更新 | /卫戍榜 退出 | /卫戍榜 加入")
+        await garrison_board.finish(board_event.EVENT_USAGE if active else board_event.BOARD_USAGE)
 
     counted_at, standings = load_board()
     if not counted_at:
@@ -797,7 +816,10 @@ async def _(bot: Bot, event: MessageEvent, user_session: UserSession, arg: Messa
     try:
         names, ids = await _names(bot, event, standings)
         rows = visible(standings, ids)
-        image = await ef_theme.render_page(render.board(rows, names, user_session.user_id, counted_at, season=board_season()), render.BOARD_WIDTH, scale=render.SCALE, quality=render.QUALITY)
+        page = render.board(
+            rows, names, user_session.user_id, counted_at, season=board_season(), banner=board_event.banner(now),
+        )
+        image = await ef_theme.render_page(page, render.BOARD_WIDTH, scale=render.SCALE, quality=render.QUALITY)
         await UniMessage.image(raw=image).send(reply_to=True)
         if any(s.owner == user_session.user_id for s in rows):  # 只给榜上有他的人（没打过、退出了的不给）
             # 无文字兜底：图后附带的下一步，按钮发不出就算了
