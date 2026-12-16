@@ -75,7 +75,7 @@ TABLES = (
     "ActivityWeeklyTaskTable",
     "ActivityWeeklyTaskMileStoneTable",
 )
-INDEX_SCHEMA = 30  # 索引结构变化时加一以强制重建（30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
+INDEX_SCHEMA = 31  # 索引结构变化时加一以强制重建（31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
 EXTRA_GOAL_FILES = ("GameplayConfig/SubGameInstanceDataTable.json", "GameplayConfig/ScriptTaskExtraInfoTable.json")
 # 卡池表的 `type` -> nonebot-plugin-skland 的 pool_type。新手 (1) 和 常驻 (2) 不收录，与它自己的表一致。
 CHAR_POOL_TYPES = {0: "special", 3: "extra", 4: "rerun"}
@@ -1136,7 +1136,9 @@ def build_calendar(load, text, named: dict[str, str] | None = None) -> dict:
                 rerun,
                 f"time_weaponbox_{suffix.group(1)}" if suffix and link else "",
             )
-            if not span or not span[1]:  # 常驻卡池（常驻、新手、常驻武器池）
+            # 常驻卡池（常驻、新手、常驻武器池）没有结束时间。限定武器池（有置顶时间的）"于 3 次特许寻访后结束"，
+            # 后面的卡池排定之前也只有开放时间，close 为空，照样收录
+            if not span or not (span[1] or kind == "weapon" and row.get("clientTopTimeId")):
                 continue
             up = [text(names.get(i, {}).get("name")) or i for i in row.get(up_key) or []]
             pools.append({"id": pool_id, "kind": kind, "name": text(row.get("name")), "up": up, "open": span[0], "close": span[1], "link": link if link in char_pools else ""})

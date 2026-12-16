@@ -10,7 +10,7 @@
 每隔几分钟检查一次两边的日历：开放时间已过的活动，会在每个群发一张带截止时间的通知图。
 所有时间均为 Asia/Shanghai。夜间开放的活动等免打扰时段结束后再通知。
 
-终末地数据取自图鉴索引里的日历（AKEData 解包的 ActivityTable）；明日方舟数据由 arknights.py 获取
+终末地数据取自图鉴索引里的日历、官网公告和 ef-cal；明日方舟数据由 arknights.py 获取
 （游戏数据表，加上 PRTS Wiki 已经收录的活动）。
 每个游戏的图片都仿照该游戏自己的风格（themes.py），每一行活动都显示该活动自己的横幅
 （终末地：来自 AKEData 的游戏页签图；明日方舟：来自 PRTS Wiki 的公告横幅），
@@ -52,13 +52,14 @@ from nonebot_plugin_skland.config import GACHA_DATA_PATH
 from nonebot_plugin_skland.data_source import ef_gacha_pool_data
 
 from plugins import ef_theme
-from plugins.quick_buttons import send_buttons
 from plugins import endfield_wiki as wiki
 from plugins.endfield_wiki import data as wiki_data
-
-from . import arknights, themes
+from plugins.quick_buttons import send_buttons
 from plugins.shared import first_bot, unprompted_refused, write_json
 from plugins.skland_pools import POOL_CONTENT_URL
+
+from . import arknights, themes
+from .services import merge, sources
 
 __plugin_meta__ = PluginMetadata(
     name="Game calendar",
@@ -71,6 +72,15 @@ CN = timezone(timedelta(hours=8))  # 北京时间
 WIDTH = 1000
 STATE_FILE = store.get_plugin_data_file("announced.json")
 ARKNIGHTS_FILE = store.get_plugin_data_file("arknights.json")
+ENDFIELD_FILE = store.get_plugin_data_file("endfield_sources.json")
+ENDFIELD_REFRESH_MINUTES = 30
+IN_PROGRESS = "进行中"
+THROUGH = "至 {end:%m/%d %H:%M}"
+NO_UPCOMING_THROUGH = "{end:%m/%d %H:%M} 前暂无已公布的新活动"
+UPCOMING_WINDOW = "未来 {days} 天"
+NO_UPCOMING = "未来 {days} 天暂无已公布的新活动"
+OPEN_COUNT = "{count} 个活动 · 按截止时间排序"
+LIMITED_COUNT = "{count} 个限时活动 · 按截止时间排序"
 RENDER = "#render"  # 武器自身图片的 art 键
 POOL_ART_FILE = store.get_plugin_data_file("endfield_pools.json")  # 卡池 id -> 官方卡池页返回的横幅 URL
 POOL_ART_AGE = 6 * 3600  # 一次结果（包括“还没有横幅”）保留多久
@@ -136,7 +146,7 @@ def _unique(rows: list[dict]) -> list[dict]:
     return result
 
 
-def _endfield() -> dict:
+def _raw_endfield() -> dict:
     """从图鉴索引得到 {"activities", "pools", "source"}。"""
     loaded = wiki._resolver()
     index = loaded[0] if loaded else {}
@@ -158,19 +168,26 @@ def _endfield() -> dict:
     pool_rows = []
     for row in calendar.get("pools") or []:
         start, end = _parse(row.get("open", "")), _parse(row.get("close", ""))
-        if start and end:
+        if start:  # 限定武器池"于 3 次特许寻访后结束"：结束时间排定之前为 None
             pool_rows.append(
                 {"key": row.get("id", ""), "name": row["name"], "kind": "武器" if row.get("kind") == "weapon" else "角色", "up": row.get("up") or [], "start": start, "end": end, "link": row.get("link") or ""}
             )
     _mark_originals(pool_rows)
-    return {"activities": _unique(rows), "pools": _pair_reruns(pool_rows), "source": f'AKEData 游戏解包（版本 {index.get("version", "")}）'}
+    return {"activities": _unique(rows), "pools": pool_rows,
+            "source": merge.AKE_SOURCE.format(version=index.get("version", ""))}
+
+
+def _endfield() -> dict:
+    data = merge.merge(_raw_endfield(), sources.load(ENDFIELD_FILE))
+    data["pools"] = _pair_reruns(data["pools"])
+    return data
 
 
 def _mark_originals(pool_rows: list[dict]) -> None:
     """复刻池记下它复刻的那个卡池（同类、同 UP、最近一次）：复刻沿用原池的图，官方图出来之前先用原池的。"""
     for p in pool_rows:
         if p["key"].startswith("rerun_"):
-            before = [q for q in pool_rows if not q["key"].startswith("rerun_") and (q["kind"], q["up"]) == (p["kind"], p["up"]) and q["end"] <= p["start"]]
+            before = [q for q in pool_rows if not q["key"].startswith("rerun_") and (q["kind"], q["up"]) == (p["kind"], p["up"]) and q["end"] and q["end"] <= p["start"]]
             p["original"] = max(before, key=lambda q: q["start"])["key"] if before else ""
 
 
@@ -227,17 +244,23 @@ def _in_window(activity: dict, now: datetime) -> bool:
 
 
 def open_now(items: list[dict], now: datetime) -> list[dict]:
-    """正在进行的限时活动，最先结束的排最上面。常驻活动没有截止时间可显示。"""
-    return sorted((a for a in items if a["start"] <= now and a["end"] and now < a["end"] and _in_window(a, now)), key=lambda a: a["end"])
+    """即将结束的排在前面，近期新增的常驻内容排在最后。"""
+    return sorted(
+        (a for a in items if a["start"] <= now and not a.get("instant") and _in_window(a, now)
+         and (now < a["end"] if a["end"] else a.get("limited") or a.get("recent") and now - a["start"] < LONG_WINDOW)),
+        key=lambda a: (a["end"] is None, a["end"]),
+    )
 
 
-def upcoming(items: list[dict], now: datetime, days: int = UPCOMING_DAYS) -> list[dict]:
-    return [a for a in items if now < a["start"] <= now + timedelta(days=days) and _in_window(a, now)]
+def upcoming(items: list[dict], now: datetime, days: int = UPCOMING_DAYS, *, until: datetime | None = None) -> list[dict]:
+    limit = until or now + timedelta(days=days)
+    return [a for a in items if now < a["start"] <= limit and _in_window(a, now)]
 
 
-def current_pools(rows: list[dict], now: datetime) -> list[dict]:
-    shown = [p for p in rows if now < p["end"] and p["start"] <= now + timedelta(days=UPCOMING_DAYS)]
-    return sorted(shown, key=lambda p: (p["start"] > now, p["end"]))
+def current_pools(rows: list[dict], now: datetime, until: datetime | None = None) -> list[dict]:
+    limit = until or now + timedelta(days=UPCOMING_DAYS)
+    shown = [p for p in rows if (not p["end"] or now < p["end"]) and p["start"] <= limit]
+    return sorted(shown, key=lambda p: (p["start"] > now, p["end"] is None, p["end"]))
 
 
 # ── 文字 ────────────────────────────────────────────────────────────────
@@ -281,13 +304,21 @@ def _row(theme, activity: dict, right: str, art: dict[str, str]) -> str:
 
 
 def _open_rows(theme, items: list[dict], now: datetime, art: dict[str, str]) -> str:
-    return "".join(_row(theme, a, _deadline(a["end"], now, a.get("shop_end")), art) for a in items)
+    ongoing = f'<div class="dl"><b class="perm">{IN_PROGRESS}</b></div>'  # 限时，但截止时间还不知道
+    return "".join(
+        _row(theme, a, ongoing if a.get("limited") and not a["end"] else _deadline(a["end"], now, a.get("shop_end")), art)
+        for a in items
+    )
 
 
 def _upcoming_rows(theme, items: list[dict], now: datetime, art: dict[str, str]) -> str:
     rows = ""
     for a in items:
-        until = f'{_moment(a["end"])} 截止 · 持续 {_span(a["end"] - a["start"])}' if a["end"] else "常驻开放"
+        if a.get("instant"):
+            rows += _row(theme, a, f'<div class="dl long"><b>{_moment(a["start"])}</b></div>', art)
+            continue
+        until = f'{_moment(a["end"])} 截止 · 持续 {_span(a["end"] - a["start"])}' if a["end"] else (
+            "" if a.get("limited") else "常驻开放")
         rows += _row(theme, a, f'<div class="dl long"><b>{_moment(a["start"])} 开启</b><span>{until}</span></div>', art)
     return rows
 
@@ -301,7 +332,10 @@ def _pool_rows(theme, items: list[dict], now: datetime, art: dict[str, str]) -> 
             note += f" · {weapon['name']}" + (f" UP：{'、'.join(weapon['up'])}" if weapon["up"] else "")
         up = f"<small>{escape(note)}</small>" if note else ""
         if p["start"] > now:
-            right = f'<div class="dl"><b>{_moment(p["start"])} 开启</b><span>{_moment(p["end"])} 截止</span></div>'
+            deadline = f'<span>{_moment(p["end"])} 截止</span>' if p["end"] else ""
+            right = f'<div class="dl"><b>{_moment(p["start"])} 开启</b>{deadline}</div>'
+        elif not p["end"]:
+            right = f'<div class="dl"><b class="perm">{IN_PROGRESS}</b></div>'
         else:
             right = _deadline(p["end"], now)
         if weapon and weapon["start"] > max(now, p["start"]):  # 武器池晚几天开
@@ -328,15 +362,24 @@ def _page(game: Game, source: str, head: str, body: str) -> str:
 
 def calendar_html(game: Game, now: datetime, art: dict[str, str] | None = None) -> str:
     data, theme, art = game.load(), game.theme, art or {}
-    current, soon, pool_rows = open_now(data["activities"], now), upcoming(data["activities"], now), current_pools(data["pools"], now)
+    until = merge.horizon(data, now, UPCOMING_DAYS)
+    current = open_now(data["activities"], now)
+    soon = upcoming(data["activities"], now, until=until)
+    pool_rows = current_pools(data["pools"], now, until)
+    window, empty = UPCOMING_WINDOW.format(days=UPCOMING_DAYS), NO_UPCOMING.format(days=UPCOMING_DAYS)
+    if until > now + timedelta(days=UPCOMING_DAYS):
+        window, empty = THROUGH.format(end=until), NO_UPCOMING_THROUGH.format(end=until)
     head = theme.head(
         f"{game.kicker} · Event Calendar",
         f"{game.name} <em>活动日历</em>",
         f"{now:%Y/%m/%d} 周{WEEKDAYS[now.weekday()]} {now:%H:%M} · 北京时间",
         f"OPEN<b>{len(current)}</b>",
     )
-    body = theme.card("正在开放", _open_rows(theme, current, now, art) or theme.empty("当前没有限时活动"), f"{len(current)} 个限时活动 · 按截止时间排序")
-    body += theme.card("即将开启", _upcoming_rows(theme, soon, now, art) or theme.empty(f"未来 {UPCOMING_DAYS} 天暂无已公布的新活动"), f"未来 {UPCOMING_DAYS} 天")
+    count = OPEN_COUNT if any(a.get("recent") for a in current) else LIMITED_COUNT
+    opened = _open_rows(theme, current, now, art) or theme.empty("当前没有限时活动")
+    body = theme.card("正在开放", opened, count.format(count=len(current)))
+    coming = _upcoming_rows(theme, soon, now, art) or theme.empty(empty)
+    body += theme.card("即将开启", coming, window)
     if pool_rows:
         body += theme.card("卡池", _pool_rows(theme, pool_rows, now, art), "寻访")
     return _page(game, data["source"], head, body)
@@ -447,6 +490,7 @@ async def _original_url(pool: dict, render: bool = False) -> str:
 async def _pool_banners(game: Game, pool_rows: list[dict]) -> dict[str, str]:
     """卡池 key -> 本地横幅。"""
     if game.key == "endfield":
+        pool_rows = [p for p in pool_rows if not p["key"].startswith(merge.EXTRA)]  # 没有游戏卡池 id，查不到横幅
         urls = [await _endfield_pool_url(p["key"]) or await _original_url(p) for p in pool_rows]  # 逐个请求：每个结果都写进同一个缓存文件
     else:
         urls = [p.get("art", "") for p in pool_rows]
@@ -462,8 +506,9 @@ async def _pool_banners(game: Game, pool_rows: list[dict]) -> dict[str, str]:
 
 async def calendar_picture(game: Game, now: datetime) -> bytes:
     data = game.load()
-    art = await _banners(open_now(data["activities"], now) + upcoming(data["activities"], now))
-    art.update(await _pool_banners(game, current_pools(data["pools"], now)))
+    until = merge.horizon(data, now, UPCOMING_DAYS)
+    art = await _banners(open_now(data["activities"], now) + upcoming(data["activities"], now, until=until))
+    art.update(await _pool_banners(game, current_pools(data["pools"], now, until)))
     return await _picture(calendar_html(game, now, art))
 
 
@@ -492,7 +537,7 @@ def _save_state(state: dict[str, dict]) -> None:
 
 def due(items: list[dict], announced: set[str], now: datetime) -> tuple[list[dict], set[str]]:
     """(现在要通知的活动, 因开放太久而不通知、直接记为已处理的 key)。"""
-    started = [a for a in items if a["start"] <= now and not a["keys"] & announced]
+    started = [a for a in merge.notices(items) if a["start"] <= now and not a["keys"] & announced]
     fresh = [a for a in started if now - a["start"] < LATE_LIMIT and (a["end"] is None or now < a["end"])]
     return fresh, {key for a in started if a not in fresh for key in a["keys"]}
 
@@ -552,7 +597,7 @@ _check_lock = asyncio.Lock()
 
 
 async def _check_game(game: Game, state: dict[str, dict], now: datetime) -> None:
-    items = game.load()["activities"]
+    items = merge.notices(game.load()["activities"])
     if not items:  # 数据还没同步
         return
     if game.key not in state["announced"]:  # 这个游戏第一次运行：已经开放的都算旧消息
@@ -618,9 +663,24 @@ async def _refresh_arknights() -> None:
 _background: set[asyncio.Task] = set()
 
 
+@scheduler.scheduled_job("interval", minutes=ENDFIELD_REFRESH_MINUTES, id="game_calendar_endfield")
+async def _refresh_endfield() -> None:
+    try:
+        await sources.refresh(ENDFIELD_FILE, _raw_endfield, datetime.now(CN))
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"Endfield calendar refresh: {type(e).__name__}")
+
+
+async def _startup_refresh() -> None:
+    await _refresh_arknights()
+    await _refresh_endfield()
+
+
 @get_driver().on_startup
 async def _first_refresh() -> None:
-    task = asyncio.get_running_loop().create_task(_refresh_arknights())
+    task = asyncio.get_running_loop().create_task(_startup_refresh())
     _background.add(task)
     task.add_done_callback(_background.discard)
 
@@ -650,7 +710,8 @@ async def _(words: dict = RegexDict()) -> None:
     if not named and not words.get("both") and await send_buttons(*calendar_choice()):
         await calendar_cmd.finish()
     asked = named or list(GAMES)
-    ready = [game for game in asked if game.load()["activities"]]
+    ready = [game for game in asked if (data := game.load())["activities"]
+             or (game.key == "endfield" and any(p.get("extra") for p in data.get("pools", [])))]
     if not ready:
         await calendar_cmd.finish("活动数据还没有同步好，请稍后再试")
     now = datetime.now(CN)
@@ -671,7 +732,7 @@ async def _(words: dict = RegexDict()) -> None:
 async def _(arg: Message = CommandArg()) -> None:
     game = ARKNIGHTS if any(word in arg.extract_plain_text().lower() for word in ARKNIGHTS_WORDS) else ENDFIELD
     now = datetime.now(CN)
-    items = game.load()["activities"]
+    items = merge.notices(game.load()["activities"])
     coming = [a for a in items if a["start"] > now]
     sample = [a for a in coming if a["start"] == coming[0]["start"]] if coming else open_now(items, now)[-1:]
     if not sample:

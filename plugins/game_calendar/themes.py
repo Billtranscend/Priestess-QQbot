@@ -16,6 +16,7 @@ from html import escape
 
 from plugins import ef_theme
 
+ENDFIELD_TAGS = {"赛季": "d", "区域": "d", "丰碑": "d", "更新": "y"}
 
 CAPTIONS = {"正在开放": "OPEN NOW", "即将开启": "UPCOMING", "卡池": "HEADHUNTING", "同时进行中": "IN PROGRESS"}  # 分区卡片的英文小标题
 
@@ -90,7 +91,8 @@ body { width: %dpx; padding: 26px; }
         return f'<div class="ef-sec"><h3>{title}{caption}{small}</h3>{body}</div>'
 
     def tag(self, text: str, strong: bool = False) -> str:
-        return f'<span class="ef-tag{" y" if strong else ""}">{escape(text)}</span>' if text else ""
+        style = ENDFIELD_TAGS.get(text, "y" if strong else "")
+        return f'<span class="ef-tag{(" " + style) if style else ""}">{escape(text)}</span>' if text else ""
 
     def empty(self, text: str) -> str:
         return f'<div class="ef-empty">{text}</div>'
