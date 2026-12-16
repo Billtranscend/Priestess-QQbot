@@ -43,7 +43,7 @@ Rows = list[list[Button]]
 ROWS_PER_MESSAGE = 5  # 平台限制
 MESSAGES_AT_MOST = 3  # 一条回复后面最多跟这么多条按钮消息；更长的选项交给文字菜单
 PER_ROW = 3
-LABEL_FITS = {2: 9, 3: 5}  # 一行的按钮数 -> 这一行在手机上还能完整显示的最长标签字数（估计值）
+LABEL_FITS = {2: 9, 3: 4}  # 一行的按钮数 -> 这一行在手机上还能完整显示的最长标签字数（估计值）
 
 
 def rows_of(buttons: list[Button], per_row: int = PER_ROW) -> Rows:
