@@ -9,32 +9,16 @@ from __future__ import annotations
 import re
 import time
 from html import escape
-from typing import TYPE_CHECKING
 
 from plugins import ark_theme
 
 from .server import MIN_GAMES, MIN_PLAYERS
 from .stats import Standing
 
-if TYPE_CHECKING:
-    from .event import EventRow
-
 WIDTH = 1080
 BOARD_WIDTH = 900
 SCALE, QUALITY = 1.5, 80  # 全部图：1.25x q65 的小字发虚；2x 只有放大才看得出差别，图却大一倍
 NAMELESS = "未命名"
-EVENT_TITLE = "活动卫戍榜"
-FINAL_TITLE = "最终结果"
-EVENT_SUBTITLE = "比 12 月 18 日 0:00 到 20 日 14:00 新拿到的奖杯 · 统计于 {at} · 发 /卫戍榜 更新 刷新自己的成绩"
-FINAL_SUBTITLE = "12 月 20 日 14:00 定格 · 获奖的 20 位博士私聊我发送 /卫戍榜 领奖 领取"
-EVENT_EMPTY = "活动刚开始，还没有人的成绩，每天 10:30 统计一次，也可以发 /卫戍榜 更新"
-FINAL_EMPTY = "活动期间没有人的成绩。"
-EVENT_PRIZES = "前 20 名获奖"
-EVENT_AWARD = '<s class="award">获奖</s>'
-EVENT_LOCAL = "<s>本群</s>"
-EVENT_STATS = '本期 <b>{games}</b> 场 完成率 <b>{rate}</b>%'
-EVENT_GAIN = '{gain:+d}<small>奖杯</small>'
-EVENT_TOTAL = "总计 {end} 奖杯"
 SUMMARY_RECORDS = 4  # 第一张图上的最近对局数
 PAGE_RECORDS = 6  # 全部记录每张图的对局数
 
@@ -375,12 +359,6 @@ td.tp small { font-family: var(--ak-cjk); font-size: 13px; font-weight: 400; col
 tr.me td { background: rgba(28, 167, 230, .16); }
 tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ak-blue); }
 .gap td { padding: 2px 12px; text-align: center; color: var(--ak-faint); font-size: 14px; letter-spacing: 6px; }
-.event { position: relative; margin-top: 16px; padding: 14px 18px 15px; background: rgba(255, 214, 0, .07); border: 1px solid var(--ak-yellow); }
-.event:before { content: ""; position: absolute; left: -1px; top: -1px; width: 6px; height: calc(100%% + 2px); background: var(--ak-yellow); }
-.event .t { font-size: 22px; font-weight: 900; color: var(--ak-yellow); }
-.event .t small { margin-left: 12px; font-size: 15px; font-weight: 700; color: #fff; }
-.event p { margin: 8px 0 0; font-size: 16px; line-height: 1.65; color: var(--ak-sub); }
-.event p b { color: #fff; }
 .summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px; }
 .summary div { position: relative; background: var(--ak-panel); border: 1px solid var(--ak-line); padding: 9px 14px 10px; font-size: 14px; font-weight: 700; color: var(--ak-sub); }
 .summary div:before { content: ""; position: absolute; left: -1px; top: -1px; width: 26px; height: 3px; background: var(--ak-blue); }
@@ -390,10 +368,7 @@ tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ak-blue); }
 TOP = 20
 
 
-def board(
-    rows: list[Standing], names: dict[int, tuple[str, bool]], me: int | None, counted_at: float,
-    now: float | None = None, season: str = "卫戍协议", *, banner: str = "",
-) -> str:
+def board(rows: list[Standing], names: dict[int, tuple[str, bool]], me: int | None, counted_at: float, now: float | None = None, season: str = "卫戍协议") -> str:
     """卫戍榜的 HTML。rows 已排好序；names：成员 -> (显示的名字, 是否本群)；me：查榜的人。"""
     now = now or time.time()
     mine = next((i for i, r in enumerate(rows) if r.owner == me), None)
@@ -426,7 +401,6 @@ def board(
   <h1>卫戍<em>榜</em></h1>
   <p>按奖杯数排名 · 统计于 {counted} · 每天 10:30 刷新</p>
 </div>
-{banner}
 <div class="summary"><div>上榜博士<b>{len(rows)}</b></div><div>最高奖杯<b>{top}</b></div><div>累计对局<b>{total_games}</b></div></div>
 <div class="ak-sec"><h3>排名<small class="cjk">奖杯相同时比完成局数</small></h3>{table}</div>"""
         + ark_theme.foot(
@@ -435,55 +409,6 @@ def board(
             + f'<br>生成时间 {time.strftime("%Y-%m-%d %H:%M", time.localtime(now))}'
         )
         + "</body></html>"
-    )
-
-
-EVENT_CSS = """
-td.nm div { display: flex; align-items: center; }
-td.nm span { overflow: hidden; text-overflow: ellipsis; }
-td.nm s { flex: none; }
-td.nm s.award { background: var(--ak-yellow); border-color: var(--ak-yellow); color: #111; }
-td.gm { width: 205px; }
-td.tp { width: 140px; }
-td.tp small { color: inherit; }
-td.total { width: 130px; font-size: 14px; color: var(--ak-sub); text-align: right; }
-"""
-
-
-def event_board(
-    rows: list[EventRow], names: dict[int, tuple[str, bool]], me: int, counted: str, *, final: bool, winners: int,
-) -> str:
-    """活动卫戍榜和最终结果共用同一张表，获奖标记只在定格后显示。"""
-    title = FINAL_TITLE if final else EVENT_TITLE
-    subtitle = FINAL_SUBTITLE if final else EVENT_SUBTITLE.format(at=counted or "—")
-
-    def row(rank: int, r: EventRow) -> str:
-        name, here = names.get(r.owner, (r.name, False))
-        cls = " ".join(c for c in (f"r{rank}" if rank <= 3 else "", "me" if r.owner == me else "") if c)
-        award = EVENT_AWARD if final and rank <= winners else ""
-        rate = round(100 * r.wins / r.games) if r.games else 0
-        return (
-            f'<tr class="{cls}"><td class="rk"><span>{rank}</span></td>'
-            f'<td class="nm"><div><span>{escape(name or NAMELESS)}</span>'
-            f'{EVENT_LOCAL if here else ""}{award}</div></td>'
-            f'<td class="gm">{EVENT_STATS.format(games=r.games, rate=rate)}</td>'
-            f'<td class="tp">{EVENT_GAIN.format(gain=r.gain)}</td>'
-            f'<td class="total">{EVENT_TOTAL.format(end=r.end)}</td></tr>'
-        )
-
-    body = "".join(row(i, r) for i, r in enumerate(rows[:winners], 1))
-    for rank, member in enumerate(rows[winners:], winners + 1):
-        if member.owner == me:
-            body += '<tr class="gap"><td colspan="5">· · ·</td></tr>' + row(rank, member)
-            break
-    empty = FINAL_EMPTY if final else EVENT_EMPTY
-    table = f"<table>{body}</table>" if rows else f'<div class="ak-empty">{empty}</div>'
-    return (
-        f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{BOARD_CSS}{EVENT_CSS}</style>'
-        '</head><body class="ak"><div class="ak-head"><span class="ak-corner tl"></span>'
-        '<span class="ak-corner br"></span><div class="k">Stronghold Protocol · Event</div>'
-        f'<h1>{title}</h1><p>{escape(subtitle)}</p></div>'
-        f'<div class="ak-sec"><h3>{EVENT_PRIZES}</h3>{table}</div></body></html>'
     )
 
 
