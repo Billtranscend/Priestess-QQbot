@@ -44,6 +44,7 @@ require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_localstore")
 require("nonebot_plugin_skland")
 require("plugins.endfield_wiki")
+require("plugins.skland_ef_theme")
 
 import nonebot_plugin_localstore as store
 from nonebot_plugin_alconna import UniMessage
@@ -52,6 +53,7 @@ from nonebot_plugin_skland.config import GACHA_DATA_PATH
 from nonebot_plugin_skland.data_source import ef_gacha_pool_data
 
 from plugins import ef_theme
+from plugins.skland_ef_theme.gacha import weapon_banner
 from plugins import endfield_wiki as wiki
 from plugins.endfield_wiki import data as wiki_data
 from plugins.quick_buttons import send_buttons
@@ -347,10 +349,8 @@ def _pool_rows(theme, items: list[dict], now: datetime, art: dict[str, str]) -> 
             tags += theme.tag("武器", True)
             render = art.get(weapon["key"] + RENDER, "")
             box = f'<div class="duo">{_art_box(src, "pool")}<i class="wpn" style="background-image:url(\'{escape(render)}\')"></i></div>' if src and render else ""
-        elif not src and (render := art.get(p["key"] + RENDER, "")):
-            box = f'<div class="solo"><i style="background-image:url(\'{escape(render)}\')"></i></div>'
         box = box or _art_box(src, "pool")
-        rows += f'<div class="row{" pic" if src or box else ""}"><div class="nm">{tags}{name}{up}</div>{box}{right}</div>'
+        rows += f'<div class="row{" pic" if src else ""}"><div class="nm">{tags}{name}{up}</div>{box}{right}</div>'
     return rows
 
 
@@ -499,17 +499,26 @@ async def _pool_banners(game: Game, pool_rows: list[dict]) -> dict[str, str]:
         urls = [await _endfield_pool_url(p["key"]) or await _original_url(p) for p in pool_rows]  # 逐个请求：每个结果都写进同一个缓存文件
     else:
         urls = [p.get("art", "") for p in pool_rows]
-    keys = [p["key"] for p in pool_rows]
+    keys, drawn = [p["key"] for p in pool_rows], {}
     for p, url in zip(pool_rows, list(urls)):
         if game.key == "endfield" and p.get("weapon"):
             keys.append(p["weapon"]["key"] + RENDER)
             urls.append(await _endfield_pool_url(p["weapon"]["key"], render=True) or await _original_url(p["weapon"], render=True))
-        elif game.key == "endfield" and not url:  # 卡池页没有横幅（月映申领）：只有卡池物品本身的透明图
-            keys.append(p["key"] + RENDER)
-            urls.append(await _endfield_pool_url(p["key"], render=True))
+        elif game.key == "endfield" and not url and (cutout := await _endfield_pool_url(p["key"], render=True)):
+            drawn[p["key"]] = await _weapon_banner(p["key"], cutout)
     wanted = [(key, url) for key, url in zip(keys, urls) if url and url.startswith("https://")]
     sources = await asyncio.gather(*(_banner(url) for _, url in wanted))
-    return {key: src for (key, _), src in zip(wanted, sources) if src}
+    return {key: src for (key, _), src in zip(wanted, sources) if src} | {key: src for key, src in drawn.items() if src}
+
+
+async def _weapon_banner(pool_id: str, cutout: str) -> str:
+    """卡池页没有横幅（月映申领）：和抽卡记录页一样，官方的武器横幅底图叠上武器图。拿不到时为 ""。"""
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=8), follow_redirects=True, headers={"User-Agent": arknights.USER_AGENT}) as client:
+            return (await weapon_banner(client, pool_id, cutout)).as_uri()
+    except (httpx.HTTPError, OSError, ValueError):
+        logger.info("Weapon pool banner unavailable; the row is drawn without it")
+        return ""
 
 
 async def calendar_picture(game: Game, now: datetime) -> bytes:

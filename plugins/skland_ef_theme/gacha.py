@@ -366,6 +366,18 @@ async def _fetch(client, url: str, cache: Path | None = None) -> bytes:
     return response.content
 
 
+async def weapon_banner(client, pool_id: str, up6_banner: str) -> Path:
+    """没有横幅图的武器池按游戏记录页面的画法拼出的横幅文件，拼过就直接用。"""
+    cached = _art_dir() / f"{pool_id}.webp"
+    if not cached.exists():
+        background = await _fetch(client, WEAPON_BANNER_BG, cached.parent / "weapon-banner-background.png")
+        banner = await asyncio.to_thread(compose_banner, background, await _fetch(client, up6_banner))
+        cached.with_suffix(".tmp").write_bytes(banner)
+        cached.with_suffix(".tmp").replace(cached)
+        logger.info(f"Endfield pool banner drawn for {pool_id} from the official up6_banner")
+    return cached
+
+
 async def _pool_art(pools, server_id: str) -> None:
     """为没有横幅图的武器池填好 POOL_ART。"""
     import base64
@@ -387,11 +399,7 @@ async def _pool_art(pools, server_id: str) -> None:
                     continue
                 if not data.get("up6_banner"):
                     continue
-                background = await _fetch(client, WEAPON_BANNER_BG, folder / "weapon-banner-background.png")
-                banner = await asyncio.to_thread(compose_banner, background, await _fetch(client, data["up6_banner"]))
-                cached.with_suffix(".tmp").write_bytes(banner)
-                cached.with_suffix(".tmp").replace(cached)
-                logger.info(f"Endfield pool banner drawn for {pool.pool_id} from the official up6_banner")
+                await weapon_banner(client, pool.pool_id, data["up6_banner"])
             POOL_ART[pool.pool_id] = "data:image/webp;base64," + base64.b64encode(cached.read_bytes()).decode()
 
 
