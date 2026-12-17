@@ -13,14 +13,16 @@ from collections import Counter
 from html import escape
 from pathlib import Path
 
-from nonebot import logger, on_command, require
+from nonebot import get_driver, logger, on_command, require
 from nonebot.adapters import Message
 from nonebot.adapters.onebot.v11 import MessageEvent
-from nonebot.params import CommandArg
 from nonebot.exception import MatcherException
+from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
 from nonebot.rule import Rule
 from nonebot.typing import T_State
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from plugins import ef_theme
 from plugins.strict_command import command_ends_cleanly
@@ -57,6 +59,9 @@ WIDTH = 1320
 SCALE = 1.25  # 1.5x 的卡晚上曾在 60 秒内传不完
 QUALITY = 55
 ROLE = re.compile(r"(?:-r|--role)\s*(\d+)")
+GAME_UID = re.compile(r"\d{6,12}")
+UID_NOT_FOUND = "没找到这个游戏 UID：只能查绑定了我的终末地角色"
+CARD_FAILED = "角色卡生成失败，请稍后再试"
 CONTROL_CENTER = 0  # 总控中枢在 spaceShip 里的房间类型
 RES_IMAGES = Path(nonebot_plugin_skland.__file__).parent / "resources" / "images" / "endfield"
 
@@ -367,17 +372,57 @@ def _render(card: EndfieldCard) -> tuple[str, int, int]:
     return html, matched, total_skills
 
 
+async def _by_game_uid(session: async_scoped_session, uid: str) -> tuple[SkUser, Character] | None:
+    """游戏内可查的号码是 role_id，uid 是森空岛的绑定编号。"""
+    statement = (
+        select(SkUser, Character)
+        .join(Character, Character.account_id == SkUser.id)
+        .where(Character.app_code == "endfield", Character.role_id == uid)
+        .order_by(Character.id)
+        .limit(1)
+    )
+    row = (await session.execute(statement)).first()
+    return (row[0], row[1]) if row is not None else None
+
+
 @roster.handle()
-async def _(event: MessageEvent, user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg()) -> None:
+async def _(
+    event: MessageEvent, user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg()
+) -> None:
+    text = arg.extract_plain_text()
+    uid = text.strip()
+    if (
+        GAME_UID.fullmatch(uid)
+        and event.message_type == "private"
+        and event.get_user_id() in get_driver().config.superusers
+        and not any(seg.type == "at" for seg in event.message)
+        and all(seg.type == "text" for seg in arg)
+    ):
+        logger.info("Endfield roster: lookup by game UID")
+        try:
+            selected = await _by_game_uid(session, uid)
+        except SQLAlchemyError as e:
+            logger.warning(f"Endfield roster: game UID lookup failed ({type(e).__name__})")
+            await roster.finish(CARD_FAILED)
+        if selected is None:
+            await roster.finish(UID_NOT_FOUND)
+        await _send_card(session, *selected, about_other=True, by_uid=True)
+        return
+
     at = next((seg.data.get("qq") for seg in event.message if seg.type == "at" and seg.data.get("qq") != "all"), None)
     target_id = (await get_user(user_session.platform, str(at))).id if at else user_session.user_id
-    role = ROLE.search(arg.extract_plain_text())  # 带空格写的 "all" 照旧忽略：本来就显示全部干员
+    role = ROLE.search(text)  # 带空格写的 "all" 照旧忽略：本来就显示全部干员
     # 群友的默认角色，或按 /skl角色 里的序号指定自己的另一个角色
     selected = await check_user_character(target_id, user_session, session, app_code="endfield", role_index=int(role[1]) if role else None)
     if selected is None:  # 未绑定或没有默认角色：原因已经发出
         return
-    user, character = selected
+    about_other = bool(at) and str(at) != event.get_user_id()
+    await _send_card(session, *selected, about_other=about_other)
 
+
+async def _send_card(
+    session: async_scoped_session, user: SkUser, character: Character, *, about_other: bool, by_uid: bool = False
+) -> None:
     try:
         card = await _fetch_card(user, character)
         if not card:
@@ -387,20 +432,22 @@ async def _(event: MessageEvent, user_session: UserSession, session: async_scope
         logger.info(f"Endfield roster: {len(card.chars)} operators, skill levels matched {matched}/{total_skills}")
         image = await ef_theme.render_page(html, WIDTH, scale=SCALE, quality=QUALITY)
         # 标明是谁的卡：查自己的就 @ 本人；查别人的就引用指令，能看出是谁查了谁。
-        about_other = bool(at) and str(at) != event.get_user_id()
         await UniMessage.image(raw=image).send(at_sender=not about_other, reply_to=about_other)
     except MatcherException:
         raise
     except Exception as e:
         await _keep_tokens(session)
-        from plugins.skland_shortcuts import rescan_text  # 用到时再取：它在本插件之前加载
+        from plugins.skland_shortcuts import rescan_text  # 用到时再取：不依赖插件的加载顺序
 
         # 查别人的卡时过期的是对方的登录：叫发指令的人去扫码没有用，说要对方扫
-        if rescan := rescan_text(e, own=not at or str(at) == event.get_user_id()):
+        if rescan := rescan_text(e, own=not about_other):
             logger.info(f"Endfield roster: login expired ({type(e).__name__})")
             await roster.finish(rescan)
-        logger.opt(exception=e).warning(f"Endfield roster failed: {type(e).__name__}")
-        await roster.finish("角色卡生成失败，请稍后再试")
+        if by_uid:  # 异常详情可能包含查询的游戏 UID
+            logger.warning(f"Endfield roster: card failed ({type(e).__name__})")
+        else:
+            logger.opt(exception=e).warning(f"Endfield roster failed: {type(e).__name__}")
+        await roster.finish(CARD_FAILED)
     await _keep_tokens(session)
 
 
