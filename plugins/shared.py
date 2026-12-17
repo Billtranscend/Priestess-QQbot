@@ -30,6 +30,7 @@ from typing import Any
 
 import httpx
 from nonebot.adapters import Event
+from nonebot.adapters.onebot.v11 import Message
 from sqlalchemy import select, text
 from sqlalchemy.dialects import postgresql, sqlite
 
@@ -165,7 +166,7 @@ def first_bot():
     return next((bot for bot in get_bots().values() if isinstance(bot, Bot)), None)
 
 
-async def tell_superusers(text: str, who: str) -> bool:
+async def tell_superusers(text: str | Message, who: str) -> bool:
     """私聊发给每个超级用户，绝不发到群里；who 是写日志时的插件名。至少发到了一个人时返回 True。"""
     from nonebot import get_driver, logger
 
