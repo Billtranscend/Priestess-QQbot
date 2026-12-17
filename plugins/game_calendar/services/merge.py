@@ -32,6 +32,7 @@ MAINTENANCE = timedelta(days=1)  # 版本之间停服维护的时段不会更长
 SAME = timedelta(days=3)  # 同名活动开始时间相差这么多以内算同一项
 POOL_SAME = timedelta(days=30)  # 卡池名字一个月内不会重复，延期几天也还是同一个池
 SHOP = re.compile(r"(?:物资)?兑换处$")  # ef-cal 把活动的兑换阶段单列一条
+SERIES = re.compile(r"「([^」]+)」")  # 赛季这类子项写成「玩法名」加子项名
 SUFFIX = re.compile(
     r"(?:限时签到活动|限时签到|签到活动|签到|叙事活动|建设活动|引入活动|挑战活动|趣味活动|馈赠活动|"
     r"限时活动|网页活动|限时挑战|特许寻访|常驻玩法|常驻活动|拍照活动|供给活动|免费登录活动|新手活动|联动活动|"
@@ -192,6 +193,12 @@ def _row(entry: Entry, gaps: list, alerts: dict | None, now: datetime | None) ->
     return row
 
 
+def _borrow(row: dict, parents: dict[str, dict]) -> None:
+    """解包没有的子项（战争回响的各个赛季）用所属玩法的活动图和颜色，出图时截图的底部。"""
+    if row.get("extra") and (series := SERIES.match(row["name"])) and (parent := parents.get(series[1])):
+        row["art"], row["color"], row["borrowed"] = parent["art"], parent.get("color", ""), True
+
+
 def _shops(groups: dict[tuple[bool, str], list[Entry]], events: list[Event]) -> None:
     """兑换阶段只挂到同名、同期的解包活动上；解包没有的就不列。"""
     for event in events:
@@ -218,10 +225,13 @@ def merge(data: dict, snapshot: Snapshot, alerts: dict[str, tuple[str, datetime]
         _attach(groups, [e for e in events if not SHOP.search(e.title)], "community")
         _shops(groups, [e for e in events if SHOP.search(e.title)])
     gaps = maintenance(versions(snapshot))
+    parents = {row["name"]: row for row in data["activities"] if row.get("art")}
     activities, pools = [], []
     for (pool, _), entries in groups.items():
         for entry in entries:
-            (pools if pool else activities).append(_row(entry, gaps, alerts, now))
+            row = _row(entry, gaps, alerts, now)
+            _borrow(row, parents)
+            (pools if pool else activities).append(row)
     sources = [data["source"]] if data["activities"] or data["pools"] else []
     if snapshot.official:
         sources.append(OFFICIAL)

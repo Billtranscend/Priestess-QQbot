@@ -300,7 +300,7 @@ def _row(theme, activity: dict, right: str, art: dict[str, str]) -> str:
     src, color = art.get(activity["key"], ""), activity.get("color") or ""
     classes = "row" + (" pic" if src else "") + (" tint" if color else "")
     tint = f' style="--c:{color}"' if color else ""
-    return f'<div class="{classes}"{tint}><div class="nm">{theme.tag(activity["kind"])}<b>{escape(activity["name"])}</b></div>{_art_box(src)}{right}</div>'
+    return f'<div class="{classes}"{tint}><div class="nm">{theme.tag(activity["kind"])}<b>{escape(activity["name"])}</b></div>{_art_box(src, "borrowed" if activity.get("borrowed") else "")}{right}</div>'
 
 
 def _open_rows(theme, items: list[dict], now: datetime, art: dict[str, str]) -> str:

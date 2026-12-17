@@ -51,6 +51,8 @@ body { width: %dpx; padding: 26px; }
 .row.pic { padding-top: 0; padding-bottom: 0; min-height: 100px; }
 /* the tab picture is small (288 x 124): it is enlarged to reach towards the middle of the row, which crops a little off its top and bottom */
 .row .art { flex: none; align-self: stretch; width: 420px; min-height: 100px; margin-left: -90px; background: right center / 100%% auto no-repeat; }
+/* a season borrows its mode's tab picture (战争回响), whose subject stands at the bottom: show that end */
+.row .art.borrowed { background-position: right bottom; }
 .row .nm { position: relative; z-index: 1; }
 .row.tint { border-left: 6px solid var(--c); padding-left: 10px; }
 /* pool banners are wide strips with the subject on the right: show that end, faded on the left */
