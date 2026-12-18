@@ -5,7 +5,10 @@
 
 另有 about_member：指令后面只有 @群友（可再带角色序号）。抽卡记录的快捷指令按整句匹配，带 @ 的写法由它另接。
 看群友记录时的卡池按钮放不了真的 @，按钮里带一个编号（code_for），按下去发的"限定池 #1234"由 about_kind 认出来。
+翻页时编号前还有页码，例如"武器池 第2页 #1234"。
 """
+
+from __future__ import annotations
 
 import random
 import re
@@ -21,7 +24,8 @@ MEMBER_ROLE = re.compile(r"(?:-r\s*(\d+))?")  # "角色2" 已由 command_toleran
 TYPED_NUMBER = re.compile(r"\d{5,}")
 AT_TO_VIEW = "看群友的记录请 @ 对方（不能直接写号码）"
 CODE_EXPIRED = "按钮已过期，请重新 @ 对方查一次"
-KIND_CODE = re.compile(r"(限定池|武器池|其他卡池|常驻池|中坚池)\s*#(\d+)")  # 两款游戏的卡池类型（同 skland_shortcuts 的按钮快捷指令）
+# 两款游戏的卡池类型（同 skland_shortcuts 的按钮快捷指令），可带页码
+KIND_CODE = re.compile(r"(限定池|武器池|其他卡池|常驻池|中坚池)(?:\s*第\s*(\d+)\s*页)?\s*#(\d+)")
 CODE_SECONDS = 3600  # 按钮里的编号最后一次用到之后这么久有效（群里的按钮 90 秒没人按就撤回了，私聊里的留着）
 CODE_LIMIT = 1000  # 同时有效的编号最多这么多，满了丢掉最久没用的（四位数的编号不会挑不出来）
 _codes: dict[str, tuple[str, str, str, int | None, float]] = {}  # 编号 → （会话，游戏，被查的人，角色序号，最后用到的 time.monotonic()）
@@ -57,12 +61,12 @@ def about_member(arg: Message) -> tuple[str, int | None] | None:
     return (at, int(role[1]) if role[1] else None) if at and role else None
 
 
-def about_kind(arg: Message) -> tuple[str, str] | None:
-    """指令后面是"卡池类型 #编号"（看群友记录时按钮发的）时：（卡池类型，编号）；否则 None。"""
+def about_kind(arg: Message) -> tuple[str, str, int | None] | None:
+    """从群友记录的按钮指令读出卡池类型、编号和可选的页码。"""
     if any(seg.type != "text" for seg in arg):
         return None
     match = KIND_CODE.fullmatch(arg.extract_plain_text().strip())
-    return (match[1], match[2]) if match else None
+    return (match[1], match[3], int(match[2]) if match[2] else None) if match else None
 
 
 def _chat() -> str:

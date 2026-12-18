@@ -50,7 +50,7 @@ from nonebot.typing import T_State
 from pydantic import ValidationError
 
 from plugins import ef_theme
-from plugins.quick_buttons import Rows, rows_fit, rows_of, send_buttons
+from plugins.quick_buttons import Rows, page_row, rows_fit, rows_of, send_buttons
 from plugins.strict_command import command_ends_cleanly, strict
 
 require("nonebot_plugin_skland")
@@ -312,12 +312,7 @@ def _buttons(view: GarrisonView, *, favored: bool, role: str = "") -> list[tuple
 def _page_buttons(number: int, total: int, *, favored: bool, role: str = "") -> list[list[tuple[str, str]]]:
     """全部记录翻页：五页以内直接列出其他各页，更多时给上一页、下一页。"""
     prefix = f"/卫{role}" + (" 收藏" if favored else "")
-    if total <= 1:
-        return []
-    if total <= 5:
-        return [[(f"第{i}页", f"{prefix} 第{i}页") for i in range(1, total + 1) if i != number]]
-    nearby = [("上一页", f"{prefix} 第{number - 1}页")] if number > 1 else []
-    return [nearby + ([("下一页", f"{prefix} 第{number + 1}页")] if number < total else [])]
+    return page_row(number, total, lambda i: f"{prefix} 第{i}页")
 
 
 def _detail_menu(view: GarrisonView, page: int, *, favored: bool, role: str = "") -> tuple[str, Rows, str]:

@@ -1,8 +1,7 @@
 """群里不发多页结果前的预告。
 
-多页结果的指令（/zmd抽卡记录、/mrfz抽卡记录、干员列表）在发结果之前先发一句预告（"…过多，将以多张图片形式发送"、
-"…将按卡池类型分成多张图片发送"）。多页结果在群里本来就要发好几条，预告只会再占一次被动回复（桥接的 PASSIVE），
-所以本插件在群里把它吞掉。私聊不处理，那里的预告照常发出。
+上游的干员列表等多页结果会先发一句预告（"…过多，将以多张图片形式发送"）。
+为省下一次被动回复（桥接的 PASSIVE），群里拦下这句预告，私聊照常发出。
 """
 
 from __future__ import annotations
@@ -17,12 +16,12 @@ from nonebot.plugin import PluginMetadata
 
 __plugin_meta__ = PluginMetadata(
     name="Forward reply owner",
-    description="群里不发「…过多，将以多张图片形式发送」「…将按卡池类型分成多张图片发送」这类预告。",
+    description="群里不发「…过多，将以多张图片形式发送」这类预告。",
     usage="无指令，自动生效。",
     type="application",
 )
 
-NOTICE = re.compile(r"^.+?(?:过多，将以多张图片形式发送|将按卡池类型分成多张图片发送)$")
+NOTICE = re.compile(r"^.+?过多，将以多张图片形式发送$")
 
 
 def _plain(message: Any) -> str:

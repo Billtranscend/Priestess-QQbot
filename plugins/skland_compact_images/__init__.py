@@ -2,7 +2,7 @@
 
 上游把模板截图成 PNG（一张卡片好几 MB）。上传到 QQ 可能很慢，所以图片大小决定了
 成员要等多久。截图先按 PNG 截，再重新编码一次成 WebP；同样清晰度下，体积远不到 JPEG 的一半。
-压缩目标（TARGETS）只剩终末地抽卡记录（ef_gacha.html.jinja2）：它可能很长（好几页），
+压缩目标（TARGETS）只剩终末地抽卡记录（ef_gacha.html.jinja2）：每次只发一页，单页仍可能很长，
 超过一定高度后会再缩小一点。
 
 截图要等页面上的每张图片加载完；外部图床慢的时候，页面 30 秒后超时，成员就什么回复都收不到。
@@ -32,7 +32,7 @@ require("nonebot_plugin_skland")
 from nonebot_plugin_skland import compact, image_cache, render
 from plugins.ef_theme import to_webp, wait_ready
 
-TARGETS = frozenset({"ef_gacha.html.jinja2"})  # 很长的终末地页面（多页抽卡记录）
+TARGETS = frozenset({"ef_gacha.html.jinja2"})  # 终末地抽卡记录的单页可能很长
 QUALITY = 60
 TALL_HEIGHT = 9000  # 按 1.5 倍设备缩放后的像素；更高的页面按 TALL_SCALE 缩小
 TALL_SCALE = 0.8

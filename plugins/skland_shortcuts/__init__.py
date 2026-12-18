@@ -82,12 +82,20 @@ CUSTOM_SHORTCUTS = (
     # 某一类卡池（plugins.skland_ef_theme.gacha.KINDS）：抽卡记录下面的按钮发的就是这个
     ShortcutSpec(r"(终末地|zmd|ef)抽卡记录\s*(限定池|武器池|其他卡池)", "skland efgacha -k {1}"),
     ShortcutSpec(r"(终末地|zmd|ef)抽卡记录\s*(限定池|武器池|其他卡池)" + ROLE, "skland efgacha -k {1} -r {2}"),
+    # 翻页只在指定的卡池类型内生效，角色序号跟在页码后面。
+    ShortcutSpec(r"(终末地|zmd|ef)抽卡记录\s*(限定池|武器池|其他卡池)\s*第\s*(\d+)\s*页", "skland efgacha -k {1} -p {2}"),
+    ShortcutSpec(r"(终末地|zmd|ef)抽卡记录\s*(限定池|武器池|其他卡池)\s*第\s*(\d+)\s*页" + ROLE,
+                 "skland efgacha -k {1} -p {2} -r {3}"),
     *_query(r"(明日方舟|方舟|mrfz)签到详情", "skland arksign status"),
     ShortcutSpec(r"(明日方舟|方舟|mrfz)签到", "skland arksign sign --all"),
     *_query(r"(明日方舟|方舟|mrfz)抽卡记录", "skland gacha"),
     # 某一类卡池（plugins.skland_ark_gacha.page.KINDS）：抽卡记录下面的按钮发的就是这个
     ShortcutSpec(r"(明日方舟|方舟|mrfz)抽卡记录\s*(限定池|常驻池|中坚池)", "skland gacha -k {1}"),
     ShortcutSpec(r"(明日方舟|方舟|mrfz)抽卡记录\s*(限定池|常驻池|中坚池)" + ROLE, "skland gacha -k {1} -r {2}"),
+    # 翻页只在指定的卡池类型内生效，角色序号跟在页码后面。
+    ShortcutSpec(r"(明日方舟|方舟|mrfz)抽卡记录\s*(限定池|常驻池|中坚池)\s*第\s*(\d+)\s*页", "skland gacha -k {1} -p {2}"),
+    ShortcutSpec(r"(明日方舟|方舟|mrfz)抽卡记录\s*(限定池|常驻池|中坚池)\s*第\s*(\d+)\s*页" + ROLE,
+                 "skland gacha -k {1} -p {2} -r {3}"),
 )
 
 if any(not spec.prefix for spec in CUSTOM_SHORTCUTS):

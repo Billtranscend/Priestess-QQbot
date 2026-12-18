@@ -29,7 +29,7 @@ import asyncio
 import sys
 import time
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -40,10 +40,27 @@ from nonebot.matcher import current_bot, current_event
 
 Button = tuple[str, str]  # 按钮上的文字，点一下发送的指令
 Rows = list[list[Button]]
+PAGE_LABEL = "第{}页"
+PREVIOUS_PAGE = "上一页"
+NEXT_PAGE = "下一页"
+PAGE_POSITION = "（第 {}/{} 页）"
+PAGE_COMMANDS = "翻页："
 ROWS_PER_MESSAGE = 5  # 平台限制
 MESSAGES_AT_MOST = 3  # 一条回复后面最多跟这么多条按钮消息；更长的选项交给文字菜单
 PER_ROW = 3
 LABEL_FITS = {2: 9, 3: 4}  # 一行的按钮数 -> 这一行在手机上还能完整显示的最长标签字数（估计值）
+
+
+def page_row(number: int, total: int, command: Callable[[int], str]) -> Rows:
+    """五页以内列出其他各页，更多时只列相邻页。"""
+    if total <= 1:
+        return []
+    if total <= 5:
+        return [[(PAGE_LABEL.format(i), command(i)) for i in range(1, total + 1) if i != number]]
+    nearby = [(PREVIOUS_PAGE, command(number - 1))] if number > 1 else []
+    if number < total:
+        nearby.append((NEXT_PAGE, command(number + 1)))
+    return [nearby]
 
 
 def rows_of(buttons: list[Button], per_row: int = PER_ROW) -> Rows:
