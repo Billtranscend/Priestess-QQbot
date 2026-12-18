@@ -54,7 +54,6 @@ GROUP, C2C = "group", "c2c"
 # 被动回复：（收到的消息在多少秒内可以回复，每条消息可回复几次）。比文档写的 60 分钟 x 5 次（群）和
 # 60 分钟 x 4 次（私聊）略少一点，免得上传慢时越过界限。
 PASSIVE = {GROUP: (3500, 5), C2C: (3500, 4)}
-REPEAT_SECONDS = 20.0  # 同一群成员在这段时间内再次发指令时，只记录诊断日志
 INLINE_UPLOAD_MAX = 6 * 1024 * 1024  # 更大的文件走分片上传
 URL_REFUSED = 40_054_010
 # 在群里 @全体成员：平台自己的标记，用在文字消息里，仅限身为群管理员的机器人，每个群每天一次
@@ -284,23 +283,6 @@ def without_trailing_space(message: Message) -> Message:
     return message
 
 
-def shape(text: str) -> str:
-    """只保留字符类别和符号，省略号也算在 40 个字符内。"""
-    result = []
-    for char in text[:40]:
-        if char.isascii() and char.isalpha():
-            result.append("a")
-        elif char.isdigit():
-            result.append("d")
-        elif char.isalnum():
-            result.append("C")
-        else:
-            result.append(char)
-    if len(text) > 40:
-        result[-1] = "…"
-    return "".join(result)
-
-
 class BridgeBot(OneBot):
     """另一端是官方 API 的 OneBot v11 机器人。"""
 
@@ -318,9 +300,6 @@ class Inbound:
     ref_idx: str | None = None  # 引用它时所指向的引用标识
     event: bool = False  # 不是消息，而是一个可以回复的事件（成员添加了机器人）；这时 msg_id 是事件的 id
     private_refused: bool = False  # 用私聊回复这条群消息被平台拒过（多半对方不是机器人好友）：不再试
-    sent: int = 0  # 平台给的发送时间（秒）
-    parts: str = ""  # 转换后各消息段的类型，如 "at+text"
-    via: str = ""  # 官方事件的类名
 
     def usable(self) -> bool:
         ttl, limit = PASSIVE[self.kind]
@@ -614,25 +593,6 @@ class Bridge:
                 return item[len("msg_idx=") :]
         return None
 
-    def _note_repeat(self, inbound: Inbound) -> None:
-        """同一成员短时间内再次发指令时只记一行日志，不改变消息处理行为。"""
-        if not inbound.text.startswith("/"):
-            return
-        for previous in reversed(self.recent.get((inbound.kind, inbound.openid), ())):
-            gap = inbound.at - previous.at
-            if previous.author != inbound.author or not previous.text.startswith("/") or gap > REPEAT_SECONDS:
-                continue
-            comparison = "same" if previous.text == inbound.text else "different"
-            logger.info(
-                f"official bridge: a second command from the same member after {gap:.1f} s "
-                f"(sent {inbound.sent - previous.sent} s apart, text {comparison}, "
-                f"shapes {shape(previous.text)} then {shape(inbound.text)}, "
-                f"parts {previous.parts} then {inbound.parts}, "
-                f"at_me {'yes' if previous.at_me else 'no'} then {'yes' if inbound.at_me else 'no'}, "
-                f"{previous.via} then {inbound.via})"
-            )
-            return
-
     def convert(self, event: qe.Event) -> tuple[Any, Inbound | None] | None:
         """官方事件对应的 OneBot 事件（以及回复它时可以引用的内容），或 None。"""
         if isinstance(event, qe.GroupMessageCreateEvent):
@@ -658,14 +618,9 @@ class Bridge:
             message = self._convert_message(event, at_me)
             if (quoted := self._quoted(event, GROUP, group_openid)) is not None:
                 message.insert(0, quoted)
-            inbound = Inbound(
-                GROUP, group_openid, event.id, time.time(), author=uid,
-                text="".join(message.extract_plain_text().split()), at_me=at_me, ref_idx=self._ref_idx(event),
-                sent=self._timestamp(event.timestamp), parts="+".join(segment.type for segment in message),
-                via=type(event).__name__,
-            )
+            inbound = Inbound(GROUP, group_openid, event.id, time.time(), author=uid, text="".join(message.extract_plain_text().split()), at_me=at_me, ref_idx=self._ref_idx(event))
             fields = dict(
-                time=inbound.sent, self_id=self.self_id, post_type="message", sub_type="normal",
+                time=self._timestamp(event.timestamp), self_id=self.self_id, post_type="message", sub_type="normal",
                 user_id=uid, message_type="group", group_id=gid, font=0, to_me=False,
             )
             sender = dict(user_id=uid, nickname=author.username or card or str(uid), card=card, role=author.member_role,
@@ -674,7 +629,6 @@ class Bridge:
             fields["sender"] = Sender(**sender)
             mid = self.ledger.add(Record(GROUP, group_openid, [event.id], self._ref_idx(event), summary))
             summary.update(message_id=mid, real_id=mid, message=deepcopy(message), raw_message=str(message))
-            self._note_repeat(inbound)
             self.recent.setdefault((GROUP, group_openid), deque(maxlen=20)).append(inbound)
             return GroupMessageEvent(**fields, message_id=mid, message=message, original_message=deepcopy(message), raw_message=str(message)), inbound
 
