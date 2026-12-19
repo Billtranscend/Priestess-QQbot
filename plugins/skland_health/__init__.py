@@ -132,16 +132,16 @@ GAP = 0.6  # 同一个 worker 两次请求之间的秒数
 # 体检同时检查的账号数。
 WORKERS = 5
 SIGN_WORKERS = 10  # 同时签到的账号数，请求速度由 _pace 控制
-# 每分钟刷新 66–82 次或单独签到 280 次未遇拦截，刷新 130–140 次且合计 400 次时被拦。两种计数都留余量。
-REFRESH_PER_MINUTE = 72
+# 森空岛的防火墙按我们发往 /api/v1 的全部请求计数，刷新不单独计：每分钟 347 个持续一分钟未遇拦截，
+# 一分钟内的第 353 个被拦。留两成多给成员自己的指令。
 API_PER_MINUTE = 270
 BLOCK_SECONDS = 190  # 拦截持续 180 秒
 SLOWEST = 4  # 每次被拦把间隔乘 1.5，最多放宽到原来的这么多倍
 BEIJING = timezone(timedelta(hours=8))
 WARM_AT = (23, 40)
 WARM_UNTIL = (0, 4)
-WARM_WORKERS = 3  # 让单次刷新较慢时也能跟上 _pace
-WARM_SLACK = 1.5  # 按名义用时的一倍半提前开始：留出的余量够等过一次拦截，或者森空岛在零点前变慢
+WARM_WORKERS = 10  # 单次刷新慢到两秒也跟得上 _pace
+WARM_SLACK = 1.5  # 按名义用时的一倍半再加一次拦截的时长提前开始：森空岛在零点前变慢、中途被拦一次也刷得完
 SIGN_BLOCKED = "今晚的自动签到被森空岛的防火墙拦了 {blocks} 次，我已经放慢速度，并把没签上的重签了一遍。{left}"
 SIGN_ALL_DONE = "最后都签上了。"
 SIGN_LEFT = "最后还有 {n} 个角色没签上。"
@@ -1240,7 +1240,7 @@ class Pace:
             self.counts[lane] += 1
 
 
-_pace = Pace(api=API_PER_MINUTE, refresh=REFRESH_PER_MINUTE)
+_pace = Pace(api=API_PER_MINUTE, refresh=API_PER_MINUTE)  # refresh 道与 api 道同速，只用来数这一轮刷新了几次
 _paced_by: contextvars.ContextVar[Pace | None] = contextvars.ContextVar("skland_paced_by", default=None)
 
 
@@ -1549,8 +1549,9 @@ def _warm_plan(now: datetime, count: int) -> tuple[float, float]:
     if until <= now:
         until += timedelta(days=1)
     remaining = (until - now).total_seconds()
-    # 刷新后至少能用 25 分钟，所以最早 WARM_AT 开始；账号少、用不满这段时间时晚一点再刷。
-    return max(0.0, remaining - count * 60 / REFRESH_PER_MINUTE * WARM_SLACK), remaining
+    # token 实测能用 40 分钟出头，WARM_AT 刷的到签到时约 25 分钟；账号少、用不满这段时间时晚一点再刷。
+    lead = count * 60 / API_PER_MINUTE * WARM_SLACK + BLOCK_SECONDS
+    return max(0.0, remaining - lead), remaining
 
 
 async def _warm_account(account_id: int) -> bool | None:
