@@ -14,15 +14,20 @@ import asyncio
 import json
 import operator
 import re
-from datetime import datetime
 import shutil
 from collections import Counter
+from collections.abc import Callable
+from datetime import datetime
 from html import escape
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import httpx
+from nonebot import logger
+from nonebot.exception import MatcherException
+from pydantic import BaseModel, Field
+
 from plugins.shared import write_json
 
 DATA_BASE = "https://data.akedata.wiki"
@@ -34,6 +39,7 @@ STAGE_FETCHES = 4  # 小关卡文件的并发下载数
 SAFE_PATH = re.compile(r"^(?:SpawnerConfig/\w[\w.-]*|BuffData)/\w[\w.-]*\.json$")
 IMAGE_BASE = f"{DATA_BASE}/public/images/assets/beyond/dynamicassets/gameplay/ui/sprites"
 USER_AGENT = "QQBot-EndfieldWiki/1.0 (non-commercial group bot; data from AKEData)"
+ESSENCE_TABLES = ("GemTable", "GemTagKeyToWeaponTable", "WorldEnergyPointGroupTable", "WorldEnergyPointTable")
 TABLES = (
     "I18nTextTable_CN",
     "RichTextStyleTable",
@@ -46,6 +52,7 @@ TABLES = (
     "CharWpnRecommendTable",
     "WeaponBasicTable",
     "WeaponUpgradeTemplateTable",
+    *ESSENCE_TABLES,
     "ItemTable",
     "EquipTable",
     "EquipSuitTable",
@@ -75,7 +82,7 @@ TABLES = (
     "ActivityWeeklyTaskTable",
     "ActivityWeeklyTaskMileStoneTable",
 )
-INDEX_SCHEMA = 31  # 索引结构变化时加一以强制重建（31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
+INDEX_SCHEMA = 32  # 索引结构变化时加一以强制重建（32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
 EXTRA_GOAL_FILES = ("GameplayConfig/SubGameInstanceDataTable.json", "GameplayConfig/ScriptTaskExtraInfoTable.json")
 # 卡池表的 `type` -> nonebot-plugin-skland 的 pool_type。新手 (1) 和 常驻 (2) 不收录，与它自己的表一致。
 CHAR_POOL_TYPES = {0: "special", 3: "extra", 4: "rerun"}
@@ -115,9 +122,14 @@ async def fetch_manifest(client: httpx.AsyncClient) -> dict:
 async def download_tables(client: httpx.AsyncClient, table_path: str, target: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
     for name in TABLES:
-        response = await client.get(f"{DATA_BASE}/{table_path}/{name}.json")
-        response.raise_for_status()
-        (target / f"{name}.json").write_bytes(response.content)
+        try:
+            response = await client.get(f"{DATA_BASE}/{table_path}/{name}.json")
+            response.raise_for_status()
+            (target / f"{name}.json").write_bytes(response.content)
+        except (httpx.HTTPError, OSError):
+            # 缺少基质表只影响基质查询，由建索引时统一告警。
+            if name not in ESSENCE_TABLES:
+                raise
     response = await client.get(MAPS_URL)
     response.raise_for_status()
     (target / "maps.json").write_bytes(response.content)
@@ -653,6 +665,7 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
         "leaders": build_leaders(load, text),
         "calendar": build_calendar(load, text, activity_names(out_file.parent)),
         "gacha_pools": build_gacha_pools(load, text),
+        "essence": build_essence(load, text, weapons=weapons),
         "version": version.get("id", ""),
         "published_at": version.get("publishedAt", ""),
         "operators": operators,
@@ -1191,6 +1204,114 @@ def build_calendar(load, text, named: dict[str, str] | None = None) -> dict:
         "activities": activities, "pools": pools, "passes": passes, "weekly": weekly, "versions": versions, "named": dict(named or {}),
         "gifts": build_gacha_gifts(load, text),
     }
+
+
+class _GemTerm(BaseModel):
+    tag_id: str = Field(alias="tagId", min_length=1)
+    name: dict | str = Field(alias="tagName")
+    kind: int = Field(alias="termType", ge=0, le=2)
+    sort: int = Field(alias="sortOrder")
+
+
+class _GemWeapons(BaseModel):
+    ids: list[str] = Field(alias="list")
+
+
+class _PointGroup(BaseModel):
+    primary: list[str] = Field(alias="primAttrTermIds")
+    secondary: list[str] = Field(alias="secAttrTermIds")
+    skills: list[str] = Field(alias="skillTermIds")
+    icon: str = Field(pattern=r"^\w*$")
+    ticket: str | None = Field(None, alias="gemCustomItemId")
+    levels: dict[str, str] = Field(alias="worldLevel2GameMechanicsIdMap", min_length=1)
+
+
+class _EnergyPoint(BaseModel):
+    name: dict | str = Field(alias="gameName")
+    stamina: int = Field(alias="costStamina", ge=0)
+
+
+class _EssenceTables(BaseModel):
+    gems: dict[str, _GemTerm] = Field(min_length=1)
+    combinations: dict[str, _GemWeapons] = Field(min_length=1)
+    groups: dict[str, _PointGroup] = Field(min_length=1)
+    points: dict[str, _EnergyPoint] = Field(min_length=1)
+
+
+def _build_essence_points(tables: _EssenceTables, items: dict, text: Callable[[Any], str]) -> list[dict]:
+    points = []
+    for gid, group in tables.groups.items():
+        point = tables.points[group.levels[max(group.levels, key=int)]]
+        name = text(point.name).split("·", 1)[-1].strip()
+        if not name:
+            raise ValueError("Missing energy point name")
+        ids = []
+        # 合并三栏前校验类型，避免词条落在错误的栏里也算命中。
+        for kind, column in enumerate((group.primary, group.secondary, group.skills)):
+            if any(tables.gems[tid].kind != kind for tid in column):
+                raise ValueError("Unexpected energy point term type")
+            ids.extend(sorted(column, key=lambda tid: tables.gems[tid].sort))
+        item = items.get(group.ticket) or {}
+        ticket = text(item["name"]) if item.get("name") else ""
+        points.append({
+            "id": gid, "name": name, "icon": group.icon, "ticket": ticket,
+            "stamina": point.stamina, "terms": ids,
+        })
+    return points
+
+
+def _build_essence_weapons(tables: _EssenceTables, weapons: dict | None) -> dict[str, list[str]]:
+    tags = {gem.tag_id: tid for tid, gem in tables.gems.items()}
+    result = {}
+    skipped = 0
+    for key, group in tables.combinations.items():
+        parts = key.split("+")
+        if len(parts) != 3 or not all(parts):
+            raise ValueError("Invalid weapon tag key")
+        ids = [wid for wid in group.ids if weapons is None or wid in weapons]
+        if any(tag not in tags for tag in parts):
+            skipped += len(ids)
+            continue
+        terms = [tags[tag] for tag in parts]
+        if [tables.gems[tid].kind for tid in terms] != [0, 1, 2]:
+            raise ValueError("Invalid weapon term order")
+        for wid in ids:
+            result[wid] = terms
+    if skipped:
+        logger.warning(f"Endfield wiki essence weapons with unknown tags: {skipped}")
+    return result
+
+
+def build_essence(load: Callable[[str], Any], text: Callable[[Any], str], *, weapons: dict | None = None) -> dict:
+    """基质表单独校验，缺表或字段变化时仍能生成其他资料卡。"""
+    try:
+        tables = _EssenceTables.model_validate({
+            "gems": load("GemTable"), "combinations": load("GemTagKeyToWeaponTable"),
+            "groups": load("WorldEnergyPointGroupTable"), "points": load("WorldEnergyPointTable"),
+        }, strict=True)
+        terms = {
+            tid: {"name": text(gem.name), "type": gem.kind, "sort": gem.sort}
+            for tid, gem in tables.gems.items()
+        }
+        if any(not isinstance(term["name"], str) or not term["name"] for term in terms.values()):
+            raise ValueError("Missing gem term name")
+        points = _build_essence_points(tables, load("ItemTable"), text)
+        return {"terms": terms, "points": points, "weapons": _build_essence_weapons(tables, weapons)}
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"Endfield wiki essence unavailable: {type(e).__name__}")
+        return {}
+
+
+def essence_points(essence: dict, weapon_ids: list[str]) -> list[dict]:
+    """按命中武器数降序排列，同数保留淤积点的原顺序。"""
+    required = [set(essence["weapons"][wid]) for wid in weapon_ids]
+    rows = []
+    for point in essence["points"]:
+        available = set(point["terms"])
+        rows.append({"point": point, "hits": [terms <= available for terms in required]})
+    return sorted(rows, key=lambda row: sum(row["hits"]), reverse=True)
 
 
 def build_gacha_pools(load, text) -> dict:

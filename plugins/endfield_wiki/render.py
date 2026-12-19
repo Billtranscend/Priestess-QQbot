@@ -10,6 +10,18 @@ from . import data
 from .data import SKILL_LEVELS
 
 WIDTH = 1400
+ESSENCE_NOTE = "挑战一次消耗 {stamina} 理智。"
+ESSENCE_KICKER = "Arknights: Endfield · Essence"
+ESSENCE_LABELS = ("基础属性", "附加属性", "技能")
+ESSENCE_TERMS = "基质词条"
+ESSENCE_POINTS = "三条都能刷到的重度能量淤积点（{count} 个）"
+ESSENCE_OTHER = "其他"
+ESSENCE_MULTI = "武器基质对照"
+ESSENCE_LOCATION = "重度能量淤积点"
+ESSENCE_HIT = "能刷"
+ESSENCE_COMMON = "能同时刷这 {count} 把的：{names}"
+ESSENCE_SEPARATE = "没有哪个点能同时刷这 {count} 把，下面按能刷的把数排"
+ESSENCE_FOOT = "数据来源 AKEData · 基质<br>数据版本 {version}"
 
 CSS = """
 body { width: %dpx; padding: 26px; }
@@ -94,6 +106,26 @@ table.lvs tr:last-child th, table.lvs tr:last-child td { background: var(--ef-pa
 .wpn .cols .passive { flex: 1; min-width: 0; }
 .wpn .passive table.lvs td.desc { font-size: 14.5px; line-height: 1.5; padding-top: 7px; padding-bottom: 7px; }
 .wpn .passive table.lvs th.lv { vertical-align: middle; }
+
+/* 基质 */
+.essence .side { width: 340px; }
+.essence .art img { width: 90%%; }
+.essence .spots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 2px 0 10px; }
+.essence .spot { display: flex; align-items: center; gap: 14px; padding: 8px 10px; background: var(--ef-panel-2); border: 1px solid var(--ef-line); }
+.essence .spot img, .essence .spot .ph { flex: none; width: 64px; height: 64px; object-fit: contain; border-bottom: 3px solid var(--ef-yellow); }
+.essence .spot b { font-size: 20px; }
+.essence-cards { display: flex; gap: 16px; }
+.essence-cards .ef-sec { flex: 1; display: flex; gap: 12px; padding: 12px; align-items: center; }
+.essence-cards img, .essence-cards .ph { width: 90px; height: 90px; object-fit: contain; flex: none; }
+.essence-cards b { font-size: 22px; display: block; margin-bottom: 8px; }
+.essence-cards .ef-tag { margin: 2px 4px 2px 0; }
+table.gems { table-layout: fixed; }
+.gems th, .gems td { width: auto; text-align: center; padding: 6px 3px; vertical-align: middle;
+  border: 1px solid var(--ef-line); white-space: normal; font-size: 17px; color: var(--ef-ink); }
+.gems thead tr:first-child th { background: var(--ef-ink); color: var(--ef-yellow); }
+.gems tbody th { padding: 8px 14px; text-align: left; background: var(--ef-panel-2); }
+.gems th small { float: right; font-size: 14px; font-weight: 400; color: var(--ef-sub); line-height: 30px; }
+.gems tr.hit > * { background: rgba(255,225,0,.22); }
 
 /* equipment sets and build statistics */
 .use { padding: 8px 16px 4px; }
@@ -198,6 +230,85 @@ def _page(head: str, body: str, foot: str) -> str:
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ef_theme.css()}{CSS}{RICH_CSS}</style></head>'
         f'<body class="ef">{head}{body}{foot}</body></html>'
     )
+
+
+def _essence_foot(version: str) -> str:
+    return ef_theme.foot(ESSENCE_FOOT.format(version=escape(version)))
+
+
+def _spot(row: dict) -> str:
+    return f'<div class="spot">{_icon(row.get("icon_src", ""))}<b>{escape(row["point"]["name"])}</b></div>'
+
+
+def essence_weapon_html(
+    weapon: dict, icon_src: str, terms: dict, rows: list[dict], version: str, note: str = "",
+) -> str:
+    """单把武器：按刻写券分组，只列三条词条都能刷到的点。"""
+    head = ef_theme.head(
+        ESSENCE_KICKER, escape(weapon["name"]), f'<span class="eng">{escape(weapon.get("eng", ""))}</span>',
+        _stars(weapon["rarity"]),
+    )
+    wanted = weapon["terms"]
+    stats = "".join(
+        f'<tr><th>{label}</th><td><span class="up">{escape(terms[tid]["name"])}</span></td></tr>'
+        for label, tid in zip(ESSENCE_LABELS, wanted)
+    )
+    caption = f'<div class="note">{escape(note)}</div>' if note else ""
+    side = _sec(ESSENCE_TERMS, f'{caption}{_img(icon_src)}<table>{stats}</table>')
+    hits = [row for row in rows if row["hits"][0]]
+    groups: dict[str, list[str]] = {}
+    for row in hits:
+        ticket = row["point"]["ticket"] or ESSENCE_OTHER
+        groups.setdefault(ticket, []).append(_spot(row))
+    locations = "".join(
+        f'<div class="typ"><div class="grp"><b>{escape(ticket)}</b></div><div class="spots">{"".join(spots)}</div></div>'
+        for ticket, spots in groups.items()
+    )
+    costs = {row["point"]["stamina"] for row in hits}
+    hint = f'<div class="hint">{ESSENCE_NOTE.format(stamina=costs.pop())}</div>' if len(costs) == 1 else ""
+    main = _sec(ESSENCE_POINTS.format(count=len(hits)), locations + hint)
+    body = f'<div class="wrap essence"><div class="side">{side}</div><div class="main">{main}</div></div>'
+    return _page(head, body, _essence_foot(version))
+
+
+def _point_heading(point: dict) -> str:
+    return f'<th>{escape(point["name"])}<small>{escape(point["ticket"])}</small></th>'
+
+
+def _essence_table(header: str, rows: str) -> str:
+    return (
+        '<table class="gems"><colgroup><col style="width:280px"></colgroup>'
+        f'<thead>{header}</thead><tbody>{rows}</tbody></table>'
+    )
+
+
+def essence_multi_html(
+    weapons: list[dict], icons: dict[str, str], terms: dict, rows: list[dict], version: str,
+) -> str:
+    """对照各把武器的刷取地点，优先标出所有武器都能刷的点；一把都刷不了的点不列。"""
+    head = ef_theme.head(ESSENCE_KICKER, ESSENCE_MULTI)
+    cards = ""
+    for weapon in weapons:
+        tags = "".join(f'<span class="ef-tag y">{escape(terms[tid]["name"])}</span>' for tid in weapon["terms"])
+        cards += (
+            f'<div class="ef-sec">{_icon(icons.get(weapon["id"], ""))}'
+            f'<div><b>{escape(weapon["name"])}</b>{tags}</div></div>'
+        )
+    common = [escape(row["point"]["name"]) for row in rows if all(row["hits"])]
+    summary = (ESSENCE_COMMON if common else ESSENCE_SEPARATE).format(count=len(weapons), names="、".join(common))
+    names = "".join(f'<th>{escape(w["name"])}</th>' for w in weapons)
+    header = f'<tr><th>{ESSENCE_LOCATION}</th>{names}</tr>'
+    lines = ""
+    for row in rows:
+        if not any(row["hits"]):
+            continue
+        cells = "".join(
+            f'<td><span class="up">{ESSENCE_HIT}</span></td>' if hit else "<td></td>" for hit in row["hits"]
+        )
+        start = '<tr class="hit">' if all(row["hits"]) else "<tr>"
+        lines += f'{start}{_point_heading(row["point"])}{cells}</tr>'
+    body = f'<div class="essence-cards">{cards}</div>' + _sec(summary, _essence_table(header, lines))
+    return _page(head, body, _essence_foot(version))
 
 
 def _levels(skill: dict) -> str:

@@ -4,6 +4,7 @@
 /<干员或昵称>专武   专武卡，例如 /提丰专武
 /<武器或简称>       武器卡，例如 /寒夜幽影 /寒夜
 /<套装或装备名>     装备套装卡，例如 /险关 /潮涌手甲
+/基质 武器或干员名   这把武器的基质去哪个重度能量淤积点刷，一次最多三把
 /资料库更新          （SUPERUSER）立即强制同步数据
 
 查询匹配器排在所有其他指令之后，只有当文字能解析为已知的干员、武器或装备套装时
@@ -16,17 +17,17 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Callable
 
 from nonebot import get_driver, logger, on_command, on_message, require
-from nonebot.adapters.onebot.v11 import MessageEvent
+from nonebot.adapters.onebot.v11 import Message, MessageEvent
 from nonebot.exception import MatcherException
+from nonebot.params import CommandArg
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
-
-from plugins.strict_command import strict
 from nonebot.typing import T_State
 
 require("nonebot_plugin_apscheduler")
@@ -38,10 +39,11 @@ from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
 
 from plugins import ef_theme
+from plugins.shared import first_bot, tell_superusers, unprompted_refused, write_json
+from plugins.strict_command import strict
 
 from . import changes, data, render
-from .lookup import Resolver
-from plugins.shared import first_bot, tell_superusers, unprompted_refused, write_json
+from .lookup import Resolver, Result
 
 __plugin_meta__ = PluginMetadata(
     name="Endfield wiki",
@@ -61,6 +63,18 @@ NOTICE_HOURS = 24  # 更新通知记下后最多补发这么久；之后还没�
 WHO = "Endfield wiki"  # 私聊超级用户失败时写日志用
 MANIFEST_FAILURES_BEFORE_ALERT = 3  # 数据站点暂时连不上不值得发消息
 NOTIFY_GAP = 3.0
+ESSENCE_MAX = 3
+ESSENCE_COMMAND = "基质"
+ESSENCE_ALIASES = {"基质查询", "刷基质"}
+ESSENCE_NOT_FOUND = "没找到叫「{name}」的武器，换个名字试试，比如 /基质 寒夜幽影"
+ESSENCE_NONE = "{name} 没有基质词条（3 星武器装不了基质）"
+ESSENCE_TOO_MANY = "一次最多查 3 把武器"
+ESSENCE_USAGE = "发 /基质 武器名，看这把武器的基质去哪个重度能量淤积点刷。一次最多写 3 把，比如 /基质 寒夜幽影 宏愿；也可以写干员名查他的专武。"
+ESSENCE_NO_DATA = "基质数据还没准备好，请稍后再试"
+LOOKUP_CANDIDATES = "找到多个结果：{names}\n请输入更完整的名字"
+LOOKUP_NO_SIGNATURE = "{name} 没有专属武器"
+LOOKUP_RECOMMENDED = "，推荐武器：{names}"
+RENDER_FAILED = "资料图生成失败，请稍后再试"
 
 _sync_lock = asyncio.Lock()
 _notice_lock = asyncio.Lock()  # 一轮更新通知要发两三分钟，这期间再同步（例如手动 /资料库更新）不会重发
@@ -115,20 +129,22 @@ async def rich_css(index: dict) -> str:
 
 
 async def _cached_image(url: str, name: str) -> str:
-    IMAGE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = IMAGE_DIR / name
-    if not path.exists():
-        try:
+    try:
+        path = IMAGE_DIR / name
+        if not path.exists():
+            IMAGE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
             async with data.http_client() as client:
                 response = await client.get(url, timeout=20)
                 response.raise_for_status()
             tmp = path.with_name(f"{path.name}.{os.getpid()}.{time.monotonic_ns()}.part")  # 两个请求同时下载同一张也不会互相删掉
             tmp.write_bytes(response.content)
             tmp.replace(path)
-        except Exception as e:
-            logger.warning(f"Endfield wiki image unavailable: {type(e).__name__}")
-            return ""
-    return path.as_uri()
+        return path.as_uri()
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"Endfield wiki image unavailable: {type(e).__name__}")
+        return ""
 
 
 # ── 查询 ───────────────────────────────────────────────────────────────
@@ -137,6 +153,9 @@ async def _cached_image(url: str, name: str) -> str:
 async def _lookup_rule(event: MessageEvent, state: T_State) -> bool:
     text = event.get_plaintext().strip()
     if not text.startswith("/") or len(text) > 30:
+        return False
+    # 名字匹配会去掉空格并容许错字，带参数的指令也可能误中。
+    if text.split(maxsplit=1)[0][1:] in {ESSENCE_COMMAND, *ESSENCE_ALIASES}:
         return False
     loaded = _resolver()
     if not loaded:
@@ -176,6 +195,25 @@ def _partners(operator_id: str) -> dict | None:
     return None
 
 
+def _lookup_message(index: dict, result: Result) -> str:
+    if result.kind == "candidates":
+        return LOOKUP_CANDIDATES.format(names="、".join(result.candidates))
+    if result.kind == "no_signature":
+        op = index["operators"][result.id]
+        rec = "、".join(index["weapons"][w]["name"] for w in op.get("recommended", []) if w in index["weapons"])
+        return LOOKUP_NO_SIGNATURE.format(name=op["name"]) + (LOOKUP_RECOMMENDED.format(names=rec) if rec else "")
+    return ""
+
+
+async def _weapon_icon(weapon: dict) -> str:
+    return await _cached_image(data.weapon_icon_url(weapon["icon"]), f"wpn_{weapon['icon']}.png")
+
+
+async def _send_page(html: str) -> None:
+    image = await ef_theme.render_page(html, render.WIDTH, template_path=DATA_DIR.as_uri())
+    await UniMessage.image(raw=image).send()
+
+
 lookup = on_message(rule=_lookup_rule, priority=95, block=True)
 
 
@@ -185,18 +223,14 @@ async def _(state: T_State) -> None:
     result = state["wiki_result"]
     version = index.get("version", "")
 
-    if result.kind == "candidates":
-        await lookup.finish(f"找到多个结果：{'、'.join(result.candidates)}\n请输入更完整的名字")
-    if result.kind == "no_signature":
-        op = index["operators"][result.id]
-        rec = "、".join(index["weapons"][w]["name"] for w in op["recommended"] if w in index["weapons"])
-        await lookup.finish(f"{op['name']} 没有专属武器" + (f"，推荐武器：{rec}" if rec else ""))
+    if message := _lookup_message(index, result):
+        await lookup.finish(message)
 
     try:
         render.RICH_CSS = await rich_css(index)
         if result.kind == "weapon":
             weapon = index["weapons"][result.id]
-            icon = await _cached_image(data.weapon_icon_url(weapon["icon"]), f"wpn_{weapon['icon']}.png")
+            icon = await _weapon_icon(weapon)
             html = render.weapon_html(weapon, icon, version, result.note)
         elif result.kind == "equip_set":
             equip_set = index["equip_sets"][result.id]
@@ -225,13 +259,68 @@ async def _(state: T_State) -> None:
             names = {cid: o["name"] for cid, o in index["operators"].items()}
             html = render.operator_html(op, icon, version, sig, builds, min_sample, pieces, dict(zip(ship, ship_srcs)),
                                         team, {c: {"src": s, "name": names.get(c, "")} for c, s in zip(mates, mate_srcs)})
-        image = await ef_theme.render_page(html, render.WIDTH, template_path=DATA_DIR.as_uri())
-        await UniMessage.image(raw=image).send()
+        await _send_page(html)
     except MatcherException:
         raise
     except Exception as e:
         logger.warning(f"Endfield wiki render failed: {type(e).__name__}")
-        await lookup.finish("资料图生成失败，请稍后再试")
+        await lookup.finish(RENDER_FAILED)
+
+
+essence = on_command(ESSENCE_COMMAND, aliases=ESSENCE_ALIASES, rule=strict, priority=5, block=True)
+
+
+async def _essence_html(index: dict, selected: dict[str, str]) -> str:
+    version = index.get("version", "")
+    info = index["essence"]
+    # 词条和本地图片只用于本次渲染，不改缓存里的武器和淤积点。
+    weapons = [dict(index["weapons"][wid], terms=info["weapons"][wid]) for wid in selected]
+    rows = data.essence_points(info, list(selected))
+    if len(weapons) > 1:
+        icons = await asyncio.gather(*(_weapon_icon(w) for w in weapons))
+        return render.essence_multi_html(weapons, dict(zip(selected, icons)), info["terms"], rows, version)
+
+    hits = [row for row in rows if row["hits"][0]]
+    names = sorted({row["point"]["icon"] for row in hits if row["point"]["icon"]})
+    srcs = await asyncio.gather(*(_cached_image(data.enemy_icon_url(n), f"enemy_{n}.png") for n in names))
+    icons = dict(zip(names, srcs))
+    for row in hits:
+        row["icon_src"] = icons.get(row["point"]["icon"], "")
+    weapon = weapons[0]
+    icon = await _weapon_icon(weapon)
+    return render.essence_weapon_html(weapon, icon, info["terms"], rows, version, selected[weapon["id"]])
+
+
+@essence.handle()
+async def _handle_essence(arg: Message = CommandArg()) -> None:
+    names = re.findall(r"[^\s，,、]+", arg.extract_plain_text())
+    if not names:
+        await essence.finish(ESSENCE_USAGE)
+    if len(names) > ESSENCE_MAX:
+        await essence.finish(ESSENCE_TOO_MANY)
+    loaded = _resolver()
+    if not loaded or not loaded[0].get("essence"):
+        await essence.finish(ESSENCE_NO_DATA)
+    index, resolver = loaded
+    selected: dict[str, str] = {}
+    for name in names:
+        result = resolver.weapon_for(name)
+        if not result or (result.kind == "weapon" and result.id not in index["weapons"]):
+            await essence.finish(ESSENCE_NOT_FOUND.format(name=re.sub(r"\d{5,}", "<id>", name)))
+        if message := _lookup_message(index, result):
+            await essence.finish(message)
+        if result.id not in index["essence"]["weapons"]:
+            await essence.finish(ESSENCE_NONE.format(name=index["weapons"][result.id]["name"]))
+        selected[result.id] = result.note or selected.get(result.id, "")
+
+    try:
+        render.RICH_CSS = await rich_css(index)
+        await _send_page(await _essence_html(index, selected))
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"Endfield wiki essence render failed: {type(e).__name__}")
+        await essence.finish(RENDER_FAILED)
 
 
 # ── 数据同步和更新通知 ─────────────────────────────────────────────────

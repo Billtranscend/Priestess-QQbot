@@ -18,6 +18,8 @@ except ImportError:  # pragma: no cover
     pinyin = None
 
 SIGNATURE_SUFFIXES = ("专武", "专属武器")
+SIGNATURE_NOTE = "{name}的专武"
+RECOMMENDED_NOTE = "（非专武，推荐武器）"
 BUILD_SUFFIXES = ("推荐装备", "配装", "装备", "套装")  # "/庄方宜配装"：给出干员卡，配装统计就在上面
 SET_SUFFIXES = ("套装效果", "套效果", "套装", "装备", "套")  # "/长息套装"、"/险关装备"：去掉后缀按套装再找一次
 MIN_PREFIX = 2
@@ -50,6 +52,13 @@ def to_pinyin(text: str) -> set[str]:
 def normalize(text: str) -> str:
     text = unicodedata.normalize("NFKC", text).lower()
     return re.sub(r"[\s·・\-_.:：,，'\"“”‘’()（）]", "", text)
+
+
+def _signature_owner(query: str) -> str:
+    for suffix in SIGNATURE_SUFFIXES:
+        if query.endswith(suffix) and len(query) > len(suffix):
+            return query[:-len(suffix)]
+    return ""
 
 
 @dataclass
@@ -137,24 +146,37 @@ class Resolver:
                 return Result(kind="candidates", candidates=sorted(self.labels[t] for t in targets))
         return None
 
+    def weapon_for(self, query: str) -> Result | None:
+        """基质查询只认武器和干员的专武，不能用推荐武器代替。"""
+        query = normalize(query)
+        if not query:
+            return None
+        owner = _signature_owner(query)
+        found = self._find(owner, ("operator",)) if owner else self._find(query, ("operator", "weapon"))
+        if not found or found.kind != "operator":
+            return found
+        op = self.index["operators"][found.id]
+        if wid := op.get("signature_weapon"):
+            return Result(kind="weapon", id=wid, note=SIGNATURE_NOTE.format(name=op["name"]))
+        return Result(kind="no_signature", id=found.id)
+
     def resolve(self, raw: str) -> Result | None:
         query = normalize(raw)
         if not query:
             return None
-        for suffix in SIGNATURE_SUFFIXES:
-            if query.endswith(suffix) and len(query) > len(suffix):
-                found = self._find(query[: -len(suffix)], ("operator",))
-                if not found or found.kind != "operator":
-                    return found if found and found.kind == "candidates" else None
-                op = self.index["operators"][found.id]
-                cfg = self.alias_cfg.get(op["name"], {})
-                wid = op.get("signature_weapon")  # 专武来自 AKEData 的索引
-                if wid:
-                    return Result(kind="weapon", id=wid)
-                rec = self.weapon_by_name.get(cfg.get("recommended_weapon") or "")
-                if rec:
-                    return Result(kind="weapon", id=rec, note="（非专武，推荐武器）")
-                return Result(kind="no_signature", id=found.id)
+        if owner := _signature_owner(query):
+            found = self._find(owner, ("operator",))
+            if not found or found.kind != "operator":
+                return found if found and found.kind == "candidates" else None
+            op = self.index["operators"][found.id]
+            cfg = self.alias_cfg.get(op["name"], {})
+            wid = op.get("signature_weapon")  # 专武来自 AKEData 的索引
+            if wid:
+                return Result(kind="weapon", id=wid)
+            rec = self.weapon_by_name.get(cfg.get("recommended_weapon") or "")
+            if rec:
+                return Result(kind="weapon", id=rec, note=RECOMMENDED_NOTE)
+            return Result(kind="no_signature", id=found.id)
         found = self._find(query, ("operator", "weapon", "equip_set"))
         if found is None:
             for suffix in BUILD_SUFFIXES:
