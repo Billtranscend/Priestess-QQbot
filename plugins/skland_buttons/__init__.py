@@ -1,12 +1,13 @@
 """在 nonebot-plugin-skland 部分自带指令之后加按钮（plugins/quick_buttons.py）。
 
-  肉鸽战绩（/树海肉鸽 ...）   其他主题，一点即查
-  /方舟干员                  职业和 6星，作为筛选
+  肉鸽战绩（/树海肉鸽 ...）   最近三局的详情和其他主题
+  /方舟干员                  翻页、职业和 6星 筛选
   /skl角色                   某个游戏有多个角色的成员：把另一个角色设为默认
                              （两个游戏都有多个角色时：先选游戏，再选该游戏的角色）
   /skl切换终末地角色         不带序号发送时（选完游戏发出的就是这个）：列出该游戏的角色
 
-指令本身是上游的，不做改动：一个发送钩子记下指令已经发出了图片，指令结束后再跟上按钮。
+发送钩子记下指令已经发出了图片，指令结束后再跟上按钮。
+肉鸽的主题和最近战绩数、干员列表的页码和筛选词由 arknights_roster 提供。
 以提示结束的指令（没绑定、什么都没查到）不加按钮。按钮发不出时，只有不带序号的切换指令改用文字
 列出角色；图片后面什么都不跟（这些指令帮助里都有）。
 """
@@ -17,18 +18,21 @@ from nonebot import logger, require
 from nonebot.adapters import Bot as BaseBot
 from nonebot.adapters import Event
 from nonebot.adapters.onebot.v11 import Bot
+from nonebot.exception import MatcherException
 from nonebot.matcher import Matcher, current_matcher
 from nonebot.message import run_postprocessor
 from nonebot.plugin import PluginMetadata
+from nonebot.typing import T_State
 
 require("nonebot_plugin_alconna")
 require("nonebot_plugin_orm")
 require("nonebot_plugin_skland")
 
+from nonebot_plugin_alconna import Arparma
 from nonebot_plugin_alconna.consts import ALCONNA_RESULT
 from nonebot_plugin_orm import get_session
 
-from plugins.quick_buttons import Button, Rows, plain, rows_fit, rows_of, send_buttons
+from plugins.quick_buttons import PAGE_LABEL, PAGE_POSITION, Button, Rows, page_row, plain, rows_fit, rows_of, send_buttons
 from plugins.skland_roles import other_roles, owner_id_of
 
 __plugin_meta__ = PluginMetadata(
@@ -40,7 +44,13 @@ __plugin_meta__ = PluginMetadata(
 
 SEND_APIS = frozenset({"send_msg", "send_group_msg", "send_private_msg", "send_forward_msg", "send_group_forward_msg", "send_private_forward_msg"})
 ROGUE_THEMES = {"黑流树海": "树海肉鸽", "界园": "界园肉鸽", "萨卡兹": "萨卡兹肉鸽", "萨米": "萨米肉鸽", "水月": "水月肉鸽", "傀影": "傀影肉鸽"}  # 主题 -> 对应指令
+ROGUE_TITLE = "**肉鸽战绩** 换个主题"
+ROGUE_DETAIL = "详情 {}"
+ROGUE_COMMAND = "/战绩详情 {} {}"
 BOX_FILTERS = ("先锋", "近卫", "重装", "狙击", "术师", "医疗", "辅助", "特种", "6星")
+BOX_TITLE = "**方舟干员** 筛选"
+BOX_COMMAND = "/方舟干员"
+ROLE_SUFFIX = " 角色{}"
 GAMES = {"endfield": ("终末地", "/skl切换终末地角色"), "arknights": ("明日方舟", "/skl切换方舟角色")}  # app code -> 游戏名，把角色设为默认的指令
 _pictured: set[int] = set()  # 已经发出图片的运行中指令（按 id）
 
@@ -65,24 +75,41 @@ async def _note_picture(bot: Bot, exception: Exception | None, api: str, data: d
         _pictured.add(id(matcher))
 
 
-def rogue_buttons(result) -> tuple[str, Rows] | None:
-    """其他主题，给查看自己战绩的成员。"""
-    if result.query("rogue.target") is not None:
+def rogue_buttons(result: Arparma, state: T_State) -> tuple[str, Rows] | None:
+    """只跟在自己的总览后面，详情按钮带上这张图的主题和角色。"""
+    from plugins.arknights_roster.rogue import ROGUE_PAGE  # 用到时再取：不依赖插件的加载顺序
+
+    if result.query("rogue.target") is not None or ROGUE_PAGE not in state:
         return None
-    current = str(result.query("rogue.topic.topic_name") or "")
+    current, count = state[ROGUE_PAGE]
     role = result.query("rogue.role.role_index")
-    suffix = f" 角色{role}" if role is not None else ""
-    return "**肉鸽战绩** 换个主题", rows_of([(command, f"/{command}{suffix}") for theme, command in ROGUE_THEMES.items() if theme != current])
+    suffix = ROLE_SUFFIX.format(role) if role is not None else ""
+    details = [
+        (ROGUE_DETAIL.format(i), ROGUE_COMMAND.format(i, current).rstrip() + suffix)
+        for i in range(1, min(count, 3) + 1)
+    ]
+    themes = [(cmd, f"/{cmd}{suffix}") for theme, cmd in ROGUE_THEMES.items() if theme != current]
+    return ROGUE_TITLE, rows_of(details) + rows_of(themes)
 
 
-def box_buttons(result) -> tuple[str, Rows] | None:
-    """职业和 6星 作为筛选，给查看自己干员的成员。"""
-    if result.query("box.target") is not None:
+def box_buttons(result: Arparma, state: T_State) -> tuple[str, Rows] | None:
+    """只跟在自己的干员列表后面，角色序号无效时收到的角色卡不算。"""
+    from plugins.arknights_roster.operators import BOX_PAGE  # 用到时再取：不依赖插件的加载顺序
+
+    if result.query("box.target") is not None or BOX_PAGE not in state:
         return None
-    asked = {str(word) for word in result.query("box.filters") or ()}
+    number, total, words = state[BOX_PAGE]
     role = result.query("box.role.role_index")
-    suffix = f" 角色{role}" if role is not None else ""
-    return "**方舟干员** 筛选", rows_of([(word, f"/方舟干员 {word}{suffix}") for word in BOX_FILTERS if word not in asked])
+    suffix = ROLE_SUFFIX.format(role) if role is not None else ""
+    title = BOX_TITLE
+    rows: Rows = []
+    # 只有角色序号能从显式选项还原成按钮指令。
+    if total > 1 and not (result.query("box").options.keys() - {"role"}):
+        command = " ".join((BOX_COMMAND, *words))
+        rows = page_row(number, total, lambda i: f"{command} {PAGE_LABEL.format(i)}{suffix}")
+        title += PAGE_POSITION.format(number, total)
+    rows += rows_of([(word, f"{BOX_COMMAND} {word}{suffix}") for word in BOX_FILTERS if word not in words])
+    return title, rows
 
 
 Role = tuple[int, str]  # 角色的序号和昵称
@@ -165,11 +192,11 @@ async def explain_switch(app_code: str, text: str, owner: int | None, bot: BaseB
     return await send_buttons(plain(text), [*rows, [("更新角色列表", "/skl角色更新")]], bot=bot, event=event)
 
 
-async def buttons_for(result, user_id: str) -> tuple[str, Rows] | None:
+async def buttons_for(result: Arparma, user_id: str, state: T_State) -> tuple[str, Rows] | None:
     if result.find("rogue"):
-        return rogue_buttons(result)
+        return rogue_buttons(result, state)
     if result.find("box"):
-        return box_buttons(result)
+        return box_buttons(result, state)
     if result.find("char") and not result.find("char.set") and not result.find("char.update"):
         return await role_buttons(user_id)
     return None
@@ -186,10 +213,11 @@ async def _offer_buttons(matcher: Matcher, bot: BaseBot, event: Event, exception
     if result is None:
         return
     try:
-        offer = await buttons_for(result, event.get_user_id())
+        offer = await buttons_for(result, event.get_user_id(), matcher.state)
+        if offer is not None:
+            # 无文字兜底：图上已有结果，图后再跟一条文字会刷屏。
+            await send_buttons(*offer, bot=bot, event=event)
+    except MatcherException:
+        raise
     except Exception as e:  # 指令已经回答过了：没有按钮也不损失什么
-        logger.warning(f"Skland buttons: none offered ({type(e).__name__}: {e})")
-        return
-    if offer is not None:
-        # 无文字兜底：结果图后面的换主题、筛选和切换角色，指令帮助里都有，图后再跟一条文字会刷屏
-        await send_buttons(*offer, bot=bot, event=event)
+        logger.warning(f"Skland buttons: none offered ({type(e).__name__})")

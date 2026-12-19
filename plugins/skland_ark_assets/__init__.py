@@ -1,27 +1,15 @@
-"""上游明日方舟页面（/方舟干员、/sk 卡片）里远程图片的本地副本。
+"""明日方舟卡片和抽卡记录的图片缓存。
 
-截图要等页面上每张图片加载完。上游有好几类图片指向外部主机：稀有度装饰和模组图标在 PRTS wiki，
-还没缓存的皮肤立绘和技能图标在鹰角的 CDN。只要其中一个主机慢，/方舟干员 的每一页都会撞上 30 秒的
-上限，排不排队都一样。
+上游卡片用本地立绘、技能和模组图标，缺图时先用默认立绘或透明像素，后台补下载。
+启动时和每隔 PREFETCH_HOURS 小时按图鉴补齐默认立绘、头像和模组图标。
 
-上游每个导入了这些 URL 辅助函数的模块里，它们都被替换掉，现在只返回本地文件：已缓存的直接用；
-还没缓存的在后台下载到上游用的同一个缓存里，页面不等它就画（皮肤立绘退回到干员的默认立绘，
-模组或技能图标这一次先不显示；还没到的图片是一个透明像素，而不是破图标记）。启动时，
-图鉴里每个干员的稀有度装饰、模组图标和默认立绘（精英 0 和精英 2）缺了就下载：上游的缓存只在
-安装时填过一次，所以较新的干员没有可退回的立绘。同样的检查每 PREFETCH_HOURS 小时跑一次，
-游戏更新加入的干员和模组在有人查之前就已经就位。
-
-和 /mrfz开盒 一样，/方舟干员 不会在图片还缺着的时候出图：上游渲染干员列表的一页之前，先下载
-这一页里还没缓存的立绘、技能图标和模组图标（最多等 ENSURE_TIMEOUT；之后还在下载的放到后台完成）。
-
-/mrfz抽卡记录 页面上的干员头像也是同样处理。id 取自抽卡记录，所以当天游戏更新的干员在图鉴收录之前
-就已覆盖。实在拿不到的图片会留下模板里的灰色方块，而不是整页失败；AVATAR_RETRY 之后再去请求。
+/mrfz抽卡记录 按抽卡记录里的干员编号补头像，最多等 ENSURE_TIMEOUT 秒。
+图鉴还没收录的新干员也可以下载，失败的头像隔 AVATAR_RETRY 秒再试。
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -35,11 +23,9 @@ require("nonebot_plugin_apscheduler")
 from nonebot_plugin_apscheduler import scheduler
 
 from nonebot_plugin_skland import filters, render
-from nonebot_plugin_skland.commands import box
 from nonebot_plugin_skland.commands import gacha as gacha_command
 from nonebot_plugin_skland.config import CACHE_DIR
 from nonebot_plugin_skland.schemas.arknights import card as card_module
-from nonebot_plugin_skland.schemas.arknights import operators
 from nonebot_plugin_skland.schemas.arknights.models import assist_chars, chars
 
 ASSETS = CACHE_DIR / "ark_assets"
@@ -49,7 +35,7 @@ SKILL_URL = "https://web.hycdn.cn/arknights/game/assets/char_skill/{}.png"  # �
 AVATAR_URL = "https://web.hycdn.cn/arknights/game/assets/char/avatar/{}.png"  # 同 charId_to_avatarUrl
 AVATAR_RETRY = 300  # 下载失败的头像，隔多少秒后页面才会再等它
 TIMEOUT = 20
-ENSURE_TIMEOUT = 8  # 干员列表页面等待缺失图片的秒数
+ENSURE_TIMEOUT = 8  # 抽卡记录等待缺失头像的秒数
 PREFETCH_HOURS = 6
 MAX_BYTES = 10 * 1024 * 1024
 # 1x1 透明 PNG：没有图源的 <img> 会显示浏览器的破图标记
@@ -60,8 +46,6 @@ _ORIGINAL = {
     name: getattr(filters, name)
     for name in ("ark_skin_portrait_url", "ark_skill_icon_url", "ark_uniequip_icon_url", "charId_to_avatarUrl")
 }
-_DECO_SOURCES = {**{("lh", r): u for r, u in filters.ARK_ROSTER_LH_URLS.items()},
-                 **{("light", r): u for r, u in filters.ARK_ROSTER_LIGHT_URLS.items()}}
 _pending: set[Path] = set()
 _tasks: set[asyncio.Task] = set()
 
@@ -154,48 +138,17 @@ def ark_uniequip_icon_url(type_icon: str | None) -> str:
     return BLANK
 
 
-def _deco_path(url: str) -> Path:
-    return ASSETS / "deco" / f"{hashlib.sha256(url.encode()).hexdigest()[:16]}.png"
-
-
-def _point_deco_at_cache() -> None:
-    """装饰表里只放本地文件：启动时的下载拿到之前是空白。"""
-    for (kind, rarity), url in _DECO_SOURCES.items():
-        table = filters.ARK_ROSTER_LH_URLS if kind == "lh" else filters.ARK_ROSTER_LIGHT_URLS
-        table[rarity] = _uri(_deco_path(url)) or BLANK
-
-
 REPLACEMENTS = {
     "ark_skin_portrait_url": ark_skin_portrait_url,
     "ark_skill_icon_url": ark_skill_icon_url,
     "ark_uniequip_icon_url": ark_uniequip_icon_url,
     "charId_to_avatarUrl": charId_to_avatarUrl,
 }
-MODULES = (filters, render, operators, card_module, assist_chars, chars)
+MODULES = (filters, render, card_module, assist_chars, chars)
 for _module in MODULES:
     for _name, _replacement in REPLACEMENTS.items():
         if getattr(_module, _name, None) is _ORIGINAL[_name]:
             setattr(_module, _name, _replacement)
-_point_deco_at_cache()
-
-
-def _page_jobs(props) -> dict[Path, str]:
-    """干员列表某一页里还没缓存的图片。"""
-    jobs: dict[Path, str] = {}
-    for card in props.cards:
-        skin = card.skin_id
-        if skin:
-            path = CACHE_DIR / "portrait" / f"{_portrait_id(skin)}.png"
-            if not path.is_file():
-                jobs[path] = PORTRAIT_URL.format(quote(skin, safe=""))
-        for skill in card.skills:
-            path = CACHE_DIR / "skill" / f"skill_icon_{skill.id}.png"
-            if skill.id and not path.is_file():
-                jobs[path] = SKILL_URL.format(quote(skill.id, safe=""))
-        for module in card.modules:
-            if module.type_icon and module.type_icon.lower() != "original" and not _uniequip_path(module.type_icon).is_file():
-                jobs[_uniequip_path(module.type_icon)] = UNIEQUIP_URL.format(quote(module.type_icon.lower(), safe=""))
-    return {path: url for path, url in jobs.items() if path not in _pending}
 
 
 async def _wait_for(jobs: dict[Path, str]) -> list[asyncio.Task]:
@@ -214,20 +167,6 @@ async def _wait_for(jobs: dict[Path, str]) -> list[asyncio.Task]:
     done, _ = await asyncio.wait(tasks, timeout=ENSURE_TIMEOUT)
     logger.info(f"Skland Arknights assets: page waited for {sum(t.result() for t in done)}/{len(jobs)} missing pictures")
     return tasks
-
-
-_original_render = render.render_operator_roster
-
-
-async def render_operator_roster(*, props, background_image):
-    jobs = _page_jobs(props)
-    if jobs:
-        await _wait_for(jobs)
-    return await _original_render(props=props, background_image=background_image)
-
-
-render.render_operator_roster = render_operator_roster
-box.render_operator_roster = render_operator_roster
 
 
 _avatar_retry: dict[Path, float] = {}
@@ -274,8 +213,8 @@ gacha_command.render_gacha_history = render_gacha_history
 
 
 async def prefetch() -> None:
-    """整个图鉴里还没缓存的稀有度装饰、模组图标、默认立绘和头像。"""
-    jobs = {_deco_path(url): url for url in set(_DECO_SOURCES.values()) if not _deco_path(url).is_file()}
+    """整个图鉴里还没缓存的模组图标、默认立绘和头像。"""
+    jobs: dict[Path, str] = {}
     with_catalog = 0
     try:
         from nonebot_plugin_skland.data_source import gacha_table_data
@@ -307,8 +246,7 @@ async def prefetch() -> None:
             return await _download(url, path)
 
     got = sum(await asyncio.gather(*(one(p, u) for p, u in jobs.items()))) if jobs else 0
-    _point_deco_at_cache()
-    logger.info(f"Skland Arknights assets: {got}/{len(jobs)} fetched, {with_catalog} module types known, decorations local")
+    logger.info(f"Skland Arknights assets: {got}/{len(jobs)} fetched, {with_catalog} module types known")
 
 
 @get_driver().on_startup
@@ -317,8 +255,6 @@ async def _verify_and_prefetch() -> None:
         for name, replacement in REPLACEMENTS.items():
             if hasattr(module, name) and getattr(module, name) is not replacement:
                 raise RuntimeError(f"Skland Arknights asset hook missing: {module.__name__}.{name}")
-    if render.render_operator_roster is not render_operator_roster or box.render_operator_roster is not render_operator_roster:
-        raise RuntimeError("Skland Arknights roster hook missing")
     if render.render_gacha_history is not render_gacha_history or gacha_command.render_gacha_history is not render_gacha_history:
         raise RuntimeError("Skland Arknights gacha hook missing")
     task = asyncio.get_running_loop().create_task(prefetch())

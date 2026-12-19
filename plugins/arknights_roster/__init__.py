@@ -4,20 +4,16 @@
 助战干员和所有已拥有的干员画成一张图，用游戏自己的终端风格（plugins/ark_theme）。在
 /mrfz开盒 /mrfz卡片 /mrfz查询 这几个名字下替换上游的卡片。
 
-所有图片都取自本地文件（上游的资源目录及其头像/技能图标缓存）：上游的干员一览会加载远程立绘，
-几位群友同时查询时就会超时。没有缓存的皮肤头像退回干员默认头像；还没缓存的默认头像
-（比缓存新的干员）在画图前限时下载进缓存，下载失败就留空。
+/方舟干员 和肉鸽战绩沿用上游查询，分别由 operators.py 和 rogue.py 出图。
+这些页面共用 tiles.py 的本地干员头像和图标。
 """
 
 from __future__ import annotations
 
-import asyncio
 import re
 import time
 from html import escape
-from pathlib import Path
 
-import httpx
 from nonebot import logger, on_command, require
 from nonebot.adapters import Message
 from nonebot.adapters.onebot.v11 import MessageEvent
@@ -36,18 +32,23 @@ require("nonebot_plugin_user")
 require("nonebot_plugin_orm")
 require("nonebot_plugin_localstore")
 
-import nonebot_plugin_localstore as store
-import nonebot_plugin_skland
 from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_orm import async_scoped_session
 from nonebot_plugin_skland.api import SklandAPI
 from nonebot_plugin_skland.commands.selection import check_user_character
 from nonebot_plugin_skland.data_source import gacha_table_data
 from nonebot_plugin_skland.model import Character, SkUser
-from nonebot_plugin_skland.schemas import CRED
+from nonebot_plugin_skland.schemas import CRED, OperatorCatalogEntry
 from nonebot_plugin_skland.schemas.arknights.card import ArkCard
+from nonebot_plugin_skland.schemas.arknights.models.chars import Character as Operator
 from nonebot_plugin_skland.services.auth import refresh_credentials
 from nonebot_plugin_user import UserSession, get_user
+
+from . import operators, rogue  # noqa: F401  加载插件时注册上游指令的处理函数
+from .tiles import (
+    PAGE_CSS, TILE_CSS, WIDTH, _avatar, _img, _rarity, _res, _skill_icon,
+    fill_avatars, foot, module_label, portrait, skills,
+)
 
 __plugin_meta__ = PluginMetadata(
     name="Arknights roster",
@@ -56,7 +57,6 @@ __plugin_meta__ = PluginMetadata(
     type="application",
 )
 
-WIDTH = 1320
 SCALE = 1.25  # 161 位干员在 1.5x 时为 783 KB；1.25x 格子依然清晰，大小约为七成
 QUALITY = 55
 # 干员多的账号用更密的排列和更低的缩放：往 QQ 上传慢时只有约 30 KB/s，
@@ -65,24 +65,14 @@ DENSE_FROM = 200  # 干员数
 DENSE_SCALE = 1.0
 DENSE_QUALITY = 50
 ROLE = re.compile(r"(?:-r|--role)\s*(\d+)")
-RES = Path(nonebot_plugin_skland.__file__).parent / "resources" / "images"
-CACHE = store.get_cache_dir("nonebot_plugin_skland")
-AVATAR_URL = "https://web.hycdn.cn/arknights/game/assets/char/avatar/{}.png"  # 与上游 charId_to_avatarUrl 拼出的地址相同
-AVATAR_TIMEOUT = 6  # 每个头像的秒数；仍缺的头像就不画，照常出图
-PROFESSION_ICON = {"先锋": "pioneer", "近卫": "warrior", "重装": "tank", "狙击": "sniper",
-                   "术师": "caster", "医疗": "medic", "辅助": "support", "特种": "special"}
 
-CSS = """
-body { width: %dpx; padding: 24px; }
-img { display: block; object-fit: contain; }
-.ph { background: var(--ak-panel-2); }
-
+CSS = PAGE_CSS + """
 /* head: doctor + secretary */
 .ak-head.pl { padding-right: 260px; }
 .ak-head.pl .code b small { font-family: var(--ak-cjk); font-size: 17px; font-weight: 700; letter-spacing: 0; color: var(--ak-blue); }
 .who { display: flex; gap: 18px; align-items: center; margin-top: 12px; }
 .who .avatar { width: 78px; height: 78px; flex: none; border: 1px solid var(--ak-line-2); background: var(--ak-panel-2); position: relative; }
-.who .avatar:after { content: ""; position: absolute; right: -1px; bottom: -1px; width: 12px; height: 12px; background: var(--ak-blue); clip-path: polygon(100%% 0, 100%% 100%%, 0 100%%); }
+.who .avatar:after { content: ""; position: absolute; right: -1px; bottom: -1px; width: 12px; height: 12px; background: var(--ak-blue); clip-path: polygon(100% 0, 100% 100%, 0 100%); }
 .who .avatar img, .who .avatar .ph { width: 76px; height: 76px; }
 .who h1 { margin-top: 0; font-size: 36px; }
 .who p { margin-top: 4px; font-size: 16px; }
@@ -123,22 +113,7 @@ img { display: block; object-fit: contain; }
 /* operator wall */
 .stats { display: flex; gap: 8px; padding: 12px 16px 0; }
 .wall { display: grid; grid-template-columns: repeat(10, 1fr); gap: 8px; padding: 12px 16px 16px; }
-.op { background: #121214; border: 1px solid var(--ak-line); position: relative; }
-.op .pic { position: relative; height: 112px; overflow: hidden; }
-.op .pic:after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 46px; background: linear-gradient(transparent, rgba(0,0,0,.85)); }
-.op .pic > img.av, .op .pic > .ph { width: 100%%; height: 112px; object-fit: cover; }
-.op .pf { position: absolute; left: 3px; top: 3px; width: 22px; height: 22px; z-index: 2; background: rgba(0,0,0,.55); padding: 2px; }
-.op .el { position: absolute; right: 3px; top: 3px; width: 24px; height: 24px; z-index: 2; }
-.op .pt { position: absolute; right: 3px; bottom: 4px; width: 22px; height: 22px; z-index: 2; }
-.op .lv { position: absolute; left: 5px; bottom: 2px; z-index: 2; font-family: var(--ak-num); font-weight: 700; font-size: 26px; line-height: 1; color: #fff; }
-.op .lv small { font-size: 11px; color: var(--ak-sub); margin-right: 1px; letter-spacing: 1px; }
-.op .bar { height: 4px; }
-.op .nm { padding: 4px 6px 0; font-size: 14px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.op .ln { display: flex; gap: 3px; align-items: center; padding: 3px 6px 6px; min-height: 25px; }
-.op .m { font-family: var(--ak-num); font-weight: 700; font-size: 12px; line-height: 16px; padding: 0 4px; border: 1px solid var(--ak-line-2); color: var(--ak-faint); }
-.op .m.on { border-color: var(--ak-blue); color: #fff; background: var(--ak-blue-2); }
-.op .sl { font-family: var(--ak-num); font-size: 13px; color: var(--ak-sub); }
-.wall.dense { grid-template-columns: repeat(14, 1fr); gap: 6px; }
+""" + TILE_CSS + """.wall.dense { grid-template-columns: repeat(14, 1fr); gap: 6px; }
 .dense .op .pic, .dense .op .pic > img.av, .dense .op .pic > .ph { height: 80px; }
 .dense .op .pic:after { height: 34px; }
 .dense .op .pf { width: 18px; height: 18px; } .dense .op .el, .dense .op .pt { width: 19px; height: 19px; }
@@ -148,99 +123,27 @@ img { display: block; object-fit: contain; }
 .dense .op .m, .dense .op .md { font-size: 11px; line-height: 14px; padding: 0 3px; }
 .dense .op .sl { font-size: 11px; }
 .op .md { margin-left: auto; font-family: var(--ak-num); font-weight: 700; font-size: 12px; line-height: 16px; padding: 0 4px; color: #111; background: var(--ak-yellow); }
-""" % WIDTH
+"""
 
 
-def _local(path: Path) -> str:
-    return path.as_uri() if path.is_file() else ""
-
-
-def _res(path: str) -> str:
-    return _local(RES / path)
-
-
-def _avatar(char_id: str, skin_id: str = "") -> str:
-    """皮肤的缓存头像，没有就用干员的（文件名规则同上游 charId_to_avatarUrl）。"""
-    for key in (skin_id, char_id):
-        if not key:
-            continue
-        name = next((key.replace(symbol, "_", 1) for symbol in ("@", "#") if symbol in key), key)
-        if url := _local(CACHE / "avatar" / f"{name}.png"):
-            return url
-    return ""
-
-
-async def fill_avatars(char_ids: set[str]) -> int:
-    """下载这些干员中尚未缓存的默认头像；返回新增了几个。"""
-    folder = CACHE / "avatar"
-    missing = [c for c in char_ids if c and not (folder / f"{c}.png").is_file()]
-    if not missing:
-        return 0
-    folder.mkdir(parents=True, exist_ok=True)
-    gate = asyncio.Semaphore(4)
-
-    async def fetch(client: httpx.AsyncClient, char_id: str) -> bool:
-        async with gate:
-            try:
-                response = await client.get(AVATAR_URL.format(char_id))
-            except httpx.HTTPError:
-                return False
-        if response.status_code != 200 or not response.content.startswith(b"\x89PNG"):
-            return False
-        tmp = folder / f".{char_id}.png.tmp"
-        tmp.write_bytes(response.content)
-        tmp.replace(folder / f"{char_id}.png")
-        return True
-
-    async with httpx.AsyncClient(timeout=AVATAR_TIMEOUT) as client:
-        added = sum(await asyncio.gather(*(fetch(client, c) for c in missing)))
-    logger.info(f"Arknights roster: cached {added}/{len(missing)} missing avatars")
-    return added
-
-
-def _skill_icon(skill_id: str) -> str:
-    return _local(CACHE / "skill" / f"skill_icon_{skill_id}.png")
-
-
-def _img(url: str, cls: str = "") -> str:
-    return f'<img class="{cls}" src="{escape(url)}">' if url else f'<div class="{cls} ph"></div>'
-
-
-def _rarity(entry) -> int:
-    return (entry.rarity + 1) if entry else 0
-
-
-def _module(char, card: ArkCard) -> str:
+def _module(char: Operator, card: ArkCard) -> str:
     """当前选用的模组若是分支模组（不是初始的证章），返回其类型和等级。"""
     equip_id = char.defaultEquipId
     info = card.equipmentInfoMap.get(equip_id) if equip_id else None
     if not info or info.typeIcon == "original":
         return ""
     level = next((e.level for e in char.equip if e.id == equip_id), 1)
-    branch = info.typeIcon.rsplit("-", 1)[-1].upper()  # "dec-y" -> Y；第三个分支写作 d -> Δ
-    return f"{'Δ' if branch == 'D' else branch}{level}"
+    return module_label(info.typeIcon, level)
 
 
-def _op_tile(char, card: ArkCard, entry) -> str:
-    rarity = _rarity(entry)
-    color = ark_theme.RARITY_COLOR.get(rarity, "#777")
+def _op_tile(char: Operator, card: ArkCard, entry: OperatorCatalogEntry | None) -> str:
     name = entry.name if entry else card.charInfoMap.get(char.charId).name if char.charId in card.charInfoMap else char.charId
-    prof = _res(f"profession/icon_profession_{PROFESSION_ICON.get(entry.profession, '')}.png") if entry else ""
-    elite = _res(f"ark_card/elite/elite_{char.evolvePhase}.png") if char.evolvePhase else ""
-    potential = _res(f"ark_card/potential/potential_{char.potentialRank}.png") if char.potentialRank else ""
-    masteries = [s.specializeLevel for s in char.skills]
-    if any(masteries):
-        skills = "".join(f'<span class="m{" on" if m else ""}">{f"M{m}" if m else "-"}</span>' for m in masteries)
-    else:
-        skills = f'<span class="sl">技能 {char.mainSkillLvl}</span>' if char.skills else ""
+    mastery = skills([s.specializeLevel for s in char.skills], char.mainSkillLvl) if char.skills else ""
     module = _module(char, card)
     return (
-        f'<div class="op"><div class="pic">{_img(_avatar(char.charId, char.skinId), "av")}'
-        f'{_img(prof, "pf") if prof else ""}{_img(elite, "el") if elite else ""}{_img(potential, "pt") if potential else ""}'
-        f'<div class="lv"><small>LV</small>{char.level}</div></div>'
-        f'<div class="bar" style="background:{color}"></div>'
+        f'<div class="op">{portrait(char, entry, compact=True)}'
         f'<div class="nm">{escape(name)}</div>'
-        f'<div class="ln">{skills}{f"<span class=md>{escape(module)}</span>" if module else ""}</div></div>'
+        f'<div class="ln">{mastery}{f"<span class=md>{escape(module)}</span>" if module else ""}</div></div>'
     )
 
 
@@ -351,7 +254,7 @@ def render(card: ArkCard, catalog: dict, now: float | None = None) -> str:
 <div class="ak-sec"><h3>基建<small>Rhodes Island Base</small></h3><div class="base">{_base(card, now)}</div></div>
 <div class="ak-sec"><h3>干员<small class="cjk">按稀有度、精英化与等级排序</small></h3><div class="stats">{stats}</div>
 <div class="wall{" dense" if len(chars) >= DENSE_FROM else ""}">{"".join(_op_tile(c, card, catalog.get(c.charId)) for c in chars)}</div></div>"""
-        + ark_theme.foot(f'数据来源 森空岛<br>生成时间 {time.strftime("%Y-%m-%d %H:%M", time.localtime(now))}')
+        + foot(now)
         + "</body></html>"
     )
 

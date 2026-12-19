@@ -12,9 +12,12 @@
 上游自己指定 resources 的几张图照旧用它那段脚本。这类页面经 nonebot_plugin_skland.compact 开页，
 render_image_cache 把那里也换成了带缓存的版本（启动时核对，没换上只记警告：缺了缓存只是出图慢些）。
 
-渲染还要先等到 RENDER_SLOTS 中的一个空位：上游会把一份干员列表的各页同时绘制，一分钟内四条
-/方舟干员就曾让十几页立绘页面同时压在 CPU 上，全部超时，重试也全部超时。
+渲染先等到 RENDER_SLOTS 中的一个空位，避免多条指令同时截图耗尽 CPU 而超时。
+/方舟干员、/mrfz开盒 和肉鸽战绩直接用 ef_theme.render_page 出图，不经过这里。
 """
+
+from __future__ import annotations
+
 import asyncio
 import contextlib
 import contextvars
