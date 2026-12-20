@@ -1,8 +1,8 @@
 """把 "提丰"、"提丰专武"、"寒夜"、"险关" 这样的玩家输入解析为干员、武器或装备套装。
 
-匹配有意做得保守，因为每条 "/xxx" 消息都会到这个插件：
+匹配有意做得保守，因为两款游戏共用 "/名字" 入口：
 先精确匹配名字/别名，再找唯一前缀，最后才是相近的错字匹配。
-有歧义或不认识的一律不返回结果，机器人就不出声。
+前缀有歧义时可给出候选。
 """
 
 from __future__ import annotations
@@ -67,6 +67,7 @@ class Result:
     id: str = ""
     note: str = ""  # weapon：为什么选了这把；equip_set：查询的是哪件装备
     candidates: list[str] = field(default_factory=list)
+    exact: bool = field(default=False, compare=False)  # 同一张卡的相等判断不依赖查找方式
 
 
 class Resolver:
@@ -118,7 +119,7 @@ class Resolver:
         pool = {k: v for k, v in self.keys.items() if v[0] in kinds}
         if query in pool:
             kind, eid = pool[query]
-            return Result(kind=kind, id=eid)
+            return Result(kind=kind, id=eid, exact=True)
         prefixed = {v for k, v in pool.items() if k.startswith(query)} if len(query) >= MIN_PREFIX else set()
         if len(prefixed) == 1:  # 某个名字的开头（“小台”→小台风）比多音字的读音（台 si→祀）更可能是本意
             kind, eid = prefixed.pop()

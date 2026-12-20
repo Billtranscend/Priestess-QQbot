@@ -1,5 +1,6 @@
 """基于 AKEData 的终末地干员 / 武器 / 装备套装查询，附带数据更新通知。
 
+/zmd干员 名字       只查终末地，支持以下各类查询
 /<干员或昵称>       干员卡，例如 /提丰 /plk /小庄（/提丰配装 也行：卡上有配装统计）
 /<干员或昵称>专武   专武卡，例如 /提丰专武
 /<武器或简称>       武器卡，例如 /寒夜幽影 /寒夜
@@ -7,8 +8,7 @@
 /基质 武器或干员名   这把武器的基质去哪个重度能量淤积点刷，一次最多三把
 /资料库更新          （SUPERUSER）立即强制同步数据
 
-查询匹配器排在所有其他指令之后，只有当文字能解析为已知的干员、武器或装备套装时
-才接下这条消息。
+直接发名字时先由 arknights_wiki 处理跨游戏选择，仅命中终末地时由这里接手。
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from typing import Callable
 from nonebot import get_driver, logger, on_command, on_message, require
 from nonebot.adapters.onebot.v11 import Message, MessageEvent
 from nonebot.exception import MatcherException
+from nonebot.matcher import Matcher
 from nonebot.params import CommandArg
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
@@ -43,12 +44,12 @@ from plugins.shared import first_bot, tell_superusers, unprompted_refused, write
 from plugins.strict_command import strict
 
 from . import changes, data, render
-from .lookup import Resolver, Result
+from .lookup import Resolver, Result, normalize
 
 __plugin_meta__ = PluginMetadata(
     name="Endfield wiki",
     description="基于 AKEData 的终末地干员、武器、装备套装资料卡，可按昵称查，有新干员或武器时发通知。",
-    usage="/提丰  /提丰专武  /寒夜幽影",
+    usage="/zmd干员 提丰  /提丰专武  /寒夜幽影",
     type="application",
 )
 
@@ -71,6 +72,9 @@ ESSENCE_NONE = "{name} 没有基质词条（3 星武器装不了基质）"
 ESSENCE_TOO_MANY = "一次最多查 3 把武器"
 ESSENCE_USAGE = "发 /基质 武器名，看这把武器的基质去哪个重度能量淤积点刷。一次最多写 3 把，比如 /基质 寒夜幽影 宏愿；也可以写干员名查他的专武。"
 ESSENCE_NO_DATA = "基质数据还没准备好，请稍后再试"
+ZMD_USAGE = "发 /zmd干员 名字 查终末地的资料，外号也行，比如 /zmd干员 提丰。"
+ZMD_NOT_READY = "终末地的资料还没准备好，请稍后再试"
+ZMD_NOT_FOUND = "没找到叫「{name}」的终末地资料，换个名字或外号试试。"
 LOOKUP_CANDIDATES = "找到多个结果：{names}\n请输入更完整的名字"
 LOOKUP_NO_SIGNATURE = "{name} 没有专属武器"
 LOOKUP_RECOMMENDED = "，推荐武器：{names}"
@@ -150,6 +154,21 @@ async def _cached_image(url: str, name: str) -> str:
 # ── 查询 ───────────────────────────────────────────────────────────────
 
 
+def resolve_query(name: str, operators_only: bool = False) -> tuple[Result, str] | None:
+    """同时返回原查询结果和按钮要用的正式名字。"""
+    loaded = _resolver()
+    if not loaded:
+        return None
+    resolver = loaded[1]
+    if operators_only:
+        result = resolver._find(normalize(name), ("operator",))
+    else:
+        result = resolver.resolve(name)
+    if result is None:
+        return None
+    return result, resolver.labels.get((result.kind, result.id), "")
+
+
 async def _lookup_rule(event: MessageEvent, state: T_State) -> bool:
     text = event.get_plaintext().strip()
     if not text.startswith("/") or len(text) > 30:
@@ -218,13 +237,33 @@ lookup = on_message(rule=_lookup_rule, priority=95, block=True)
 
 
 @lookup.handle()
-async def _(state: T_State) -> None:
+async def _handle_lookup(state: T_State) -> None:
+    await send_result(state["wiki_result"], lookup)
+
+
+zmd_operator = on_command("zmd干员", aliases={"终末地干员"}, rule=strict, priority=5, block=True)
+
+
+@zmd_operator.handle()
+async def _handle_zmd(arg: Message = CommandArg()) -> None:
+    name = arg.extract_plain_text().strip()
+    if not name:
+        await zmd_operator.finish(ZMD_USAGE)
+    found = resolve_query(name)
+    if not found:
+        if _resolver() is None:
+            await zmd_operator.finish(ZMD_NOT_READY)
+        await zmd_operator.finish(ZMD_NOT_FOUND.format(name=re.sub(r"\d{5,}", "<id>", name)))
+    await send_result(found[0], zmd_operator)
+
+
+async def send_result(result: Result, matcher: type[Matcher]) -> None:
+    """直接查名字和指定游戏时共用同一套文字回答和出图处理。"""
     index, _ = _resolver()
-    result = state["wiki_result"]
     version = index.get("version", "")
 
     if message := _lookup_message(index, result):
-        await lookup.finish(message)
+        await matcher.finish(message)
 
     try:
         render.RICH_CSS = await rich_css(index)
@@ -264,7 +303,7 @@ async def _(state: T_State) -> None:
         raise
     except Exception as e:
         logger.warning(f"Endfield wiki render failed: {type(e).__name__}")
-        await lookup.finish(RENDER_FAILED)
+        await matcher.finish(RENDER_FAILED)
 
 
 essence = on_command(ESSENCE_COMMAND, aliases=ESSENCE_ALIASES, rule=strict, priority=5, block=True)

@@ -1,0 +1,203 @@
+"""资料库同步、图片缓存和夜间练度统计。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+from functools import lru_cache
+from pathlib import Path
+
+import httpx
+import nonebot_plugin_localstore as store
+from nonebot import get_driver, logger
+from nonebot.exception import MatcherException
+from nonebot_plugin_apscheduler import scheduler
+from nonebot_plugin_orm import get_session
+from nonebot_plugin_skland.model import Character
+from sqlalchemy import select
+
+from plugins.shared import SSL_CONTEXT, tell_superusers, write_json
+from plugins.skland_activity import status
+
+from . import data, lookup, members
+
+DATA_DIR = store.get_plugin_data_dir()
+INDEX_FILE = DATA_DIR / "index.json"
+IMAGE_DIR = DATA_DIR / "img"
+ALIASES_FILE = Path(__file__).with_name("aliases.json")
+ROSTERS = DATA_DIR / "members.sqlite3"
+STATS = DATA_DIR / "stats.json"
+SYNC_MINUTES = 60
+SYNC_TIMEOUT = 60
+IMAGE_TIMEOUT = 20
+STATS_ZONE = "Asia/Shanghai"
+ALERT_AFTER = 3
+WHO = "Arknights wiki"
+LATEST = "已是最新版本 {version}"
+UPDATED = "已同步 {version}（干员 {count}）"
+FAILED = "同步失败：{reason}"
+ALERT = "明日方舟资料库同步失败（{reason}）。我每 {minutes} 分钟会自动重试，也可以发 /mrfz资料库更新 手动重试。"
+ASSETS = data.BASE + "assets/"
+AVATAR = "char_avatar/{id}.png"
+PROFESSION = "profession_icon/icon_profession_{icon}.png"
+SKILL = "skill_icon/skill_icon_{icon}.png"
+MODULE = "uniequip_direction/{icon}.png"
+_sync_lock = asyncio.Lock()
+_stats_lock = asyncio.Lock()
+_background: set[asyncio.Task] = set()
+_failures = {"count": 0, "alerted": False, "building": False}
+
+
+@lru_cache(maxsize=1)
+def _index(path: Path, mtime: int) -> dict:
+    return json.loads(path.read_text("utf-8"))
+
+
+def index() -> dict | None:
+    if not INDEX_FILE.exists():
+        return None
+    try:
+        return _index(INDEX_FILE, INDEX_FILE.stat().st_mtime_ns)
+    except (ValueError, OSError) as e:
+        logger.warning(f"Arknights wiki index unreadable: {type(e).__name__}")
+        return None
+
+
+@lru_cache(maxsize=1)
+def _resolver(path: Path, mtime: int, aliases: Path, changed: int) -> lookup.Resolver:
+    return lookup.Resolver(_index(path, mtime), json.loads(aliases.read_text("utf-8")))
+
+
+def resolver() -> lookup.Resolver | None:
+    if index() is None:
+        return None
+    return _resolver(INDEX_FILE, INDEX_FILE.stat().st_mtime_ns, ALIASES_FILE, ALIASES_FILE.stat().st_mtime_ns)
+
+
+def _refresh(client: httpx.Client, force: bool) -> str:
+    """下载、解析和原子替换都在线程里完成。"""
+    version = client.get(data.EXCEL + "data_version.txt").raise_for_status().text.strip()
+    if not version:
+        raise ValueError
+    current = index() or {}
+    usable = current.get("operators") and current.get("schema") == data.SCHEMA
+    if not force and usable and current.get("version") == version:
+        return LATEST.format(version=data.version_label(version))
+    _failures["building"] = True
+    built = data.build_index(data.Tables(client))
+    count = len(built["operators"])
+    if not count or count < len(current.get("operators", {})) * 0.8:
+        raise ValueError
+    DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_json(INDEX_FILE, dict(built, version=version), separators=(",", ":"))
+    return UPDATED.format(version=data.version_label(version), count=count)
+
+
+def _download(force: bool) -> str:
+    with httpx.Client(verify=SSL_CONTEXT, timeout=SYNC_TIMEOUT, follow_redirects=True) as client:
+        return _refresh(client, force)
+
+
+async def _sync_failed(error: Exception) -> None:
+    """版本检查连败才提醒，重建失败立即提醒，同一轮只私聊一次。"""
+    _failures["count"] += 1
+    if _failures["alerted"] or (not _failures["building"] and _failures["count"] < ALERT_AFTER):
+        return
+    message = ALERT.format(reason=type(error).__name__, minutes=SYNC_MINUTES)
+    _failures["alerted"] = await tell_superusers(message, WHO)
+
+
+async def sync(force: bool = False) -> str:
+    async with _sync_lock:
+        _failures["building"] = False
+        try:
+            message = await asyncio.to_thread(_download, force)
+        except MatcherException:
+            raise
+        except Exception as e:
+            logger.warning(f"Arknights wiki sync failed: {type(e).__name__}")
+            await _sync_failed(e)
+            return FAILED.format(reason=type(e).__name__)
+        _failures.update(count=0, alerted=False, building=False)
+        return message
+
+
+async def collect(char: Character, answer: dict) -> None:
+    await asyncio.to_thread(members.save, ROSTERS, char.id, answer.get("chars") or [], time.time())
+
+
+status.ARK_READERS.append(collect)
+
+
+def _aggregate(alive: set[int]) -> None:
+    current = index()
+    stats = members.summarize(ROSTERS, alive, time.time(), current["operators"] if current else {})
+    if current:
+        write_json(STATS, stats, separators=(",", ":"))
+
+
+@scheduler.scheduled_job("cron", hour=2, minute=10, timezone=STATS_ZONE, id="arknights_wiki_stats")
+async def aggregate() -> None:
+    async with _stats_lock:
+        try:
+            async with get_session() as session:
+                alive = set(await session.scalars(select(Character.id).where(Character.app_code == "arknights")))
+            await asyncio.to_thread(_aggregate, alive)
+        except MatcherException:
+            raise
+        except Exception as e:
+            logger.warning(f"Arknights wiki aggregation failed: {type(e).__name__}")
+
+
+@scheduler.scheduled_job("interval", minutes=SYNC_MINUTES, id="arknights_wiki_sync")
+async def scheduled_sync() -> None:
+    await sync()
+    if not STATS.exists():
+        await aggregate()
+
+
+@get_driver().on_startup
+async def startup() -> None:
+    async def run() -> None:
+        if not INDEX_FILE.exists() or (index() or {}).get("schema") != data.SCHEMA:
+            await scheduled_sync()
+        elif not STATS.exists():
+            await aggregate()
+
+    task = asyncio.create_task(run())
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+
+
+async def _cached_image(client: httpx.AsyncClient, asset: str) -> str:
+    """同一张图可能有多个请求同时下载，各用自己的临时文件。"""
+    try:
+        if not re.fullmatch(r"[\w-]+/[\w.\[\]-]+\.png", asset):
+            raise ValueError
+        path = IMAGE_DIR / asset
+        if not path.exists():
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            response = await client.get(ASSETS + asset)
+            response.raise_for_status()
+            if not response.content.startswith(b"\x89PNG"):
+                raise ValueError
+            tmp = path.with_name(f"{path.name}.{time.monotonic_ns()}.part")
+            tmp.write_bytes(response.content)
+            tmp.replace(path)
+        return path.as_uri()
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"Arknights wiki image unavailable: {type(e).__name__}")
+        return ""
+
+
+async def images(op: dict) -> dict[str, str]:
+    assets = {"avatar": AVATAR.format(**op), "job": PROFESSION.format(**op)}
+    assets.update({s["id"]: SKILL.format(**s) for s in op["skills"]})
+    assets.update({m["id"]: MODULE.format(**m) for m in op["modules"]})
+    async with httpx.AsyncClient(verify=SSL_CONTEXT, timeout=IMAGE_TIMEOUT, follow_redirects=True) as client:
+        paths = await asyncio.gather(*(_cached_image(client, asset) for asset in assets.values()))
+    return dict(zip(assets, paths))

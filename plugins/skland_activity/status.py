@@ -7,9 +7,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
+from nonebot import logger
+from nonebot.exception import MatcherException
 from nonebot_plugin_skland.api import SklandAPI, SklandLoginAPI
 from nonebot_plugin_skland.exception import LoginException
 from nonebot_plugin_skland.model import Character, SkUser
@@ -20,6 +23,7 @@ from plugins.shared import SSL_CONTEXT
 
 from .tiers import DAY, sanity_spent
 
+ARK_READERS: list[Callable[[Character, dict], Awaitable[None]]] = []
 ARK_INFO_URL = "https://zonai.skland.com/api/v1/game/player/info"
 EF_CARD_URL = "https://zonai.skland.com/web/v1/game/endfield/card/detail"
 
@@ -110,4 +114,14 @@ def status_url(user: SkUser, char: Character) -> str:
 
 
 async def read(user: SkUser, char: Character, now: float) -> Status | None:
-    return parse(char.app_code, await signed_get(status_url(user, char), user), now)
+    data = await signed_get(status_url(user, char), user)
+    result = parse(char.app_code, data, now)
+    if char.app_code == "arknights":
+        for reader in ARK_READERS:
+            try:
+                await reader(char, data)
+            except MatcherException:
+                raise
+            except Exception as e:
+                logger.warning(f"Skland activity reader failed: {type(e).__name__}")
+    return result
