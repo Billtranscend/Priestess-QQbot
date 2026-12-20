@@ -90,6 +90,11 @@ def numbers_named(name: str) -> set[str]:
     return {str(uid) for uid in idmap.numbers_named(name.strip())}
 
 
+def unprompted_groups() -> set[int]:
+    """没拒收过主动消息的活跃群的群号（开着主动发言，或还没主动发过言）：发公告时只发这些群。不联网、不写库。"""
+    return {row["gid"] for row in idmap.groups() if not row["muted_at"]}
+
+
 def bridge_for(bot: QQBot) -> Bridge:
     bridge = bridges.get(bot.self_id)
     if bridge is None:

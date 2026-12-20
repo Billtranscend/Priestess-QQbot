@@ -59,7 +59,7 @@ import json
 import sqlite3
 import sys
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -107,7 +107,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import backup, inactive
+from . import backup, exits, inactive
 from plugins.shared import block_skland, blocked_skland, tell_superusers, write_json
 from plugins.skland_away import AWAY_DAYS, away_owners, days_left, overdue, paused_owners, still_away, superuser_owners
 
@@ -131,8 +131,8 @@ CHECKED_APPS = ("arknights", "endfield")
 GAP = 0.6  # 同一个 worker 两次请求之间的秒数
 # 体检同时检查的账号数。
 WORKERS = 5
-SIGN_WORKERS = 10  # 同时签到的账号数，请求速度由 _pace 控制
-# 森空岛的防火墙按我们发往 /api/v1 的全部请求计数，刷新不单独计：每分钟 347 个持续一分钟未遇拦截，
+SIGN_WORKERS = 10  # 每个出口同时签到的账号数
+# 森空岛的防火墙按来源地址统计发往 /api/v1 的全部请求，刷新不单独计：每分钟 347 个持续一分钟未遇拦截，
 # 一分钟内的第 353 个被拦。留两成多给成员自己的指令。
 API_PER_MINUTE = 270
 BLOCK_SECONDS = 190  # 拦截持续 180 秒
@@ -140,9 +140,10 @@ SLOWEST = 4  # 每次被拦把间隔乘 1.5，最多放宽到原来的这么多�
 BEIJING = timezone(timedelta(hours=8))
 WARM_AT = (23, 40)
 WARM_UNTIL = (0, 4)
-WARM_WORKERS = 10  # 单次刷新慢到两秒也跟得上 _pace
+WARM_WORKERS = 10  # 每个出口单次刷新慢到两秒也跟得上限速
 WARM_SLACK = 1.5  # 按名义用时的一倍半再加一次拦截的时长提前开始：森空岛在零点前变慢、中途被拦一次也刷得完
 SIGN_BLOCKED = "今晚的自动签到被森空岛的防火墙拦了 {blocks} 次，我已经放慢速度，并把没签上的重签了一遍。{left}"
+EXIT_DOWN = "今晚签到有 {n} 个额外出口连不上，这一轮只走了剩下的出口，签到照常，只是慢一些。"
 SIGN_ALL_DONE = "最后都签上了。"
 SIGN_LEFT = "最后还有 {n} 个角色没签上。"
 RECHECK_GAP = 8  # 被拒绝的角色隔多少秒再问第二次
@@ -1241,6 +1242,7 @@ class Pace:
 
 
 _pace = Pace(api=API_PER_MINUTE, refresh=API_PER_MINUTE)  # refresh 道与 api 道同速，只用来数这一轮刷新了几次
+_extra_paces: dict[str, Pace] = {}  # 按地址跨轮保留，预刷新遇到的停顿在签到时仍然有效。
 _paced_by: contextvars.ContextVar[Pace | None] = contextvars.ContextVar("skland_paced_by", default=None)
 
 
@@ -1294,6 +1296,7 @@ def _install_network_retries() -> None:
 
 
 _install_network_retries()
+exits.install()
 
 
 async def _save_tokens(session: AsyncSession, label: str = "Nightly sign-in") -> bool:
@@ -1362,9 +1365,9 @@ class SignRound:
 async def run_daily_sign(*games: str, tell: bool = False) -> SignRound:
     """每晚签到（/全体签到 也用它），不指定游戏时两款一轮签完。
 
-    SIGN_WORKERS 个账号同时签，每个账号用自己的会话，
+    预刷新和签到都按账号 id 分配出口，每个出口最多 SIGN_WORKERS 个账号同时签，每个账号用自己的会话，
     先方舟后终末地，第二款游戏用第一款签到时刚刷新的 token，同一个账号不会被两轮同时刷新；处理完一个账号就保存。
-    _pace 分别限制刷新和 /api/v1 的请求速度，出错或因登录过期以外的原因失败的账号最后重签一遍。
+    每个出口用自己的 Pace 限制包括刷新在内的 /api/v1 请求，出错或因登录过期以外的原因失败的账号最后重签一遍。
     疑似已离开的成员不签。上游的钩子按一款游戏调用，那时只签那一款。
 
     插件在 scoped session 上运行两个任务，而在指令之外，这个会话是整个进程共用的同一个：
@@ -1390,45 +1393,123 @@ async def _sign_accounts(tell: bool = False) -> tuple[list[int], set[int], set[i
     return todo, {key for key, owner in accounts if owner in own}, {key for key, _ in accounts}
 
 
-async def _sign_batch(todo: list[int], games: tuple[str, ...]) -> tuple[list[dict[str, list]], list[int]]:
-    """签一遍，按账号顺序分别留下条目和出错次数。"""
+@dataclass(frozen=True)
+class Exit:
+    address: str | None
+    pace: Pace
+
+
+async def _live_exits() -> tuple[list[Exit], int]:
+    """默认出口不探测，额外出口并行探测后按配置顺序取用。"""
+    live = [Exit(None, _pace)]
+    addresses = exits.extra_addresses()
+    if not addresses:
+        return live, 0
+    reachable = await asyncio.gather(*(exits.reachable(address) for address in addresses))
+    down = 0
+    for address, ok in zip(addresses, reachable):
+        if not ok:
+            logger.warning(f"Skland exits: {address} unreachable, skipped this round")
+            down += 1
+            continue
+        if address not in _extra_paces:
+            _extra_paces[address] = Pace(api=API_PER_MINUTE, refresh=API_PER_MINUTE)
+        live.append(Exit(address, _extra_paces[address]))
+    return live, down
+
+
+def _exit_for(account_id: int, live: list[Exit]) -> Exit:
+    """按账号 id 分配，避免其他账号绑定或解绑时跟着换出口。"""
+    return live[account_id % len(live)]
+
+
+def _exit_queues(todo: list[int], live: list[Exit]) -> dict[Exit, deque[int]]:
+    """排入下标，多个出口并行处理后仍能按原顺序写回。"""
+    queues: dict[Exit, deque[int]] = {route: deque() for route in live}
+    for index, account_id in enumerate(todo):
+        queues[_exit_for(account_id, live)].append(index)
+    return queues
+
+
+async def _run_workers(
+    queues: dict[Exit, deque[int]], limit: int, consume: Callable[[deque[int]], Awaitable[None]],
+) -> None:
+    """只在各自的 worker 任务里同时设置限速器和请求来源。"""
+    async def worker(route: Exit, queue: deque[int]) -> None:
+        _paced_by.set(route.pace)
+        exits.send_from(route.address)
+        await consume(queue)
+
+    await asyncio.gather(*(
+        worker(route, queue) for route, queue in queues.items() for _ in range(min(limit, len(queue)))
+    ))
+
+
+def _exit_suffix(sizes: list[int]) -> str:
+    return f"; exits {'/'.join(map(str, sizes))}" if len(sizes) > 1 else ""
+
+
+@dataclass
+class SignBatch:
+    """一遍的结果和分配情况，paces 在同一轮的两遍之间共享。"""
+
+    signed: list[dict[str, list]]
+    errors: list[int]
+    sizes: list[int]
+    down: int
+    paces: set[Pace]
+
+
+async def _sign_batch(todo: list[int], games: tuple[str, ...], *, paces: set[Pace] | None = None) -> SignBatch:
+    """每遍都重新探测，首遍途中掉线的出口上的账号重签时改走可用出口。"""
+    live, down = await _live_exits()
+    queues = _exit_queues(todo, live)
+    sizes = [len(queue) for queue in queues.values()]
+    # 两遍的出口可能不同，每个限速器只在本轮第一次用到时清统计。
+    if paces is None:
+        paces = set()
+    for route in live:
+        if route.pace not in paces:
+            route.pace.reset()
+            paces.add(route.pace)
     signed: list[dict[str, list]] = [{} for _ in todo]
     errors = [0] * len(todo)
-    queue: asyncio.Queue[int] = asyncio.Queue()
-    for index in range(len(todo)):
-        queue.put_nowait(index)
 
-    async def worker() -> None:
-        _paced_by.set(_pace)
-        while not queue.empty():
-            index = queue.get_nowait()
+    async def consume(queue: deque[int]) -> None:
+        while queue:
+            index = queue.popleft()
             broken = [0]
             signed[index] = await _sign_games(todo[index], games, broken)
             errors[index] = broken[0]
 
-    await asyncio.gather(*(worker() for _ in range(min(SIGN_WORKERS, len(todo)))))
-    return signed, errors
+    await _run_workers(queues, SIGN_WORKERS, consume)
+    return SignBatch(signed, errors, sizes, down, paces)
 
 
-async def _tell_blocked(report: SignRound) -> None:
+async def _tell_blocked(report: SignRound, blocks: int) -> None:
     """拦截只在定时签到结束后汇报一次。"""
     remaining = _other_failures(report.entries) + report.broken
     left = SIGN_LEFT.format(n=remaining) if remaining else SIGN_ALL_DONE
+    await _tell_sign_notice(SIGN_BLOCKED.format(blocks=blocks, left=left), "block")
+
+
+async def _tell_sign_notice(message: str, kind: str) -> None:
     try:
         # 离线或平台拒收时 tell_superusers 自己记 WARNING。
-        await tell_superusers(SIGN_BLOCKED.format(blocks=_pace.blocks, left=left), "Nightly sign-in")
+        await tell_superusers(message, "Nightly sign-in")
     except MatcherException:
         raise
     except Exception as e:
-        logger.warning(f"Nightly sign-in: block notice not sent ({type(e).__name__})")
+        logger.warning(f"Nightly sign-in: {kind} notice not sent ({type(e).__name__})")
 
 
-async def _sign_again(todo: list[int], games: tuple[str, ...], signed: list[dict[str, list]], errors: list[int]) -> int:
+async def _sign_again(todo: list[int], games: tuple[str, ...], batch: SignBatch) -> int:
     """出过错、或因登录过期以外的原因没签上的账号重签一遍，结果并进 signed 和 errors；返回重签的账号数。"""
+    signed, errors = batch.signed, batch.errors
     again = [i for i, result in enumerate(signed) if errors[i] or _other_failures(result)]
     if again:
-        retried, retry_errors = await _sign_batch([todo[i] for i in again], games)
-        for i, result, error in zip(again, retried, retry_errors):
+        retry = await _sign_batch([todo[i] for i in again], games, paces=batch.paces)
+        for i, result, error in zip(again, retry.signed, retry.errors):
             signed[i] = {game: _merge_sign_entries(signed[i].get(game, []), result.get(game, [])) for game in games}
             errors[i] = error
     return len(again)
@@ -1436,15 +1517,15 @@ async def _sign_again(todo: list[int], games: tuple[str, ...], signed: list[dict
 
 async def _sign_round(games: tuple[str, ...], tell: bool) -> SignRound:
     """run_daily_sign 的正文，拿着 _signing 跑。"""
-    _pace.reset()
     loop = asyncio.get_running_loop()
     started = loop.time()
     todo, own, present = await _sign_accounts(tell)
     paused = len(present) - len(todo)
-    signed, errors = await _sign_batch(todo, games)
+    batch = await _sign_batch(todo, games)
+    signed, errors = batch.signed, batch.errors
     again = 0
     try:
-        again = await _sign_again(todo, games, signed, errors)
+        again = await _sign_again(todo, games, batch)
     except MatcherException:
         raise
     except Exception as e:  # 重签只是补救：它自己出错时，第一遍签到的结果照样写下去
@@ -1460,13 +1541,18 @@ async def _sign_round(games: tuple[str, ...], tell: bool) -> SignRound:
             + (f", {report.broken} ended with an error" if last and report.broken else "")
             + (f"; {paused} account(s) of members who seem to have left paused" if paused else "")
         )
+    refreshes = sum(pace.counts["refresh"] for pace in batch.paces)
+    blocks = sum(pace.blocks for pace in batch.paces)
     logger.info(
         f"Nightly sign-in: {len(todo)} accounts in {loop.time() - started:.0f} s, "
-        f"{_pace.counts['refresh']} token refreshes, {_pace.blocks} block(s), {again} account(s) signed again"
+        f"{refreshes} token refreshes, {blocks} block(s), {again} account(s) signed again"
+        f"{_exit_suffix(batch.sizes)}"
     )
     if tell:
-        if _pace.blocks:
-            await _tell_blocked(report)
+        if blocks:
+            await _tell_blocked(report, blocks)
+        if batch.down:
+            await _tell_sign_notice(EXIT_DOWN.format(n=batch.down), "exit")
         try:
             await _tell_own_expiry(own, todo, signed, present)
         except MatcherException:
@@ -1550,6 +1636,7 @@ def _warm_plan(now: datetime, count: int) -> tuple[float, float]:
         until += timedelta(days=1)
     remaining = (until - now).total_seconds()
     # token 实测能用 40 分钟出头，WARM_AT 刷的到签到时约 25 分钟；账号少、用不满这段时间时晚一点再刷。
+    # 各出口同时刷新，count 取账号最多的那个出口的账号数。
     lead = count * 60 / API_PER_MINUTE * WARM_SLACK + BLOCK_SECONDS
     return max(0.0, remaining - lead), remaining
 
@@ -1573,21 +1660,21 @@ async def warm_tokens() -> Counter[str]:
     try:
         loop = asyncio.get_running_loop()
         started = loop.time()
-        if not _signing.locked():  # 不能清掉正在跑的 /全体签到 的统计和降速
-            _pace.reset()
         todo, _, _ = await _sign_accounts()
-        queue: asyncio.Queue[int] = asyncio.Queue()
-        for account_id in todo:
-            queue.put_nowait(account_id)
-        wait, remaining = _warm_plan(datetime.now(BEIJING), len(todo))
+        live, _ = await _live_exits()
+        if not _signing.locked():  # 不能清掉正在跑的 /全体签到 的统计和降速
+            for route in live:
+                route.pace.reset()
+        queues = _exit_queues(todo, live)
+        sizes = [len(queue) for queue in queues.values()]
+        wait, remaining = _warm_plan(datetime.now(BEIJING), max(sizes))
         deadline = loop.time() + remaining
         if todo and wait and not _signing.locked():
             await asyncio.sleep(wait)
 
-        async def worker() -> None:
-            _paced_by.set(_pace)
-            while not queue.empty() and loop.time() < deadline and not _signing.locked():
-                account_id = queue.get_nowait()
+        async def consume(queue: deque[int]) -> None:
+            while queue and loop.time() < deadline and not _signing.locked():
+                account_id = todo[queue.popleft()]
                 try:
                     saved = await _warm_account(account_id)
                 except MatcherException:
@@ -1597,11 +1684,13 @@ async def warm_tokens() -> Counter[str]:
                 if saved is not None:
                     stats["refreshed" if saved else "failed"] += 1
 
-        await asyncio.gather(*(worker() for _ in range(min(WARM_WORKERS, len(todo)))))
-        stats["left"] = queue.qsize()
+        await _run_workers(queues, WARM_WORKERS, consume)
+        stats["left"] = sum(len(queue) for queue in queues.values())
+        blocks = sum(route.pace.blocks for route in live)
         logger.info(
             f"Token warm-up: {stats['refreshed']} refreshed, {stats['failed']} not refreshed, "
-            f"{stats['left']} left for the sign round, {_pace.blocks} block(s), {loop.time() - started:.0f} s"
+            f"{stats['left']} left for the sign round, {blocks} block(s), {loop.time() - started:.0f} s"
+            f"{_exit_suffix(sizes)}"
         )
     except MatcherException:
         raise
