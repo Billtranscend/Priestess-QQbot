@@ -36,6 +36,7 @@ PLATFORM_LABELS = {"bilibili": "B站动态", "bilibili-live": "B站直播", "bil
 UID_PLATFORMS = ("bilibili", "bilibili-live")
 ALL_PLATFORMS = ("全部平台", "全部")
 FILL_UID = ("填写 UID", "UID:", False)
+SPACED_UID = re.compile(r"UID[:：]\s*(\d+)\s*$", re.IGNORECASE)
 ALL_CATEGORIES = "全部"
 ALL_TAGS = ("全部都推", "全部标签")
 CANCEL = ("取消", "取消")
@@ -93,6 +94,17 @@ def _subscriptions(text: str) -> Step | None:
     if len(numbers) > MAX_CHOICES:
         return Step(listing + DELETE_BY_HAND, [], plain=True)
     return Step(listing + DELETE, [(n, n) for n in numbers], plain=True)
+
+
+def tight_uid(payload: dict) -> dict:
+    """成员发来的「UID: 123」改成「UID:123」再转发：平台把按钮的字填进输入框时会在后面补一个空格，Bison 只认紧挨着数字的写法。"""
+    segments = payload.get("message")
+    texts = [seg for seg in segments if seg.get("type") == "text"] if isinstance(segments, list) else []
+    if len(texts) != 1 or not SPACED_UID.fullmatch(str(texts[0]["data"].get("text", "")).strip()):
+        return payload
+    tight = [{**seg, "data": {**seg["data"], "text": SPACED_UID.sub(r"UID:\1", seg["data"]["text"])}} if seg is texts[0] else seg
+             for seg in segments]
+    return {**payload, "message": tight, "raw_message": SPACED_UID.sub(r"UID:\1", str(payload.get("raw_message", "")))}
 
 
 def step_for(text: str, previous: str = "") -> Step | None:

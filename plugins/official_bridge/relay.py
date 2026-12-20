@@ -162,6 +162,7 @@ class Relay:
             current_event.reset(token)
 
     def _forward(self, payload: dict[str, Any], event: Any = None) -> None:
+        payload = bison_steps.tight_uid(payload)
         if isinstance(event, MessageEvent) and getattr(event, "group_id", None):  # 对方很可能就是在回答这条
             self._asked[int(event.group_id)] = (time.monotonic(), event)
             while len(self._asked) > 200:
