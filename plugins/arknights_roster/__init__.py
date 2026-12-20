@@ -42,7 +42,7 @@ from nonebot_plugin_skland.utils.message import send_request_error
 from nonebot_plugin_user import UserSession, get_user
 
 from plugins import ark_theme, ef_theme, quick_buttons
-from plugins.strict_command import CODE_EXPIRED, MENTION_NOT_SEEN, command_ends_cleanly, typed_mention
+from plugins.strict_command import CODE_EXPIRED, MENTION_NOT_SEEN, command_with_mention, typed_mention
 
 from . import operators, rogue  # noqa: F401  加载时注册肉鸽战绩的处理函数
 from .tiles import PAGE_CSS, WIDTH, _avatar, _img, _rarity, _res, _skill_icon, fill_avatars, foot
@@ -228,7 +228,7 @@ def render(card: ArkCard, catalog: dict[str, OperatorCatalogEntry], cards: list[
 
 async def _card_arguments(event: MessageEvent, state: T_State) -> bool:
     """类似 strict_command，但不带空格的 "/mrfz开盒-r 2" 也算数。"""
-    return command_ends_cleanly(event, state, ("-r", "--role"))
+    return command_with_mention(event, state, ("-r", "--role"))
 
 
 roster = on_command(

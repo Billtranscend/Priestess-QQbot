@@ -51,7 +51,7 @@ from pydantic import ValidationError
 
 from plugins import ef_theme
 from plugins.quick_buttons import Rows, page_row, rows_fit, rows_of, send_buttons
-from plugins.strict_command import MENTION_NOT_SEEN, command_ends_cleanly, strict, typed_mention
+from plugins.strict_command import MENTION_NOT_SEEN, command_with_mention, strict, typed_mention
 
 require("nonebot_plugin_skland")
 require("nonebot_plugin_htmlrender")
@@ -291,7 +291,7 @@ GLUED = ("全部", "收藏", "详情", "第", "角色", "-r")  # 可以紧挨着
 
 async def _options_may_touch(event: MessageEvent, state: T_State) -> bool:
     """像 strict_command，但 "/卫3"、"/卫全部" 这样紧挨着指令名的选项也算；"/卫生" 之类不算。"""
-    return command_ends_cleanly(event, state, GLUED, digits=True)
+    return command_with_mention(event, state, GLUED, digits=True)
 
 
 garrison = on_command(

@@ -44,6 +44,7 @@ AVATAR = "char_avatar/{id}.png"
 PROFESSION = "profession_icon/icon_profession_{icon}.png"
 SKILL = "skill_icon/skill_icon_{icon}.png"
 MODULE = "uniequip_direction/{icon}.png"
+_last_resolver: lookup.Resolver | None = None
 _sync_lock = asyncio.Lock()
 _stats_lock = asyncio.Lock()
 _background: set[asyncio.Task] = set()
@@ -71,9 +72,18 @@ def _resolver(path: Path, mtime: int, aliases: Path, changed: int) -> lookup.Res
 
 
 def resolver() -> lookup.Resolver | None:
-    if index() is None:
+    global _last_resolver
+    current = index()
+    if current is None:
         return None
-    return _resolver(INDEX_FILE, INDEX_FILE.stat().st_mtime_ns, ALIASES_FILE, ALIASES_FILE.stat().st_mtime_ns)
+    try:
+        _last_resolver = _resolver(INDEX_FILE, INDEX_FILE.stat().st_mtime_ns,
+                                   ALIASES_FILE, ALIASES_FILE.stat().st_mtime_ns)
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        logger.warning(f"Arknights wiki aliases unavailable: {type(e).__name__}")
+        if _last_resolver is None:
+            _last_resolver = lookup.Resolver(current, {})
+    return _last_resolver
 
 
 def _refresh(client: httpx.Client, force: bool) -> str:
@@ -129,6 +139,13 @@ async def collect(char: Character, answer: dict) -> None:
 
 
 status.ARK_READERS.append(collect)
+
+
+async def forget(roles: set[int]) -> None:
+    """主库提交后清除快照，立即刷新资料卡上的汇总。"""
+    if roles:
+        await asyncio.to_thread(members.forget, ROSTERS, roles)
+        await aggregate()
 
 
 def _aggregate(alive: set[int]) -> None:
@@ -197,7 +214,8 @@ async def _cached_image(client: httpx.AsyncClient, asset: str) -> str:
 async def images(op: dict) -> dict[str, str]:
     assets = {"avatar": AVATAR.format(**op), "job": PROFESSION.format(**op)}
     assets.update({s["id"]: SKILL.format(**s) for s in op["skills"]})
-    assets.update({m["id"]: MODULE.format(**m) for m in op["modules"]})
+    # 图源的文件名一律小写，数据表里个别模组（dec-X、WAH-Y）写成了大小写混排。
+    assets.update({m["id"]: MODULE.format(icon=m["icon"].lower()) for m in op["modules"]})
     async with httpx.AsyncClient(verify=SSL_CONTEXT, timeout=IMAGE_TIMEOUT, follow_redirects=True) as client:
         paths = await asyncio.gather(*(_cached_image(client, asset) for asset in assets.values()))
     return dict(zip(assets, paths))

@@ -47,8 +47,10 @@ def _endfield(name: str, named: bool) -> lookup.Matches:
 
 def _query(name: str, named: bool, ark_only: bool = False) -> lookup.Matches | None:
     resolver = services.resolver()
-    if not resolver and not named:
-        return None
+    if not named:
+        if not resolver or not (ark := resolver.resolve(name)).exact:
+            return None
+        return ark if ark_only else lookup.decide(ark, _endfield(name, False), False)
     ef = lookup.Matches() if ark_only else _endfield(name, named)
     if not resolver:
         return ef if ef.choices else None

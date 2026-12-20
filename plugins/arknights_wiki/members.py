@@ -9,7 +9,13 @@ from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
 
+from nonebot import logger
+from pydantic import TypeAdapter, ValidationError
+
 from .schemas import Owned
+
+TrainingRow = tuple[int, int, int, int, dict[str, int], str, dict[str, int]]
+ROSTER = TypeAdapter(dict[str, TrainingRow])
 
 KEEP_SECONDS = 14 * 86400
 CREATE = """CREATE TABLE IF NOT EXISTS rosters (
@@ -45,10 +51,21 @@ def save(path: Path, role: int, chars: list[dict], now: float) -> None:
     if chars:
         payload = pack(chars)
         with closing(_connect(path)) as db, db:
-            db.execute("INSERT OR REPLACE INTO rosters VALUES (?, ?, ?)", (role, now, payload))
+            db.execute(
+                """INSERT INTO rosters VALUES (?, ?, ?)
+                   ON CONFLICT(role) DO UPDATE SET seen = excluded.seen, roster = excluded.roster
+                   WHERE excluded.seen >= rosters.seen""",
+                (role, now, payload),
+            )
 
 
-def _count(stats: dict, row: list, op: dict) -> None:
+def forget(path: Path, roles: set[int]) -> None:
+    """只删除已解绑角色的快照。"""
+    with closing(_connect(path)) as db, db:
+        db.executemany("DELETE FROM rosters WHERE role = ?", ((role,) for role in roles))
+
+
+def _count(stats: dict, row: TrainingRow, op: dict) -> None:
     phase, level, potential, _, skills, default, modules = row
     stats["owned"] += 1
     at_top = phase == op["maxPhase"]
@@ -68,20 +85,29 @@ def _count(stats: dict, row: list, op: dict) -> None:
 def summarize(path: Path, alive: set[int], now: float, operators: dict) -> dict:
     """先清除解绑、过期角色，再逐行解压统计，避免把所有账号同时放进内存。"""
     result = {"total": 0, "operators": {}}
+    skipped = 0
     with closing(_connect(path)) as db:
         with db:
             db.execute("DELETE FROM rosters WHERE seen < ?", (now - KEEP_SECONDS,))
             stale = {role for role, in db.execute("SELECT role FROM rosters")} - alive
             db.executemany("DELETE FROM rosters WHERE role = ?", ((role,) for role in stale))
         for payload, in db.execute("SELECT roster FROM rosters"):
+            try:
+                # 整份名单先校验，避免后面的干员损坏时前面的已计入汇总。
+                roster = ROSTER.validate_json(zlib.decompress(payload), strict=True)
+            except (zlib.error, TypeError, ValidationError):
+                skipped += 1
+                continue
             result["total"] += 1
-            for cid, row in json.loads(zlib.decompress(payload)).items():
+            for cid, row in roster.items():
                 if cid not in operators:
                     continue
                 stats = result["operators"].setdefault(cid, {
                     "owned": 0, "elite": 0, "maxed": 0, "full": 0, "skills": {}, "modules": {},
                 })
                 _count(stats, row, operators[cid])
+    if skipped:
+        logger.warning(f"Arknights wiki aggregation skipped {skipped} invalid rosters")
     return result
 
 

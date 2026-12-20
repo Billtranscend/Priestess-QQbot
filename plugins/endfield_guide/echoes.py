@@ -10,16 +10,19 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import sys
 import time
 from collections import Counter
 from collections.abc import Mapping
+from copy import deepcopy
 from pathlib import Path
 from urllib.parse import urlencode
 
 import httpx
 from nonebot import logger
-from nonebot_plugin_orm import get_session
+from nonebot.exception import MatcherException
+from nonebot_plugin_orm import AsyncSession, get_session
 from nonebot_plugin_skland.model import Character, SkUser
 from nonebot_plugin_user.models import Bind
 from sqlalchemy import select
@@ -41,7 +44,6 @@ DIFFICULTY_FIELDS = (("normalDungeon", "普通"), ("hardDungeon", "困难"), ("c
 REQUEST_GAP = 2.0  # 同一个 worker 两次请求之间的间隔
 WORKERS = 10  # 每个出口同时拉取的群友数：10 个时森空岛没有变慢，和两款抽卡同步三项同时开也没有限流
 SAVE_SECONDS = 300  # 采集中途隔多久保存一次通关记录：整份约 20 MB，每写一次要卡主线程约 0.3 秒
-COMMIT_TRIES = 4  # 保存 token 时数据库被别的写操作锁住：最多试几次
 CARD_RETRY_PAUSE = 120  # 名片读不了的群友等这一轮跑完、再隔这么久重读一遍：森空岛名片接口出错多是几分钟一阵
 ECHO_SCHEMA = 2  # 2：同一关在多个赛季重复出现时保留最快的通关（1 保留的是最新的）
 OUTAGE_MIN = 20  # 一轮拉取失败的人数超过 max(OUTAGE_MIN, 人数 × OUTAGE_SHARE) 算森空岛故障：失败的群友保留上一轮的记录
@@ -79,6 +81,8 @@ class EchoStore:
         self.optout_file = optout_file
         self.layout_file = layout_file or data_file.with_name("layout.json")
         self.frozen_file = frozen_file or optout_file.with_name("frozen.json")
+        self._frozen_stamp: tuple[int, int, int] | None = None
+        self._frozen_index: dict[str, dict[str, dict]] = {}
         self.lock = asyncio.Lock()  # 通关记录（echoes.json）：全员采集和个人更新一次只能有一个在写
         self.builds_lock = asyncio.Lock()  # 配装（只读名片的那一轮不碰通关记录，所以不占上面那把锁）
         self.collecting = False  # 正在全员采集通关记录（不只是某个人在更新自己）
@@ -147,6 +151,28 @@ class EchoStore:
         except (OSError, ValueError, KeyError) as e:
             _log_once("frozen", f"War Echoes: ignoring frozen.json ({type(e).__name__})", warning=True)
             return {}
+
+    def _frozen_for(self, qq: str) -> dict[str, dict]:
+        """文件变化时才重新校验并建索引，返回独立副本以免个人更新改到缓存。"""
+        # 没有清单也要能马上发现新文件，避免每次 stat 都抛 FileNotFoundError。
+        if self._frozen_stamp is None and not os.access(self.frozen_file, os.F_OK):
+            return {}
+        try:
+            stat = self.frozen_file.stat()
+        except FileNotFoundError:
+            self._frozen_stamp = None
+            self._frozen_index.clear()
+            return {}
+        except OSError as e:
+            _log_once("frozen", f"War Echoes: ignoring frozen.json ({type(e).__name__})", warning=True)
+            return {}
+        stamp = stat.st_mtime_ns, stat.st_size, stat.st_ino
+        if stamp != self._frozen_stamp:
+            index: dict[str, dict[str, dict]] = {}
+            for (member, stage), record in self.frozen().items():
+                index.setdefault(member, {})[stage] = record
+            self._frozen_index, self._frozen_stamp = index, stamp
+        return deepcopy(self._frozen_index.get(qq, {}))
 
     def set_optout(self, qq: str, out: bool) -> None:
         ids = self.optout()
@@ -248,25 +274,25 @@ class EchoStore:
         missed: set[str] = set()  # 这一轮没拉到通关记录的群友：上一轮的记录先留着，这一轮结束时再定
         again: list[tuple[str, int]] = []  # 名片读不了的群友：这一轮跑完再读一遍
 
-        # AsyncSession 不能跨任务共用。每个出口整轮占用 WORKERS 条连接，连接池还要留出其他任务和指令的用量。
+        # 会话只用一位群友，回滚失败也不会把坏事务带给下一位。每个出口至多占 WORKERS 条连接。
         async def worker(address: str | None) -> None:
             nonlocal done, saved
             exits.send_from(address)
-            async with get_session(expire_on_commit=False, autoflush=False) as session:
-                while not queue.empty():
-                    qq, bind_id = queue.get_nowait()
+            while not queue.empty():
+                qq, bind_id = queue.get_nowait()
+                async with get_session(expire_on_commit=False, autoflush=False) as session:
                     skip = await _skip(session, bind_id, _last_read(qq, data, builds, build_members)) if gated and bind_id not in away and qq not in optout else None
                     if skip is not None:
                         stats[skip] += 1
                     elif await self._member(session, qq, bind_id, data, stats, optout, builds, build_members, clears, bind_id in away, again):
                         missed.add(qq)
-                    done += 1
-                    if done % 20 == 0:
-                        logger.info(f"War Echoes collection progress: {done}/{len(binds)} binds, {dict(stats)}")
-                    if clears and time.monotonic() - saved >= SAVE_SECONDS:  # 榜单读的是这个文件：先把目前新拿到的显示出来
-                        saved = time.monotonic()
-                        data["schema"] = ECHO_SCHEMA
-                        self._save(data)
+                done += 1
+                if done % 20 == 0:
+                    logger.info(f"War Echoes collection progress: {done}/{len(binds)} binds, {dict(stats)}")
+                if clears and time.monotonic() - saved >= SAVE_SECONDS:  # 榜单读的是这个文件：先把目前新拿到的显示出来
+                    saved = time.monotonic()
+                    data["schema"] = ECHO_SCHEMA
+                    self._save(data)
 
         finished = False
         try:
@@ -300,6 +326,7 @@ class EchoStore:
             return False
         user, char = selected
         failed = False
+        snapshot = None
         # API 返回错误 code 时不再重试；其他失败（网络、登录）重试一次。仍然失败的群友由 _settle_missed
         # 在这一轮结束时决定：删掉（免得过时的通关记录留在榜单上），或者像森空岛故障时留着上一轮的记录。
         for attempt in range(2 if clears else 0):
@@ -311,38 +338,47 @@ class EchoStore:
                 records.update(_extract_monument(monument["indieHard"]))
                 if not stats["ok"]:  # 对每位群友都一样：每轮取一份就够了
                     self.save_layout(extract_layout(monument["indieHard"]))
-                for (member, stage), record in self.frozen().items():
-                    if member == qq:
-                        records[stage] = record  # 每次从文件新读，不会和别处共用
-                data["members"][qq] = {"ts": time.time(), "records": records}
-                stats["ok"] += 1
+                records.update(self._frozen_for(qq))
+                snapshot = {"ts": time.time(), "records": records}
                 break
+            except MatcherException:
+                raise
             except Exception as e:
                 if isinstance(e, RecordError) or attempt:
                     _count_failure(stats, "", e)
                     failed = True
                     break
                 await asyncio.sleep(REQUEST_GAP * 2)
-        if builds is not None and qq in data["members"] and not failed:
+        card = None
+        if builds is not None and (snapshot is not None or qq in data["members"]) and not failed:
             if clears:
                 await asyncio.sleep(REQUEST_GAP)
-            if isinstance(await self._card(session, qq, bind_id, user, char, build_members, stats, "builds"), RETRYABLE) and again is not None:
+            card = await self._card(session, qq, bind_id, user, char, build_members, stats, "builds")
+        # 先提交刷新的令牌，失败时保留上一轮的快照，不把写库错误算成森空岛故障。
+        if await _commit(session, stats):
+            if snapshot is not None:
+                data["members"][qq] = snapshot
+                stats["ok"] += 1
+            if isinstance(card, dict):
+                build_members[qq] = card
+                stats["builds"] += 1
+            elif isinstance(card, RETRYABLE) and again is not None:
                 again.append((qq, bind_id))
-        # 立刻保存刷新过的 token：如果一个写操作在整轮采集中一直挂着，就会占住 SQLite 的写锁
-        # 好几分钟，导致绑定 / 抽卡记录更新失败。
-        await _commit(session, stats)
         await asyncio.sleep(REQUEST_GAP)
         return failed
 
-    async def _card(self, session, qq: str, bind_id: int, user: SkUser, char: Character, build_members: dict, stats: Counter, what: str) -> Exception | None:
-        """读名片，存下配装和持有名单；失败时保留该群友之前的快照，按 what 计数并返回那个异常。"""
+    async def _card(
+        self, session: AsyncSession, qq: str, bind_id: int, user: SkUser, char: Character, build_members: dict,
+        stats: Counter, what: str,
+    ) -> dict | Exception:
+        """返回待保存的名片快照，读取失败时按 what 计数并返回异常。"""
         try:
             detail = (await _fetch(CARD_URL, user, char)).get("detail") or {}
             rosters = await self._other_rosters(session, bind_id, char, (build_members.get(qq) or {}).get("rosters") or {}, stats)
             rosters[str(char.id)] = role_roster(detail)
-            build_members[qq] = {"ts": time.time(), "chars": extract(detail), "rosters": rosters}
-            stats["builds"] += 1
-            return None
+            return {"ts": time.time(), "chars": extract(detail), "rosters": rosters}
+        except MatcherException:
+            raise
         except Exception as e:
             _count_failure(stats, what, e)
             return e
@@ -356,13 +392,17 @@ class EchoStore:
             queue.put_nowait(item)
 
         async def worker() -> None:
-            async with get_session(expire_on_commit=False, autoflush=False) as session:
-                while not queue.empty():
-                    qq, bind_id = queue.get_nowait()
+            while not queue.empty():
+                qq, bind_id = queue.get_nowait()
+                async with get_session(expire_on_commit=False, autoflush=False) as session:
                     selected = await default_role(session, bind_id)  # 这两分钟里解绑了：不再读
-                    if selected is not None and await self._card(session, qq, bind_id, *selected, build_members, stats, "builds_again") is None:
+                    if selected is None:
+                        continue
+                    card = await self._card(session, qq, bind_id, *selected, build_members, stats, "builds_again")
+                    if await _commit(session, stats) and isinstance(card, dict):
+                        build_members[qq] = card
+                        stats["builds"] += 1
                         stats["builds_recovered"] += 1
-                    await _commit(session, stats)
                     await asyncio.sleep(REQUEST_GAP)
 
         async with asyncio.TaskGroup() as group:
@@ -381,6 +421,8 @@ class EchoStore:
             try:
                 rosters[key] = role_roster((await _fetch(CARD_URL, user, char)).get("detail") or {})
                 stats["other_roles"] += 1
+            except MatcherException:
+                raise
             except Exception as e:
                 _count_failure(stats, "other_roles", e)
                 if key in previous:
@@ -400,6 +442,8 @@ async def _skip(session, bind_id: int, last_read: float | None) -> str | None:
     """活跃档：这一晚不读这个人时返回原因（idle：上次读过之后没在线过；not_due：还没轮到），照读时为 None。定不了时照读。"""
     try:
         verdict = await activity.stored_verdict(session, "endfield", bind_id, last_read)
+    except MatcherException:
+        raise
     except Exception as e:
         logger.warning(f"War Echoes: activity tier unknown, read anyway ({type(e).__name__})")
         return None
@@ -427,24 +471,22 @@ def _log_end(started: float, stats: Counter):
     return end
 
 
-async def _commit(session, stats: Counter) -> None:
-    """保存刷新过的 token；数据库被别的写操作锁住时先等，等不到就放弃（下次会再刷新 token）。
-
-    保存不了都不抛出：异常会停掉所有 worker、结束这一轮，还没轮到的群友这一轮都拉不到。
-    """
-    for attempt in range(1, COMMIT_TRIES + 1):
-        try:
-            await session.commit()
-            return
-        except OperationalError:
-            await session.rollback()
-            if attempt < COMMIT_TRIES:  # 最后一次失败后直接放弃
-                await asyncio.sleep(3 * attempt)
-        except Exception as e:  # 采集途中解绑的账号已经没有这一行
-            await session.rollback()
-            stats[f"commit_{type(e).__name__}"] += 1
-            return
-    stats["commit_locked"] += 1
+async def _commit(session: AsyncSession, stats: Counter) -> bool:
+    """回滚会丢掉本次刷新，不能再提交空事务冒充成功。"""
+    try:
+        await session.commit()
+        return True
+    except MatcherException:
+        raise
+    except Exception as e:
+        stats["commit_locked" if isinstance(e, OperationalError) else f"commit_{type(e).__name__}"] += 1
+    try:
+        await session.rollback()
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"War Echoes rollback failed: {type(e).__name__}")
+    return False
 
 
 async def _settle_missed(data: dict, stats: Counter, missed: set[str], processed: int, finished: bool) -> None:

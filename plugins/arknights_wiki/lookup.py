@@ -69,11 +69,11 @@ class Resolver:
                 self.sounds.setdefault(sound, set()).add(choice)
 
     def resolve(self, name: str, named: bool = False, exact_only: bool = False) -> Matches:
-        """直接发名字时不猜错字，也不列前缀候选。"""
+        """直接发名字时只认精确键。"""
         word = self.normalize(name)
         if word in self.keys:
             return Matches(tuple(sorted(self.keys[word], key=lambda c: c.name)), exact=True)
-        if exact_only or len(word) < (3 if word.isascii() else 2):
+        if not named or exact_only or len(word) < (3 if word.isascii() else 2):
             return Matches()
         prefix = {c for k, choices in self.keys.items() if k.startswith(word) for c in choices}
         if len(prefix) == 1:
@@ -81,13 +81,12 @@ class Resolver:
         sounds = {c for s in self.pinyin(word) for c in self.sounds.get(s, ())}
         if len(sounds) == 1:
             return Matches(tuple(sounds))
-        if named:
-            close = difflib.get_close_matches(word, self.keys, n=len(self.keys) or 1, cutoff=self.cutoff)
-            similar = {c for k in close for c in self.keys[k]}
-            if len(similar) == 1:
-                return Matches(tuple(similar))
-            if 2 <= len(prefix) <= MAX_CANDIDATES:
-                return Matches(tuple(sorted(prefix, key=lambda c: c.name)), candidates=True)
+        close = difflib.get_close_matches(word, self.keys, n=len(self.keys) or 1, cutoff=self.cutoff)
+        similar = {c for k in close for c in self.keys[k]}
+        if len(similar) == 1:
+            return Matches(tuple(similar))
+        if 2 <= len(prefix) <= MAX_CANDIDATES:
+            return Matches(tuple(sorted(prefix, key=lambda c: c.name)), candidates=True)
         return Matches()
 
 
@@ -105,12 +104,13 @@ def endfield(found: tuple[Result, str] | None) -> Matches:
 
 def decide(ark: Matches, ef: Matches, named: bool) -> Matches:
     """先精确，再唯一近似，最后才列候选。直接发名字且只剩终末地时让后面的规则接手。"""
+    if not named and not ark.exact:
+        return Matches()
     exact = ark.exact or ef.exact
     hits = tuple(c for side in (ark, ef) if side.exact == exact and not side.candidates for c in side.choices)
     if hits:
-        if named or any(c.cid for c in hits):
-            return Matches(hits, exact=exact)
-    elif named:
+        return Matches(hits, exact=exact)
+    if named:
         options = (ark.choices + ef.choices)[:MAX_CANDIDATES]
         return Matches(options, candidates=bool(options))
     return Matches()

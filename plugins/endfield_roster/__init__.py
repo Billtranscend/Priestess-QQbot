@@ -25,7 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from plugins import ef_theme
-from plugins.strict_command import MENTION_NOT_SEEN, command_ends_cleanly, typed_mention
+from plugins.strict_command import MENTION_NOT_SEEN, command_with_mention, typed_mention
 
 require("nonebot_plugin_skland")
 require("nonebot_plugin_htmlrender")
@@ -174,7 +174,7 @@ img { display: block; object-fit: contain; }
 
 async def _card_arguments(event: MessageEvent, state: T_State) -> bool:
     """与 strict_command 相同，但不带空格的 "/zmd开盒-r 2" 也算。（"/zmd开盒all" 不算。）"""
-    return command_ends_cleanly(event, state, ("-r", "--role"))
+    return command_with_mention(event, state, ("-r", "--role"))
 
 
 roster = on_command(

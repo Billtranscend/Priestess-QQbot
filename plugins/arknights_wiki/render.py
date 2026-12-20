@@ -7,6 +7,8 @@ from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
+from nonebot import logger
+
 from plugins import ark_theme
 
 from .data import AMIYA, MASTERY, PHASES, STATS, TRIGGER, version_label
@@ -26,7 +28,8 @@ POTENTIAL = "潜能"
 LOGISTICS = "后勤技能"
 TRAIT = "特性"
 SP = "初始 <b>{initial}</b> · 消耗 <b>{cost}</b>"
-DURATION = " · 持续 <b>{seconds:g}</b> 秒"
+SP_SEPARATOR = " · "
+DURATION = "持续 <b>{seconds:g}</b> 秒"
 MEMBERS = "练度统计"
 ACCOUNTS = "统计 {n} 个账号"
 TOO_FEW = "持有这名干员的账号不足 3 个，暂无统计。"
@@ -220,13 +223,15 @@ def _talent(row: dict, colors: dict) -> str:
 
 def _skill(row: dict, colors: dict, images: dict, number: int) -> str:
     labels = _tag(row["level"], blue=True)
-    if row["trigger"] == TRIGGER["PASSIVE"]:
-        labels += _tag(row["trigger"])
-    else:
-        numbers = SP.format(**row)
-        if row["duration"] > 0:
-            numbers += DURATION.format(seconds=row["duration"])
-        labels += _tag(row["recovery"]) + _tag(row["trigger"]) + f'<span class="sp">{numbers}</span>'
+    numbers = []
+    if row["trigger"] != TRIGGER["PASSIVE"]:
+        labels += _tag(row["recovery"])
+        numbers.append(SP.format(**row))
+    labels += _tag(row["trigger"])
+    if row["duration"] > 0:
+        numbers.append(DURATION.format(seconds=row["duration"]))
+    if numbers:
+        labels += f'<span class="sp">{SP_SEPARATOR.join(numbers)}</span>'
     icon = f'<div class="ic">{_image(images, row["id"])}<u>{number}</u></div>'
     return _item(row["name"], labels, f'<div class="ds">{rich(row["text"], colors)}</div>', icon)
 
@@ -298,15 +303,25 @@ def _rates(op: dict, info: dict, key: str) -> str:
 
 def member_section(op: dict, stats: dict) -> str:
     """持有率以所有账号作分母，其余项目只在持有账号中计算。"""
-    total = stats.get("total", 0)
-    if not total:
+    if stats == {}:
         return ""
-    info = stats["operators"].get(op["owner"], {})
-    if info.get("owned", 0) < 3:
-        return _section(MEMBERS, f'<div class="hint">{TOO_FEW}</div>', hot=True)
-    tables = _rates(op, info, "skills") + _rates(op, info, "modules")
-    body = _kpis(op, info, total) + f'<div class="tables">{tables}</div><div class="hint">{NOTE}</div>'
-    return _section(MEMBERS, body, ACCOUNTS.format(n=total), hot=True)
+    try:
+        total = stats["total"]
+        if type(total) is not int or total < 0:
+            raise ValueError
+        if not total:
+            return ""
+        info = stats["operators"].get(op["owner"], {"owned": 0})
+        if type(info["owned"]) is not int or not 0 <= info["owned"] <= total:
+            raise ValueError
+        if info["owned"] < 3:
+            return _section(MEMBERS, f'<div class="hint">{TOO_FEW}</div>', hot=True)
+        tables = _rates(op, info, "skills") + _rates(op, info, "modules")
+        body = _kpis(op, info, total) + f'<div class="tables">{tables}</div><div class="hint">{NOTE}</div>'
+        return _section(MEMBERS, body, ACCOUNTS.format(n=total), hot=True)
+    except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError) as e:
+        logger.warning(f"Arknights wiki statistics unavailable: {type(e).__name__}")
+        return ""
 
 
 def _foot(version: str, with_stats: bool) -> str:

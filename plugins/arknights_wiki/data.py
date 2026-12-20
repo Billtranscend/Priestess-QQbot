@@ -11,7 +11,7 @@ from .schemas import Module, Operator, Skill
 
 BASE = "https://torappu.prts.wiki/"
 EXCEL = BASE + "gamedata/latest/excel/"
-SCHEMA = 2
+SCHEMA = 3
 AMIYA = "char_002_amiya"
 PROFESSION = {
     "PIONEER": "先锋", "WARRIOR": "近卫", "TANK": "重装", "SNIPER": "狙击",
@@ -36,6 +36,7 @@ LEVEL_SEVEN = "等级 7"
 PHASES = ("精英零", "精英一", "精英二")
 INITIAL = "初始"
 LEVEL = "{level} 级"
+TALENT_LEVEL = " {level} 级"
 TRAIT_ADD = "特性追加"
 TRAIT_UPDATE = "特性更新"
 TALENT = "天赋"
@@ -91,8 +92,11 @@ def _talents(groups: list[dict]) -> list[dict]:
         if not (base := [r for r in rows if r["requiredPotentialRank"] == 0]):
             continue
         best = max(base, key=_unlock)
-        talent = {"name": best["name"], "text": describe(best["description"], best),
-                  "phase": PHASES[int(_unlock(best)[0][-1])]}
+        phase, level = _unlock(best)
+        unlock = PHASES[int(phase[-1])]
+        if level > 1:
+            unlock += TALENT_LEVEL.format(level=level)
+        talent = {"name": best["name"], "text": describe(best["description"], best), "phase": unlock}
         higher = [r for r in rows if r["requiredPotentialRank"] and _unlock(r) >= _unlock(best)]
         if higher:
             enhanced = max(higher, key=lambda r: (_unlock(r), r["requiredPotentialRank"]))

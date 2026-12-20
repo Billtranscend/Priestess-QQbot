@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import socket
 import re
 import time
@@ -45,6 +46,7 @@ import httpx
 from nonebot import logger, on_command, require
 from nonebot.adapters import Message
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, MessageEvent, MessageSegment, PrivateMessageEvent
+from nonebot.exception import MatcherException
 from nonebot.matcher import current_event
 from nonebot.params import CommandArg
 from nonebot.permission import SUPERUSER
@@ -640,6 +642,8 @@ async def _import_game(app_code: str, user_id: int, heybox_id: str, session) -> 
         result = await (fetch_overview if app_code == "endfield" else _ark_analysis)(heybox_id)
     except HeyboxLoginExpired:
         return GameImport("failed", LOGIN_LOST)
+    except MatcherException:
+        raise
     except Exception as e:
         logger.warning(f"Heybox fetch ({app_code}) failed: {type(e).__name__}: {str(e).splitlines()[0][:120] if str(e) else ''}")  # Playwright 的调用日志里会出现小黑盒 id（所以只记第一行）
         return GameImport("failed", fetch_failure_text(e))
@@ -969,6 +973,8 @@ ARK_ANALYSIS_PATH = "/game/ark/lottery_analysis"
 OPEN_IN_APP = "https://web.xiaoheihe.cn/open_inapp**"
 LOGIN_URL = "https://login.xiaoheihe.cn/"
 LOGIN_FILE = DATA_DIR / "login" / "state.json"
+LOGIN_LIMITS_FILE = LOGIN_FILE.with_name("cooldowns.json")
+LOGIN_RETRY = 10 * 60  # 登录页没准备好或提醒没送达时，只等十分钟
 LOGIN_COOKIE = "user_pkey"  # 扫码登录成功后才有的 cookie
 OWN_ID_COOKIE = "user_heybox_id"  # 登录的那个小黑盒账号自己的 id
 DEVICE_COOKIE = "x_xhh_tokenid"  # 登录页的设备标识脚本跑完才有，没有它登录接口直接拒绝
@@ -993,8 +999,37 @@ QR_DRAWN = (  # 二维码画好之前是空白的：数一数深色像素
 )
 
 login_cmd = on_command("小黑盒登录", rule=strict, permission=SUPERUSER, priority=5, block=True)
-_login_lost_told = 0.0
-_password_tried = 0.0
+_notice_lock = asyncio.Lock()  # 续期释放导入锁后也会发提醒，等发送结果时不能再发一次
+
+
+def _load_login_limits() -> tuple[float, float]:
+    """只存下次允许提交密码和发送提醒的时间，短暂失败也能跨重启限频。"""
+    try:
+        times = json.loads(LOGIN_LIMITS_FILE.read_text("utf-8"))
+        if not isinstance(times, list) or len(times) != 2 or not all(
+            type(t) in (int, float) and math.isfinite(t) and t >= 0 for t in times
+        ):
+            raise ValueError
+        return times[0], times[1]
+    except FileNotFoundError:
+        return 0.0, 0.0
+    except (OSError, ValueError, OverflowError) as e:
+        logger.warning(f"Heybox login cooldowns unreadable: {type(e).__name__}")
+        return 0.0, 0.0
+
+
+_password_after, _notice_after = _load_login_limits()
+
+
+def _save_login_limits() -> bool:
+    """用同一次原子替换保存两个时间，避免提交密码后重启丢失冷却期。"""
+    try:
+        LOGIN_LIMITS_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_json(LOGIN_LIMITS_FILE, [_password_after, _notice_after])
+        return True
+    except OSError as e:
+        logger.warning(f"Heybox login cooldowns not saved: {type(e).__name__}")
+        return False
 
 
 class HeyboxLoginExpired(Exception):
@@ -1015,7 +1050,7 @@ def _credentials() -> tuple[str, str, str] | None:
     """（区号，手机号，密码）；没放文件或不是三行时为 None。区号写成 +01 也认。"""
     try:
         lines = [line.strip() for line in CREDENTIALS.read_text("utf-8").splitlines() if line.strip()]
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     if len(lines) != 3:
         return None
@@ -1032,11 +1067,12 @@ async def password_login() -> bool:
     """用本机存的账号密码走一次网页的密码登录，成功就存下新登录。
 
     没放账号、刚试过、或者登不上（密码不对、小黑盒要验证码）都返回 False，由调用方提醒超级用户扫码。"""
-    global _password_tried
-    wanted = _credentials()
-    if wanted is None or time.time() - _password_tried < PASSWORD_LOGIN_EVERY:
+    global _password_after
+    if time.time() < _password_after:
         return False
-    _password_tried = time.time()
+    wanted = _credentials()
+    if wanted is None:
+        return False
     area, phone, password = wanted
     state: dict = {}
     try:
@@ -1047,16 +1083,26 @@ async def password_login() -> bool:
             await page.route(f"https://{CDN_HOST}/**", _via(client))
             await page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
             await page.locator(".login-page__tab", has_text="密码登录").click(timeout=15000)
-            for _ in range(20):
-                if any(c.get("name") == DEVICE_COOKIE for c in (await page.context.storage_state())["cookies"]):
+            for second in range(21):
+                if second:
+                    await asyncio.sleep(1)
+                cookies = (await page.context.storage_state())["cookies"]
+                if any(c.get("name") == DEVICE_COOKIE and c.get("value") for c in cookies):
                     break
-                await asyncio.sleep(1)
+            else:
+                _password_after = time.time() + LOGIN_RETRY
+                _save_login_limits()
+                return False
             index = _area_option(await page.locator("#login-phone-field-prefix option").all_inner_texts(), area)
             if index is None:
                 raise ValueError("area code not offered")
             await page.select_option("#login-phone-field-prefix", index=index)
             await page.get_by_placeholder("请输入手机号码").fill(phone)
             await page.get_by_placeholder("请输入密码").fill(password)
+            _password_after = time.time() + PASSWORD_LOGIN_EVERY
+            if not _save_login_limits():
+                _password_after = time.time() + LOGIN_RETRY
+                return False
             await page.locator(".login-password-form__submit").click()
             deadline = time.monotonic() + PASSWORD_LOGIN_WAIT
             while time.monotonic() < deadline and not _login_expires(state):
@@ -1065,22 +1111,30 @@ async def password_login() -> bool:
             if _login_expires(state):
                 await asyncio.sleep(2)  # 让登录后的跳转把 cookie 写完
                 state = await page.context.storage_state()
+        if not _login_expires(state):
+            logger.warning("Heybox password login failed: not accepted")
+            return False
+        await asyncio.to_thread(_save_login, state)
+    except MatcherException:
+        raise
     except Exception as e:  # 只记类型：Playwright 的报错里会带上填进去的内容
         logger.warning(f"Heybox password login failed: {type(e).__name__}")
+        if time.time() >= _password_after:  # 还没提交就出错（登录页没加载出来）：不让每次导入都再开一遍登录页
+            _password_after = time.time() + LOGIN_RETRY
+            _save_login_limits()
         return False
-    if not _login_expires(state):
-        logger.warning("Heybox password login failed: not accepted")
-        return False
-    await asyncio.to_thread(_save_login, state)
     logger.info("Heybox login made again with the stored account")
     return True
 
 
 async def _tell_login_lost() -> None:
-    global _login_lost_told
-    if time.time() - _login_lost_told >= LOGIN_LOST_REPEAT:
-        _login_lost_told = time.time()
-        await tell_superusers(LOGIN_LOST_NOTICE, "Heybox import")
+    global _notice_after
+    async with _notice_lock:
+        if time.time() < _notice_after:
+            return
+        told = await tell_superusers(LOGIN_LOST_NOTICE, "Heybox import")
+        _notice_after = time.time() + (LOGIN_LOST_REPEAT if told else LOGIN_RETRY)
+        _save_login_limits()
 
 
 async def _fetch_ark_once(heybox_id: str) -> dict:
@@ -1171,6 +1225,8 @@ async def _check_tool_login() -> None:
             asked = await _tool_asks_login()
             if asked and await password_login():
                 asked = await _tool_asks_login()
+    except MatcherException:
+        raise
     except Exception as e:
         logger.info(f"Heybox login check skipped: {type(e).__name__}")
         return
@@ -1193,9 +1249,13 @@ async def _renew_daily() -> None:
             logger.warning("Heybox login renewal: the saved login is no longer accepted")
             async with _lock:
                 made = await password_login()
-            if not made:
+            if made:
+                await _check_tool_login()  # 刚用密码登录过：冷却期内不会再提交一次
+            else:
                 await _tell_login_lost()
             return
+        except MatcherException:
+            raise
         except Exception as e:  # 小黑盒的网页没加载出来之类：过一会儿再试
             logger.warning(f"Heybox login renewal attempt {attempt + 1} failed: {type(e).__name__}")
             continue
@@ -1253,8 +1313,9 @@ async def _(event: MessageEvent) -> None:
             await asyncio.to_thread(_save_login, state)
     if not _login_expires(state):
         await login_cmd.finish("没有等到扫码，二维码已失效。需要时再发 /小黑盒登录")
-    global _login_lost_told
-    _login_lost_told = 0.0
+    global _notice_after
+    _notice_after = 0.0
+    _save_login_limits()
     logger.info("Heybox login saved")
     until = datetime.fromtimestamp(_login_expires(state), CN)
     await login_cmd.finish(f"小黑盒登录成功（凭证 {until:%m-%d %H:%M} 到期）。机器人每天早晚自动续期，一般不用再扫码；续不上时会私聊提醒你")

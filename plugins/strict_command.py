@@ -34,9 +34,7 @@ _codes: dict[str, tuple[str, str, str, int | None, float]] = {}  # 编号 → �
 
 
 def command_ends_cleanly(event: Event, state: T_State, glued: tuple[str, ...] = (), digits: bool = False) -> bool:
-    """指令文字后面没有多余的字。glued：可以紧贴指令名的选项开头（小写，比较时不分大小写）；
-    digits：紧贴的数字也算（"/卫3"、"/导入小黑盒12345678"）。紧贴的 @ 总是算：照抄别人的指令时
-    @名字 就贴在指令后面，交给指令去说认不出（typed_mention），而不是没人理。"""
+    """只放行干净结尾和调用方指定的紧贴选项（glued 用小写，digits 允许数字）。"""
     message = event.get_message()
     if not message or message[0].type != "text":
         return True
@@ -45,7 +43,12 @@ def command_ends_cleanly(event: Event, state: T_State, glued: tuple[str, ...] = 
     if not raw or not text.startswith(raw):
         return True
     rest = text[len(raw) :]
-    return not rest or rest[0].isspace() or rest[0] in "@＠" or (digits and rest[0].isdigit()) or rest.lower().startswith(glued)
+    return not rest or rest[0].isspace() or (digits and rest[0].isdigit()) or rest.lower().startswith(glued)
+
+
+def command_with_mention(event: Event, state: T_State, glued: tuple[str, ...] = (), digits: bool = False) -> bool:
+    """只供会用 typed_mention 提醒群友的指令放行紧贴的手打 @。"""
+    return command_ends_cleanly(event, state, ("@", "＠", *glued), digits)
 
 
 async def _command_ends_cleanly(event: Event, state: T_State) -> bool:
@@ -119,7 +122,9 @@ def typed_number(arg: Message) -> bool:
 
 async def _member_or_number(event: Event, state: T_State) -> bool:
     arg = state.get(PREFIX_KEY, {}).get(CMD_ARG_KEY)
-    return command_ends_cleanly(event, state) and arg is not None and (about_member(arg) is not None or about_kind(arg) is not None or typed_number(arg) or typed_mention(arg))
+    return command_with_mention(event, state) and arg is not None and (
+        about_member(arg) is not None or about_kind(arg) is not None or typed_number(arg) or typed_mention(arg)
+    )
 
 
 member_or_number = Rule(_member_or_number)

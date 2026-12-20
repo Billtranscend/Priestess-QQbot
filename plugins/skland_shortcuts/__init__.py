@@ -15,8 +15,9 @@ from nonebot import get_driver, logger, on_command, on_message, require
 from nonebot.adapters import Bot as AnyBot
 from nonebot.adapters import Event
 from nonebot.adapters.onebot.v11 import Bot as OneBotV11Bot
-from nonebot.exception import MockApiException
-from nonebot.matcher import current_event
+from nonebot.exception import IgnoredException, MockApiException
+from nonebot.matcher import Matcher, current_event
+from nonebot.message import run_preprocessor
 from nonebot.permission import SUPERUSER
 from nonebot.typing import T_State
 from nonebot.plugin import PluginMetadata
@@ -29,6 +30,7 @@ from nonebot_plugin_alconna import add_global_extension, command_manager
 from nonebot_plugin_alconna.builtins.extensions.shortcut import (
     SuperUserShortcutExtension,
 )
+from nonebot_plugin_alconna.consts import ALCONNA_RESULT
 from nonebot_plugin_orm import async_scoped_session, get_session
 from nonebot_plugin_user import UserSession
 from nonebot_plugin_skland.commands.arksign import arksign_status_handler
@@ -420,6 +422,31 @@ closed = on_message(rule=_is_closed, priority=0, block=True)
 @closed.handle()
 async def _() -> None:
     logger.info("Skland shortcuts: an upstream command that is not offered was ignored")
+
+
+# 一条指令只走一个上游子指令。/树海肉鸽 garrison 12345 这类写法，上游会把后面的子指令也执行一遍，
+# 而 garrison、efcard、box 这些上游处理函数还认号码：不用 @ 就能看到别人的数据。成员编号又是连着排的。
+NUMBER_ANSWERED = {"rogue"}  # 号码只剩这一个子指令会走到，它自己回一句“要 @ 才能看别人的”
+
+
+def upstream_misuse(arp: Any, superuser: bool) -> str:
+    """这条上游指令要不要整条丢掉：返回原因，放行时为空串。"""
+    asked = set(arp.subcommands)
+    if len(asked) > 1:
+        return "several subcommands"
+    if not superuser and isinstance(arp.query("target"), int) and asked != NUMBER_ANSWERED:
+        return "a typed number as the target"
+    return ""
+
+
+@run_preprocessor
+async def _one_subcommand(matcher: Matcher, event: Event, state: T_State) -> None:
+    arp = getattr(state.get(ALCONNA_RESULT), "result", None)
+    if matcher.plugin_name != "nonebot_plugin_skland" or arp is None:
+        return
+    if reason := upstream_misuse(arp, event.get_user_id() in get_driver().config.superusers):
+        logger.info(f"Skland shortcuts: upstream command dropped ({reason})")
+        raise IgnoredException(reason)
 
 
 def _shortcut_admin_is_protected() -> bool:
