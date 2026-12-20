@@ -21,7 +21,8 @@ from .tiles import PAGE_CSS, TILE_CSS, _avatar, _img, foot, module_label, portra
 OPERATORS_PER_PAGE = 50
 SCALE = 1.25
 QUALITY = 55
-BOX_FILTERS = ("先锋", "近卫", "重装", "狙击", "术师", "医疗", "辅助", "特种", "6星")
+UNOWNED = "未拥有"
+BOX_FILTERS = ("先锋", "近卫", "重装", "狙击", "术师", "医疗", "辅助", "特种", "6星", UNOWNED)
 BOX_TITLE = "**干员** 筛选"
 BOX_COMMAND = "/mrfz开盒"
 ROLE_SUFFIX = " 角色{}"
@@ -33,7 +34,6 @@ NO_OPERATORS = "没有匹配的干员（持有 {}） · {}"
 KICKER = "Rhodes Island · Operator Records"
 PAGE = "PAGE {}/{}"
 COUNT = "共 {} 位干员"
-UNOWNED = "未拥有"
 
 HEADER_CSS = """
 .ak-head { padding-right: 250px; }
