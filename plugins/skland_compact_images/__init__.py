@@ -13,7 +13,7 @@
 render_image_cache 把那里也换成了带缓存的版本（启动时核对，没换上只记警告：缺了缓存只是出图慢些）。
 
 渲染先等到 RENDER_SLOTS 中的一个空位，避免多条指令同时截图耗尽 CPU 而超时。
-/方舟干员、/mrfz开盒 和肉鸽战绩直接用 ef_theme.render_page 出图，不经过这里。
+/mrfz开盒 和肉鸽战绩直接用 ef_theme.render_page 出图，不经过这里。
 """
 
 from __future__ import annotations

@@ -131,7 +131,8 @@ RETIRED_SHORTCUTS = (
     r"(终末地|zmd|ef)查询" + ROLE,
     r"(终末地|zmd|ef)开盒 all",
     r"(终末地|zmd|ef)开盒",
-    # /mrfz开盒（含 卡片、查询）由 plugins.arknights_roster 提供。
+    # /mrfz开盒（含卡片、查询和干员分页）由 plugins.arknights_roster 提供。
+    "方舟干员",
     r"(明日方舟|方舟|mrfz)卡片",
     r"(明日方舟|方舟|mrfz)卡片" + ROLE,
     r"(明日方舟|方舟|mrfz)查询",
@@ -378,13 +379,12 @@ async def _(bot: AnyBot, event: Event) -> None:
 
 # 上游留下、本项目不用的指令：完全不回应（不回答，也不交给上游）。排在上游的 matcher（优先级 1）之前。
 #  - 群友手打的 /sk、/skland 原始写法（每个功能都有中文指令；中文指令和按钮在内部展开成原始写法，不受影响）；
-#  - 对谁都关掉的：不带子指令的 /sk（上游旧角色卡，已由 /mrfz开盒 取代）、--help、garrison（/卫）、
-#    efwar（/战争回响、/回响竞速）、efcard（/zmd开盒）、import（上游按导出链接导入；方舟抽卡由 /导入小黑盒
-#    按小黑盒 ID 导入，plugins.heybox_import）；
+#  - 对谁都关掉的：不带子指令的 /sk 和 box（/mrfz开盒）、--help、garrison（/卫）、efwar（/战争回响、/回响竞速）、
+#    efcard（/zmd开盒）、import（上游按导出链接导入；方舟抽卡由 /导入小黑盒 按小黑盒 ID 导入，plugins.heybox_import）；
 #  - 依赖插件自带的 /user、/bind（把两个账号合并成同一个用户，会共用森空岛绑定）、/argot；
 #  - 只有超级用户能用的维护指令，别人发了也不回应（上游会回一句“仅超管可用”）。
 RAW_UPSTREAM = re.compile(r"^\s*/\s*(?:skland|sk)(?=\s|$)\s*(\S*)", re.I)
-CLOSED_FOR_ALL = ("", "-h", "--help", "garrison", "efwar", "efcard", "import")
+CLOSED_FOR_ALL = ("", "-h", "--help", "garrison", "efwar", "efcard", "box", "import")
 OTHER_UPSTREAM = re.compile(r"^\s*/\s*(?:user|bind|argot)(?=\s|$)", re.I)
 SUPERUSER_ONLY = re.compile(r"^\s*/\s*(?:资源更新|(?:森空岛|skl|skd)?全体角色更新)(?=\s|$)", re.I)
 

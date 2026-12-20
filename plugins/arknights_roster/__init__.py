@@ -1,11 +1,7 @@
-"""明日方舟账号卡（/mrfz开盒 [@用户] [角色序号]）：/zmd开盒 的明日方舟版。
+"""明日方舟账号卡和分页干员练度（/mrfz开盒 [@用户] [筛选词…] [第N页] [角色序号]）。
 
-沿用森空岛插件的绑定查询、token 刷新和明日方舟名片 API，然后把账号概览（理智、任务、剿灭、基建……）、
-助战干员和所有已拥有的干员画成一张图，用游戏自己的终端风格（plugins/ark_theme）。在
-/mrfz开盒 /mrfz卡片 /mrfz查询 这几个名字下替换上游的卡片。
-
-/方舟干员 和肉鸽战绩沿用上游查询，分别由 operators.py 和 rogue.py 出图。
-这些页面共用 tiles.py 的本地干员头像和图标。
+首页显示账号概况、助战、基建和练度最高的一页干员。指定筛选词或页码时只显示干员列表。
+肉鸽战绩由 rogue.py 接管上游指令，和账号卡共用 tiles.py 的本地头像和图标。
 """
 
 from __future__ import annotations
@@ -23,9 +19,6 @@ from nonebot.plugin import PluginMetadata
 from nonebot.rule import Rule
 from nonebot.typing import T_State
 
-from plugins import ark_theme, ef_theme
-from plugins.strict_command import command_ends_cleanly
-
 require("nonebot_plugin_skland")
 require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_user")
@@ -37,36 +30,34 @@ from nonebot_plugin_orm import async_scoped_session
 from nonebot_plugin_skland.api import SklandAPI
 from nonebot_plugin_skland.commands.selection import check_user_character
 from nonebot_plugin_skland.data_source import gacha_table_data
+from nonebot_plugin_skland.exception import RequestException, SklandException
 from nonebot_plugin_skland.model import Character, SkUser
-from nonebot_plugin_skland.schemas import CRED, OperatorCatalogEntry
+from nonebot_plugin_skland.schemas import (
+    CRED, OperatorCard, OperatorCatalog, OperatorCatalogEntry, OperatorRoster, OperatorRosterQuery,
+)
 from nonebot_plugin_skland.schemas.arknights.card import ArkCard
-from nonebot_plugin_skland.schemas.arknights.models.chars import Character as Operator
+from nonebot_plugin_skland.schemas.arknights.models import AssistChar
 from nonebot_plugin_skland.services.auth import refresh_credentials
+from nonebot_plugin_skland.utils.message import send_request_error
 from nonebot_plugin_user import UserSession, get_user
 
-from . import operators, rogue  # noqa: F401  加载插件时注册上游指令的处理函数
-from .tiles import (
-    PAGE_CSS, TILE_CSS, WIDTH, _avatar, _img, _rarity, _res, _skill_icon,
-    fill_avatars, foot, module_label, portrait, skills,
-)
+from plugins import ark_theme, ef_theme, quick_buttons
+from plugins.strict_command import CODE_EXPIRED, command_ends_cleanly
+
+from . import operators, rogue  # noqa: F401  加载时注册肉鸽战绩的处理函数
+from .tiles import PAGE_CSS, WIDTH, _avatar, _img, _rarity, _res, _skill_icon, fill_avatars, foot
 
 __plugin_meta__ = PluginMetadata(
     name="Arknights roster",
-    description="把明日方舟账号的概览、基建和全部干员画成一张图。",
-    usage="/mrfz开盒 [@用户] [角色序号]",
+    description="明日方舟角色卡：账号概况、助战、基建和干员练度",
+    usage="/mrfz开盒 [@用户] [筛选词…] [第N页] [角色序号]",
     type="application",
 )
 
-SCALE = 1.25  # 161 位干员在 1.5x 时为 783 KB；1.25x 格子依然清晰，大小约为七成
-QUALITY = 55
-# 干员多的账号用更密的排列和更低的缩放：往 QQ 上传慢时只有约 30 KB/s，
-# 一张 434 位干员的卡按普通排版有 1838 KB（上传 61 秒）。
-DENSE_FROM = 200  # 干员数
-DENSE_SCALE = 1.0
-DENSE_QUALITY = 50
-ROLE = re.compile(r"(?:-r|--role)\s*(\d+)")
+CARD_FAILED = "角色卡生成失败，请稍后再试"
+TRAINING_ORDER = "练度高的在前"
 
-CSS = PAGE_CSS + """
+CSS = PAGE_CSS + operators.GRID_CSS + """
 /* head: doctor + secretary */
 .ak-head.pl { padding-right: 260px; }
 .ak-head.pl .code b small { font-family: var(--ak-cjk); font-size: 17px; font-weight: 700; letter-spacing: 0; color: var(--ak-blue); }
@@ -110,44 +101,11 @@ CSS = PAGE_CSS + """
 .base b { display: block; font-family: var(--ak-num); font-size: 22px; line-height: 1.15; color: #fff; }
 .base b span { font-family: var(--ak-cjk); font-size: 13px; font-weight: 400; color: var(--ak-faint); }
 
-/* operator wall */
 .stats { display: flex; gap: 8px; padding: 12px 16px 0; }
-.wall { display: grid; grid-template-columns: repeat(10, 1fr); gap: 8px; padding: 12px 16px 16px; }
-""" + TILE_CSS + """.wall.dense { grid-template-columns: repeat(14, 1fr); gap: 6px; }
-.dense .op .pic, .dense .op .pic > img.av, .dense .op .pic > .ph { height: 80px; }
-.dense .op .pic:after { height: 34px; }
-.dense .op .pf { width: 18px; height: 18px; } .dense .op .el, .dense .op .pt { width: 19px; height: 19px; }
-.dense .op .lv { font-size: 20px; } .dense .op .lv small { font-size: 9px; }
-.dense .op .nm { font-size: 12px; padding: 3px 4px 0; }
-.dense .op .ln { padding: 2px 4px 4px; min-height: 20px; gap: 2px; }
-.dense .op .m, .dense .op .md { font-size: 11px; line-height: 14px; padding: 0 3px; }
-.dense .op .sl { font-size: 11px; }
-.op .md { margin-left: auto; font-family: var(--ak-num); font-weight: 700; font-size: 12px; line-height: 16px; padding: 0 4px; color: #111; background: var(--ak-yellow); }
 """
 
 
-def _module(char: Operator, card: ArkCard) -> str:
-    """当前选用的模组若是分支模组（不是初始的证章），返回其类型和等级。"""
-    equip_id = char.defaultEquipId
-    info = card.equipmentInfoMap.get(equip_id) if equip_id else None
-    if not info or info.typeIcon == "original":
-        return ""
-    level = next((e.level for e in char.equip if e.id == equip_id), 1)
-    return module_label(info.typeIcon, level)
-
-
-def _op_tile(char: Operator, card: ArkCard, entry: OperatorCatalogEntry | None) -> str:
-    name = entry.name if entry else card.charInfoMap.get(char.charId).name if char.charId in card.charInfoMap else char.charId
-    mastery = skills([s.specializeLevel for s in char.skills], char.mainSkillLvl) if char.skills else ""
-    module = _module(char, card)
-    return (
-        f'<div class="op">{portrait(char, entry, compact=True)}'
-        f'<div class="nm">{escape(name)}</div>'
-        f'<div class="ln">{mastery}{f"<span class=md>{escape(module)}</span>" if module else ""}</div></div>'
-    )
-
-
-def _assist(char, card: ArkCard, catalog) -> str:
+def _assist(char: AssistChar, card: ArkCard, catalog: dict[str, OperatorCatalogEntry]) -> str:
     entry = catalog.get(char.charId)
     rarity = _rarity(entry)
     name = entry.name if entry else card.charInfoMap[char.charId].name if char.charId in card.charInfoMap else char.charId
@@ -193,11 +151,8 @@ def _base(card: ArkCard, now: float) -> str:
     return "".join(f'<div>{_img(i) if i else ""}<div><small>{a}</small><b>{v}</b></div></div>' for i, a, v in cells)
 
 
-def render(card: ArkCard, catalog: dict, now: float | None = None) -> str:
-    now = now or time.time()
+def _status_tiles(card: ArkCard, now: float) -> str:
     st = card.status
-    chars = sorted(card.chars, key=lambda c: (-_rarity(catalog.get(c.charId)), -c.evolvePhase, -c.level, -c.potentialRank, c.charId))
-    tiles_html = ""
     ap_max = st.ap.max  # 超过上限时（理智药、奖励）存储值才是真实值；上游的 ap_now 会把它截到上限
     ap_now = st.ap.current if st.ap.current >= ap_max else st.ap.ap_now
     ap_note = "已回满" if ap_now >= ap_max or st.ap.completeRecoveryTime <= now else f"{_countdown(st.ap.completeRecoveryTime - now)}后回满"
@@ -215,15 +170,27 @@ def render(card: ArkCard, catalog: dict, now: float | None = None) -> str:
         ("家具", str(max(st.furnitureCnt, card.building.furniture.total)), "已拥有"),
         ("蚀刻章", str(card.medal.total), "已获得"),
     ]
-    tiles_html = "".join(f"<div><small>{a}</small><b>{b}</b><i>{c}</i></div>" for a, b, c in tiles)
+    return "".join(f"<div><small>{a}</small><b>{b}</b><i>{c}</i></div>" for a, b, c in tiles)
 
+
+def _stats(card: ArkCard, catalog: dict[str, OperatorCatalogEntry]) -> str:
     e2 = sum(1 for c in card.chars if c.evolvePhase == 2)
     six = sum(1 for c in card.chars if _rarity(catalog.get(c.charId)) == 6)
     m3 = sum(1 for c in card.chars for s in c.skills if s.specializeLevel == 3)
-    modules = sum(1 for c in card.chars if _module(c, card))
-    stats = (f'<span class="ak-tag b">6★ {six}</span><span class="ak-tag">精英二 {e2}</span>'
-             f'<span class="ak-tag">专精三技能 {m3}</span><span class="ak-tag">已装备模组 {modules}</span>')
+    modules = sum(
+        1 for c in card.chars if c.defaultEquipId
+        and (info := card.equipmentInfoMap.get(c.defaultEquipId)) and info.typeIcon != "original"
+    )
+    return (
+        f'<span class="ak-tag b">6★ {six}</span><span class="ak-tag">精英二 {e2}</span>'
+        f'<span class="ak-tag">专精三技能 {m3}</span><span class="ak-tag">已装备模组 {modules}</span>'
+    )
 
+
+def render(card: ArkCard, catalog: dict[str, OperatorCatalogEntry], cards: list[OperatorCard], total: int) -> str:
+    now = time.time()
+    st = card.status
+    order = TRAINING_ORDER + (" · " + operators.PAGE.format(1, total) if total > 1 else "")
     uid = st.uid[-4:].rjust(len(st.uid), "*") if st.uid else ""
     stage = re.sub(r"^(st|main)_", "", st.mainStageProgress or "")
     stage_text = f" · 主线 {escape(stage)}" if stage else " · 主线已全部通关"
@@ -240,7 +207,7 @@ def render(card: ArkCard, catalog: dict, now: float | None = None) -> str:
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{CSS}</style></head><body class="ak">'
         f"""<div class="ak-head pl"><span class="ak-corner tl"></span><span class="ak-corner br"></span>
-  <div class="code">OPERATORS<b>{len(chars)} <small>位干员</small></b></div>
+  <div class="code">OPERATORS<b>{len(card.chars)} <small>位干员</small></b></div>
   <div class="k">Rhodes Island · Doctor Record</div>
   <div class="who">
     <div class="avatar">{_img(doctor_avatar)}</div>
@@ -249,21 +216,14 @@ def render(card: ArkCard, catalog: dict, now: float | None = None) -> str:
   </div>
   {secretary}
 </div>
-<div class="tiles">{tiles_html}</div>
+<div class="tiles">{_status_tiles(card, now)}</div>
 <div class="ak-sec"><h3>助战干员<small>Support Unit</small></h3><div class="assist">{assists}</div></div>
 <div class="ak-sec"><h3>基建<small>Rhodes Island Base</small></h3><div class="base">{_base(card, now)}</div></div>
-<div class="ak-sec"><h3>干员<small class="cjk">按稀有度、精英化与等级排序</small></h3><div class="stats">{stats}</div>
-<div class="wall{" dense" if len(chars) >= DENSE_FROM else ""}">{"".join(_op_tile(c, card, catalog.get(c.charId)) for c in chars)}</div></div>"""
+<div class="ak-sec"><h3>干员<small class="cjk">{order}</small></h3>
+<div class="stats">{_stats(card, catalog)}</div>{operators.operator_grid(cards)}</div>"""
         + foot(now)
         + "</body></html>"
     )
-
-
-def catalog_by_id() -> dict:
-    catalog = gacha_table_data.operator_catalog
-    if not catalog.entries:
-        catalog = gacha_table_data.load_operator_catalog()
-    return catalog.by_id
 
 
 async def _card_arguments(event: MessageEvent, state: T_State) -> bool:
@@ -280,54 +240,115 @@ roster = on_command(
 )
 
 
-
-
 @refresh_credentials
 async def _fetch_card(user: SkUser, char: Character) -> ArkCard:
     return await SklandAPI.ark_card(CRED(cred=user.cred, token=user.cred_token), char.uid)
 
 
-@roster.handle()
-async def _(event: MessageEvent, user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg()) -> None:
-    at = next((seg.data.get("qq") for seg in event.message if seg.type == "at" and seg.data.get("qq") != "all"), None)
-    target_id = (await get_user(user_session.platform, str(at))).id if at else user_session.user_id
-    role = ROLE.search(arg.extract_plain_text())
-    selected = await check_user_character(target_id, user_session, session, app_code="arknights", role_index=int(role[1]) if role else None)
-    if selected is None:  # 未绑定或没有默认角色：原因已经发出
-        return
-    user, character = selected
-
+async def _keep_tokens(session: async_scoped_session) -> None:
+    """保存途中刷新的 token；数据库忙不算指令失败。"""
     try:
-        card = await _fetch_card(user, character)
-        if not card:
-            await _keep_tokens(session)
-            return
-        await fill_avatars({c.charId for c in card.chars} | {c.charId for c in card.assistChars} | {card.status.secretary.charId})
-        html = render(card, catalog_by_id())
-        dense = len(card.chars) >= DENSE_FROM
-        image = await ef_theme.render_page(html, WIDTH, scale=DENSE_SCALE if dense else SCALE, quality=DENSE_QUALITY if dense else QUALITY)
-        logger.info(f"Arknights roster: {len(card.chars)} operators, {len(image) // 1024} KB")
-        # 标明是谁的卡：查自己的就 @ 本人；查别人的就引用指令，能看出是谁查了谁。
-        about_other = bool(at) and str(at) != event.get_user_id()
-        await UniMessage.image(raw=image).send(at_sender=not about_other, reply_to=about_other)
+        await session.commit()
     except MatcherException:
         raise
     except Exception as e:
-        await _keep_tokens(session)
-        from plugins.skland_shortcuts import rescan_text  # 用到时再取：它在本插件之前加载
-
-        # 查别人的卡时过期的是对方的登录：叫发指令的人去扫码没有用，说要对方扫
-        if rescan := rescan_text(e, own=not at or str(at) == event.get_user_id()):
-            logger.info(f"Arknights roster: login expired ({type(e).__name__})")
-            await roster.finish(rescan)
-        logger.opt(exception=e).warning(f"Arknights roster failed: {type(e).__name__}")
-        await roster.finish("角色卡生成失败，请稍后再试")
-    await _keep_tokens(session)
-
-
-async def _keep_tokens(session) -> None:
-    """保存途中刷新的 token（不管图发没发出去）；数据库忙不算指令失败。"""
-    try:
-        await session.commit()
-    except Exception as e:
         logger.warning(f"Arknights roster: refreshed token not saved ({type(e).__name__})")
+
+
+async def _load_card(
+    selected: tuple[SkUser, Character], session: async_scoped_session, home: bool, own: bool,
+) -> ArkCard | None:
+    try:
+        return await _fetch_card(*selected)
+    except MatcherException:
+        raise
+    except Exception as e:
+        from plugins.skland_shortcuts import rescan_text  # 用到时再取：不依赖插件的加载顺序
+
+        if rescan := rescan_text(e, own=own):
+            await roster.finish(rescan)
+        if not home and isinstance(e, SklandException):
+            await send_request_error(e)
+            return None
+        logger.warning(f"Arknights roster request failed: {type(e).__name__}")
+        await roster.finish(CARD_FAILED if home else operators.OPERATORS_FAILED)
+    finally:
+        await _keep_tokens(session)
+
+
+async def _prepare_avatars(cards: list[OperatorCard], home_card: ArkCard | None) -> None:
+    ids = {c.char_id for c in cards}
+    if home_card is not None:
+        ids.update(c.charId for c in home_card.assistChars)
+        if secretary := home_card.status.secretary:
+            ids.add(secretary.charId)
+    try:
+        await fill_avatars(ids)
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"Arknights operator avatars unavailable: {type(e).__name__}")
+
+
+async def _offer_buttons(request: operators.CardRequest, number: int, total: int, own: bool) -> None:
+    try:
+        title, rows = operators.box_buttons(request, number, total, own)
+        # 无文字兜底：图上已有结果，按钮发不出时不用再补一条消息。
+        if not await quick_buttons.send_buttons(title, rows):
+            logger.warning("Arknights operator buttons not sent")
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"Arknights operator buttons failed: {type(e).__name__}")
+
+
+async def _send_page(
+    card: ArkCard, catalog: OperatorCatalog, query: OperatorRosterQuery, request: operators.CardRequest, own: bool,
+) -> None:
+    try:
+        result = OperatorRoster.build(card.status, catalog, card.chars, query, equipment_map=card.equipmentInfoMap)
+        if not result.cards:
+            message = operators.NO_OPERATORS.format(len(card.chars), result.summary)
+            await UniMessage.text(message).finish(at_sender=own, reply_to=not own)
+        cards, number, total = operators.page_cards(result, request.page)
+        await _prepare_avatars(cards, card if request.home else None)
+        if request.home:
+            html = render(card, catalog.by_id, cards, total)
+        else:
+            html = operators.page_html(result, cards, number, total)
+        image = await ef_theme.render_page(html, WIDTH, height=1, scale=operators.SCALE, quality=operators.QUALITY)
+        await UniMessage.image(raw=image).send(at_sender=own, reply_to=not own)
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"Arknights operator page failed: {type(e).__name__}")
+        message = CARD_FAILED if request.home else operators.OPERATORS_FAILED
+        await UniMessage.text(message).send(at_sender=own, reply_to=not own)
+        return
+    await _offer_buttons(request, number, total, own)
+
+
+@roster.handle()
+async def handle_roster(
+    event: MessageEvent, user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg(),
+) -> None:
+    request = operators.parse_request(event.message, arg)
+    if request is None:
+        await UniMessage.text(CODE_EXPIRED).finish(at_sender=True)
+    try:
+        catalog = gacha_table_data.operator_catalog
+        if not catalog.entries:
+            catalog = gacha_table_data.load_operator_catalog()
+        query = operators.resolve_query(catalog, request.words)
+    except (RequestException, ValueError) as e:
+        await UniMessage.text(str(e)).finish(at_sender=True)
+
+    owner = user_session.user_id
+    target = (await get_user(user_session.platform, request.platform_id)).id if request.platform_id else owner
+    own = target == owner
+    selected = await check_user_character(target, user_session, session, app_code="arknights", role_index=request.role)
+    if selected is None:
+        return
+    card = await _load_card(selected, session, request.home, own)
+    if card is not None:
+        await _send_page(card, catalog, query, request, own)

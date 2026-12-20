@@ -4,35 +4,28 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import dataclass
 from html import escape
 
-from nonebot import logger
-from nonebot.adapters import Bot
-from nonebot.exception import MatcherException
-from nonebot.matcher import current_matcher
-from nonebot_plugin_alconna import At, Match, UniMessage
-from nonebot_plugin_orm import async_scoped_session
-from nonebot_plugin_skland.commands import box
-from nonebot_plugin_skland.commands.selection import check_user_character
-from nonebot_plugin_skland.data_source import gacha_table_data
-from nonebot_plugin_skland.exception import RequestException, SklandException
-from nonebot_plugin_skland.player_data import get_ark_card
+from nonebot.adapters import Message
 from nonebot_plugin_skland.schemas import (
-    OperatorCard, OperatorOwnership, OperatorRoster, OperatorRosterQuery, OperatorSort,
+    OperatorCard, OperatorCatalog, OperatorOwnership, OperatorRoster, OperatorRosterQuery, OperatorSort,
 )
 from nonebot_plugin_skland.schemas.arknights import operator_query
-from nonebot_plugin_skland.utils.message import send_request_error
-from nonebot_plugin_user import UserSession, get_user
 
-from plugins import ark_theme, ef_theme
-from plugins.strict_command import CODE_EXPIRED, member_of
+from plugins import ark_theme, quick_buttons
+from plugins.strict_command import code_for, member_of
 
-from .tiles import PAGE_CSS, TILE_CSS, WIDTH, _avatar, _img, fill_avatars, foot, module_label, portrait, skills
+from .tiles import PAGE_CSS, TILE_CSS, _avatar, _img, foot, module_label, portrait, skills
 
 OPERATORS_PER_PAGE = 50
 SCALE = 1.25
 QUALITY = 55
-BOX_PAGE = "ark_operator_page"
+BOX_FILTERS = ("先锋", "近卫", "重装", "狙击", "术师", "医疗", "辅助", "特种", "6星")
+BOX_TITLE = "**干员** 筛选"
+BOX_COMMAND = "/mrfz开盒"
+ROLE_SUFFIX = " 角色{}"
+ROLE = re.compile(r"(?<!\S)(?:-r|--role)\s*(\d+)(?!\S)", re.I)
 BOX_CODE = "arknights_operators"
 PAGE_WORD = re.compile(r"第\s*(\d+)\s*页")
 OPERATORS_FAILED = "干员列表生成失败，请稍后再试"
@@ -42,11 +35,13 @@ PAGE = "PAGE {}/{}"
 COUNT = "共 {} 位干员"
 UNOWNED = "未拥有"
 
-CSS = PAGE_CSS + TILE_CSS + """
+HEADER_CSS = """
 .ak-head { padding-right: 250px; }
 .ak-head p { font-size: 18px; overflow-wrap: anywhere; }
 .ak-head .code { top: 25px; font-size: 18px; color: var(--ak-blue); }
 .ak-head .code b { font: 700 23px/1.8 var(--ak-cjk); }
+"""
+GRID_CSS = TILE_CSS + """
 .wall { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
 .op { display: grid; grid-template-columns: 122px 1fr; background: var(--ak-panel); }
 .op .pic, .op .pic > img.av, .op .pic > .av.ph { height: 122px; }
@@ -67,6 +62,7 @@ CSS = PAGE_CSS + TILE_CSS + """
 .missing .pic { filter: grayscale(1); opacity: .55; }
 .missing .ak-tag { align-self: flex-start; font-size: 16px; line-height: 24px; }
 """
+CSS = PAGE_CSS + HEADER_CSS + GRID_CSS
 
 
 def split_page(filters: tuple[str, ...]) -> tuple[tuple[str, ...], int | None]:
@@ -99,20 +95,44 @@ def _split_code(filters: tuple[str, ...]) -> tuple[tuple[str, ...], str | None]:
     return tuple(words), code
 
 
-async def _resolve_query(
-    filters: tuple[str, ...],
-    *options: Match[str],
-    sort: Match[str],
-) -> OperatorRosterQuery | None:
-    """沿用上游的筛选冲突提示。"""
-    try:
-        query = box._build_query(Match(filters, bool(filters)), *options, sort)
-    except ValueError as e:
-        await UniMessage.text(str(e)).finish(at_sender=True)
-        return None
+@dataclass(frozen=True)
+class CardRequest:
+    platform_id: str | None
+    role: int | None
+    words: tuple[str, ...]
+    page: int | None
+
+    @property
+    def home(self) -> bool:
+        return not self.words and self.page is None
+
+
+def parse_request(message: Message, arg: Message) -> CardRequest | None:
+    """按原消息取第一个成员，只有没有 @ 时才解析按钮编号；编号无效返回 None。"""
+    at = next(
+        (str(seg.data["qq"]) for seg in message if seg.type == "at" and seg.data.get("qq") not in (None, "all")),
+        None,
+    )
+    text = " ".join(seg.data["text"] for seg in arg if seg.type == "text")
+    role = int(match[1].lstrip("0")[:20] or "0") if (match := ROLE.search(text)) else None
+    words, page = split_page(tuple(ROLE.sub(" ", text).split()))
+    if at is None:
+        words, code = _split_code(words)
+        if code is not None:
+            member = member_of(BOX_CODE, code)
+            if member is None:
+                return None
+            at, saved_role = member
+            if role is None:
+                role = saved_role
+    return CardRequest(at, role, words, page)
+
+
+def resolve_query(catalog: OperatorCatalog, filters: tuple[str, ...]) -> OperatorRosterQuery:
+    query = OperatorRosterQuery.from_input(catalog, filters=filters)
     # 上游会把省略排序和显式实装顺序都解析成 RELEASE，需用同一套分词规则区分。
-    if not sort.available and query.ownership is not OperatorOwnership.UNOWNED:
-        if operator_query._parse_query_tokens(gacha_table_data.operator_catalog, filters).sort is None:
+    if query.ownership is not OperatorOwnership.UNOWNED:
+        if operator_query._parse_query_tokens(catalog, filters).sort is None:
             query.sort = OperatorSort.TRAINING
     return query
 
@@ -144,6 +164,10 @@ def operator_tile(card: OperatorCard) -> str:
     )
 
 
+def operator_grid(cards: list[OperatorCard]) -> str:
+    return f'<div class="wall">{"".join(operator_tile(card) for card in cards)}</div>'
+
+
 def page_html(roster: OperatorRoster, cards: list[OperatorCard], number: int, total: int) -> str:
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{CSS}</style></head>'
@@ -151,122 +175,26 @@ def page_html(roster: OperatorRoster, cards: list[OperatorCard], number: int, to
         f'<div class="code">{PAGE.format(number, total)}<b>{COUNT.format(len(roster.cards))}</b></div>'
         f'<div class="k">{KICKER}</div><h1>{escape(roster.status.name)}</h1>'
         f'<p>{escape(roster.summary)}</p></div>'
-        f'<div class="wall">{"".join(operator_tile(card) for card in cards)}</div>'
+        f'{operator_grid(cards)}'
         f'{foot(time.time())}</body></html>'
     )
 
 
-async def _send_page(
-    roster: OperatorRoster,
-    requested: int | None,
-    words: tuple[str, ...],
-    platform_id: str | None,
-    role_index: int | None,
-) -> None:
-    own = platform_id is None
-    cards, number, total = page_cards(roster, requested)
-    try:
-        await fill_avatars({card.char_id for card in cards})
-    except MatcherException:
-        raise
-    except Exception as e:
-        logger.warning(f"Arknights operator avatars unavailable: {type(e).__name__}")
-
-    try:
-        html = page_html(roster, cards, number, total)
-        image = await ef_theme.render_page(html, WIDTH, height=1, scale=SCALE, quality=QUALITY)
-        await UniMessage.image(raw=image).send(at_sender=own, reply_to=not own)
-    except MatcherException:
-        raise
-    except Exception as e:
-        logger.warning(f"Arknights operator page failed: {type(e).__name__}")
-        await UniMessage.text(OPERATORS_FAILED).send(at_sender=own, reply_to=not own)
-        return
-
-    if (matcher := current_matcher.get(None)) is not None:
-        matcher.state[BOX_PAGE] = (number, total, words, platform_id, role_index)
-
-
-async def box_handler(
-    session: async_scoped_session,
-    user_session: UserSession,
-    target: Match[At | int],
-    filters: Match[tuple[str, ...]],
-    ownership: Match[str],
-    rarities: Match[str],
-    professions: Match[str],
-    branches: Match[str],
-    positions: Match[str],
-    genders: Match[str],
-    factions: Match[str],
-    races: Match[str],
-    potentials: Match[str],
-    name: Match[str],
-    sort: Match[str],
-    bot: Bot,
-    *,
-    role_index: int | None = None,
-) -> None:
-    words, requested = split_page(filters.result if filters.available else ())
-    words, code = (words, None) if target.available else _split_code(words)
-    platform_id = None
-    if code is not None:
-        member = member_of(BOX_CODE, code)
-        if member is None:
-            await UniMessage.text(CODE_EXPIRED).finish(at_sender=True)
-            return
-        platform_id, saved_role = member
-        if role_index is None:
-            role_index = saved_role
-
-    if not gacha_table_data.operator_catalog.entries:
-        try:
-            gacha_table_data.load_operator_catalog()
-        except RequestException as e:
-            await UniMessage.text(str(e)).finish(at_sender=True)
-            return
-
-    query = await _resolve_query(
-        words, ownership, rarities, professions, branches, positions, genders, factions, races,
-        potentials, name, sort=sort,
-    )
-    if query is None:
-        return
-    if platform_id is not None:
-        target_id = (await get_user(user_session.platform, platform_id)).id
+def box_buttons(request: CardRequest, number: int, total: int, own: bool) -> tuple[str, quick_buttons.Rows]:
+    if own or request.platform_id is None:
+        suffix = ROLE_SUFFIX.format(request.role) if request.role is not None else ""
     else:
-        target_id = await box._resolve_target_id(user_session, target)
-        if target.available:
-            platform_id = str(target.result.target if isinstance(target.result, At) else target.result)
-    own = target_id == user_session.user_id
-    selected = await check_user_character(target_id, user_session, session, app_code="arknights", role_index=role_index)
-    if selected is None:
-        return
-    user, ark_character = selected
-
-    try:
-        info = await get_ark_card(user, ark_character)
-    except SklandException as error:
-        await session.commit()
-        await send_request_error(error)
-        return
-    await session.commit()
-    if not info:
-        return
-
-    roster = OperatorRoster.build(
-        status=info.status,
-        catalog=gacha_table_data.operator_catalog,
-        characters=info.chars,
-        query=query,
-        equipment_map=info.equipmentInfoMap,
-    )
-    if not roster.cards:
-        message = NO_OPERATORS.format(len(info.chars), roster.summary)
-        await UniMessage.text(message).finish(at_sender=own, reply_to=not own)
-        return
-
-    await _send_page(roster, requested, words, None if own else platform_id, role_index)
-
-
-box.box_handler = box_handler  # 上游的 skland box 在运行时才导入处理函数
+        # 按钮只能发送纯文字，编号代替 @ 并保留被查人的角色序号。
+        suffix = f" #{code_for(BOX_CODE, request.platform_id, request.role)}"
+    title = BOX_TITLE
+    rows: quick_buttons.Rows = []
+    if total > 1:
+        command = " ".join((BOX_COMMAND, *request.words))
+        rows = quick_buttons.page_row(
+            number, total, lambda i: f"{command} {quick_buttons.PAGE_LABEL.format(i)}{suffix}"
+        )
+        title += quick_buttons.PAGE_POSITION.format(number, total)
+    rows += quick_buttons.rows_of([
+        (word, f"{BOX_COMMAND} {word}{suffix}") for word in BOX_FILTERS if word not in request.words
+    ])
+    return title, rows

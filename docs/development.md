@@ -62,7 +62,7 @@ plugins/
   endfield_wiki/               终末地资料库（AKEData 同步、检索、资料卡）
   endfield_guide/              高难关卡资料、竞速榜、干员统计
   endfield_roster/             终末地角色卡（/zmd开盒）
-  arknights_roster/            明日方舟角色卡（/mrfz开盒）、干员列表（/方舟干员）、肉鸽战绩
+  arknights_roster/            明日方舟角色卡和分页干员列表（/mrfz开盒）、肉鸽战绩
   arknights_recruit/           公开招募计算（/公招）
   arknights_garrison/          卫戍协议战绩（/卫，数据用上游的 GarrisonView，读到的对局存进 history.sqlite3 按整个赛季统计，图自己画）
                                和卫戍榜（每天 10:30 统计，结果在 data/arknights_garrison/board.json）；server.py 是全服统计（/卫戍统计）
@@ -85,7 +85,7 @@ plugins/
   skland_ef_pools/             用 AKEData 的数据生成终末地卡池表；全新部署第一次启动、还没有表时，先用上游从 GitHub 下载的表
   skland_ark_gacha/            明日方舟抽卡记录：按卡池类型看已保存的记录（自己画的明日方舟风格页面）、手动更新、每天自动同步
   skland_bind_sign/            绑定规则和保护、/skl添加账号、绑定后的签到和抽卡同步通知；私聊扫码认回原有绑定
-  skland_buttons/              给上游的肉鸽战绩、/方舟干员、/skl角色 加快捷按钮
+  skland_buttons/              给上游的肉鸽战绩、/skl角色 加快捷按钮
   skland_index_tolerance/      选账号序号时接受「01」和全角数字
   skland_roles.py              取成员默认角色的公共查询
   skland_pools.py              上游没有收录的卡池类型（重构寻访）、游戏卡池页的内容接口地址
