@@ -10,15 +10,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from typing import Any, Callable
 
 from nonebot import logger
 from nonebot.adapters.onebot.v11 import Message, MessageEvent, MessageSegment
 from nonebot.adapters.onebot.v11.exception import ActionFailed
+from nonebot.exception import MatcherException
 from nonebot.matcher import current_event
 
-from .bridge import Bridge, from_relay, lone_pictures
+from . import bison_steps
+from .bridge import BOT_STATE_ASKED, Bridge, as_message, from_relay, lone_pictures, markdown_escaped
 
 MORE_PICTURES = "这条动态共 {n} 张图，我只发了第 1 张，其余的请看上面的详情链接"
 
@@ -67,6 +70,33 @@ def not_forwarded(event: Any) -> bool:
     return isinstance(event, MessageEvent) and event.original_message.extract_plain_text().lstrip().startswith(NOT_FORWARDED)
 
 
+def adds_subscription(event: Any) -> bool:
+    """群里开始添加订阅的那一条。私聊的推送不受群开关影响。"""
+    if not isinstance(event, MessageEvent) or not getattr(event, "group_id", None):
+        return False
+    return re.match(r"/?添加订阅(\s|$)", event.original_message.extract_plain_text().lstrip()) is not None
+
+
+async def _send_step(bridge: Bridge, step: bison_steps.Step, group_id: Any, user_id: Any) -> dict:
+    """直接走桥接的卡片接口，保留消息，不登记为待撤回菜单。"""
+    allowed = None
+    if group_id and step.check_delivery:
+        try:
+            allowed = await bridge.takes_unprompted(bridge._group(group_id))
+        except MatcherException:
+            raise
+        except Exception as e:
+            logger.warning(f"official bridge relay: subscription state unavailable ({type(e).__name__})")
+    width = bison_steps.PER_ROW
+    rows = [step.choices[i : i + width] for i in range(0, len(step.choices), width)]
+    if step.cancel:
+        rows.append([bison_steps.CANCEL])
+    text = step.text_for(allowed)
+    if step.plain:
+        text = markdown_escaped(text)
+    return await bridge.api_send_card(group_id=group_id, user_id=user_id, text=text, rows=rows)
+
+
 class Relay:
     def __init__(self, clients: list[dict[str, Any]], bridge: Callable[[], Bridge | None]) -> None:
         self.clients = [c for c in clients if c.get("url")]
@@ -75,6 +105,7 @@ class Relay:
         self._sockets: dict[str, Any] = {}
         self._pending: set[asyncio.Task] = set()
         self._asked: dict[int, tuple[float, MessageEvent]] = {}  # 群 -> 最近转给对方的一条成员消息（及时间）
+        self._private_platform: dict[int, tuple[float, str]] = {}
 
     @property
     def active(self) -> bool:
@@ -97,10 +128,52 @@ class Relay:
         if not_forwarded(event):
             logger.info("official bridge relay: an /echo not forwarded")
             return
+        if adds_subscription(event):
+            self._spawn(self._forward_if_pushable(payload, event))
+            return
+        self._forward(payload, event)
+
+    async def _forward_if_pushable(self, payload: dict[str, Any], event: MessageEvent) -> None:
+        """没开主动发言的群先不让添加：成员填完四步才发现一条推送也收不到。查不到开关时照常转发。"""
+        bridge, allowed = self._bridge(), None
+        if bridge is not None:
+            try:
+                allowed = await bridge.takes_unprompted(bridge._group(event.group_id), BOT_STATE_ASKED)
+            except MatcherException:
+                raise
+            except Exception as e:
+                logger.warning(f"official bridge relay: subscription state unavailable ({type(e).__name__})")
+        if allowed is not False:
+            self._forward(payload, event)
+            return
+        logger.info(f"official bridge relay: group {event.group_id} cannot take pushes, subscription not started")
+        token = current_event.set(event)  # 挂在成员这条消息上回复，没开开关的群也收得到
+        try:
+            await bridge.api_send_card(group_id=event.group_id, text=bison_steps.SWITCH_OFF_CARD, rows=[[bison_steps.SWITCHED_ON]])
+        except MatcherException:
+            raise
+        except Exception as e:
+            logger.info(f"official bridge relay: switch hint card not sent ({type(e).__name__}), sending text")
+            try:
+                await bridge.adapter._call_api(bridge.bot, "send_group_msg", group_id=event.group_id, message=bison_steps.SWITCH_OFF_TEXT)
+            except Exception as e:
+                logger.warning(f"official bridge relay: switch hint not sent ({type(e).__name__})")
+        finally:
+            current_event.reset(token)
+
+    def _forward(self, payload: dict[str, Any], event: Any = None) -> None:
         if isinstance(event, MessageEvent) and getattr(event, "group_id", None):  # 对方很可能就是在回答这条
             self._asked[int(event.group_id)] = (time.monotonic(), event)
             while len(self._asked) > 200:
                 self._asked.pop(next(iter(self._asked)))
+        elif isinstance(event, MessageEvent) and event.message_type == "private":
+            # 私聊没有群回复上下文，只需记住会改变下一步提示的平台，不保存私聊原文。
+            self._private_platform.pop(event.user_id, None)
+            platform = event.original_message.extract_plain_text().strip()
+            if platform in bison_steps.UID_PLATFORMS:
+                self._private_platform[event.user_id] = (time.monotonic(), platform)
+                if len(self._private_platform) > 200:
+                    self._private_platform.pop(next(iter(self._private_platform)))
         for socket in list(self._sockets.values()):
             self._spawn(self._send(socket, payload))
 
@@ -115,6 +188,41 @@ class Relay:
             await socket.send(json.dumps(payload, ensure_ascii=False, default=plain))
         except Exception as e:
             logger.debug(f"official bridge relay: frame not sent ({type(e).__name__})")
+
+    async def _subscription(
+        self, bridge: Bridge, action: str, params: dict[str, Any], question: MessageEvent | None
+    ) -> dict | None:
+        """只替换纯文字订阅回复，其他消息和发卡失败的回复都交回原调用。"""
+        if action not in ("send_msg", "send_group_msg", "send_private_msg"):
+            return None
+        group_id, user_id = params.get("group_id"), params.get("user_id")
+        if action == "send_private_msg" or (action == "send_msg" and params.get("message_type") == "private"):
+            group_id = None
+        elif not group_id and (action == "send_group_msg" or params.get("message_type") is not None):
+            return None
+        try:
+            message = as_message(params.get("message"))
+        except (TypeError, ValueError):
+            return None
+        if any(seg.type != "text" or not isinstance(seg.data.get("text"), str) for seg in message):
+            return None
+        previous = ""
+        if group_id and question is not None:
+            previous = question.original_message.extract_plain_text()
+        elif not group_id and str(user_id).isdecimal():
+            choice = self._private_platform.get(int(user_id))
+            if choice and time.monotonic() - choice[0] < ANSWER_WINDOW:
+                previous = choice[1]
+        step = bison_steps.step_for(message.extract_plain_text(), previous)
+        if step is None:
+            return None
+        try:
+            return await _send_step(bridge, step, group_id, user_id)
+        except MatcherException:
+            raise
+        except Exception as e:
+            logger.warning(f"official bridge relay: subscription card not sent ({type(e).__name__})")
+            return None
 
     async def _answer(self, socket: Any, frame: dict[str, Any]) -> None:
         bridge = self._bridge()
@@ -132,10 +240,13 @@ class Relay:
             # 不让主动发言的群就收不到。刚转过去的那条成员消息还新鲜，就当作在回答它（挂在它上面回复），
             # 但不点名他：同一时间到的也可能是和他无关的推送（from_relay）。
             asked = self._asked.get(int(params.get("group_id") or 0)) if action.startswith("send_") else None
-            token = current_event.set(asked[1]) if asked and time.monotonic() - asked[0] < ANSWER_WINDOW else None
+            question = asked[1] if asked and time.monotonic() - asked[0] < ANSWER_WINDOW else None
+            token = current_event.set(question) if question is not None else None
             relayed = from_relay.set(True)
             try:
-                data = await bridge.adapter._call_api(bridge.bot, action, **params)
+                data = await self._subscription(bridge, action, params, question)
+                if data is None:
+                    data = await bridge.adapter._call_api(bridge.bot, action, **params)
             finally:
                 from_relay.reset(relayed)
                 if token is not None:

@@ -138,6 +138,7 @@ SIGN_WORKERS = 10  # 每个出口同时签到的账号数
 API_PER_MINUTE = 270
 BLOCK_SECONDS = 190  # 拦截持续 180 秒
 SLOWEST = 4  # 每次被拦把间隔乘 1.5，最多放宽到原来的这么多倍
+STUCK_BLOCKS = 3  # 连着被拦这么多次、中间没有一个请求得到答复，这个出口这一轮就不再领账号
 BEIJING = timezone(timedelta(hours=8))
 WARM_AT = (23, 40)
 WARM_UNTIL = (0, 4)
@@ -1185,14 +1186,6 @@ def _report_network(bound, attempts: int):
     return wrapper
 
 
-# 二维码循环每两秒轮询一次 get_scan_status，它把 RequestException 当作“还没扫码”。
-for _name, _attempts in (("get_scan", 3), ("get_scan_status", 1), ("get_token_by_scan_code", 3), ("get_grant_code", 3),
-                         ("get_cred", 3), ("get_role_token_by_uid", 3), ("get_ak_cookie", 3)):
-    _method = getattr(SklandLoginAPI, _name)
-    if not getattr(_method, "_network_reported", False):
-        setattr(SklandLoginAPI, _name, staticmethod(_report_network(_method, _attempts)))
-
-
 # ── 每晚签到 ─────────────────────────────────────────────────────
 
 
@@ -1212,6 +1205,7 @@ class Pace:
         self._factor = 1.0
         self.counts.clear()
         self.blocks = 0
+        self._streak = 0
 
     def refused(self) -> None:
         """同一次拦截可能有好几个在途的请求陆续被拒，只算一次。"""
@@ -1219,8 +1213,17 @@ class Pace:
         if now < self._until:
             return
         self.blocks += 1
+        self._streak += 1
         self._until = now + BLOCK_SECONDS
         self._factor = min(SLOWEST, self._factor * 1.5)
+
+    def answered(self) -> None:
+        self._streak = 0
+
+    @property
+    def stuck(self) -> bool:
+        """每次只放过去几个请求就又停三分钟，剩下的账号要排上几个小时。"""
+        return self._streak >= STUCK_BLOCKS
 
     async def take(self, *lanes: str) -> None:
         """一次占齐需要的道，先排好放行时刻再让出执行权。"""
@@ -1260,6 +1263,10 @@ def _gateway_page(e: Exception) -> bool:
     return False
 
 
+def _network_failure(e: Exception) -> bool:
+    return isinstance(e, httpx.HTTPError) or isinstance(e.__cause__ or e.__context__, httpx.HTTPError)
+
+
 def _paced(bound: Callable[..., Awaitable[Any]], *lanes: str) -> Callable[..., Awaitable[Any]]:
     """只在全员任务的 worker 里限速，每次网络重试都要重新排队。"""
     @functools.wraps(bound)
@@ -1269,18 +1276,23 @@ def _paced(bound: Callable[..., Awaitable[Any]], *lanes: str) -> Callable[..., A
             return await bound(*args, **kwargs)
         await pace.take(*lanes)
         try:
-            return await bound(*args, **kwargs)
+            result = await bound(*args, **kwargs)
         except Exception as e:
             if _gateway_page(e):
                 pace.refused()
+            elif not _network_failure(e):  # 重复签到、登录过期也是平台的答复
+                pace.answered()
             raise
+        pace.answered()
+        return result
 
     return wrapper
 
 
 def _install_network_retries() -> None:
     """上游方法只包一次，/web/v1 的终末地签到不占 /api/v1 的额度。"""
-    lanes = {"ark_sign": ("api",), "refresh_token": ("api", "refresh")}
+    # cred 失效后拿 access token 完整换一次，发的也是 /api/v1。
+    lanes = {"ark_sign": ("api",), "refresh_token": ("api", "refresh"), "get_cred": ("api",)}
     for owner, name in (
         (SklandAPI, "ark_sign"), (SklandAPI, "endfield_sign"), (SklandLoginAPI, "refresh_token"),
         (SklandAPI, "get_binding"), (SklandAPI, "get_user_ID"),  # 绑定过程中和卡片都会读取
@@ -1294,6 +1306,14 @@ def _install_network_retries() -> None:
             if name in lanes:
                 method = _paced(method, *lanes[name])
             setattr(owner, name, staticmethod(_retry_network(method)))
+    # 二维码循环每两秒轮询一次 get_scan_status，它把 RequestException 当作“还没扫码”。
+    for name, attempts in (("get_scan", 3), ("get_scan_status", 1), ("get_token_by_scan_code", 3), ("get_grant_code", 3),
+                           ("get_cred", 3), ("get_role_token_by_uid", 3), ("get_ak_cookie", 3)):
+        method = getattr(SklandLoginAPI, name)
+        if not getattr(method, "_network_reported", False):
+            if name in lanes:
+                method = _paced(method, *lanes[name])
+            setattr(SklandLoginAPI, name, staticmethod(_report_network(method, attempts)))
 
 
 _install_network_retries()
@@ -1456,10 +1476,8 @@ class SignBatch:
 
 
 async def _sign_batch(todo: list[int], games: tuple[str, ...], *, paces: set[Pace] | None = None) -> SignBatch:
-    """每遍都重新探测，首遍途中掉线的出口上的账号重签时改走可用出口。"""
+    """每遍都重新探测，首遍途中掉线或一直被拦的出口上的账号重签时改走可用出口。"""
     live, down = await _live_exits()
-    queues = _exit_queues(todo, live)
-    sizes = [len(queue) for queue in queues.values()]
     # 两遍的出口可能不同，每个限速器只在本轮第一次用到时清统计。
     if paces is None:
         paces = set()
@@ -1467,17 +1485,26 @@ async def _sign_batch(todo: list[int], games: tuple[str, ...], *, paces: set[Pac
         if route.pace not in paces:
             route.pace.reset()
             paces.add(route.pace)
+    live = [route for route in live if not route.pace.stuck] or live
+    queues = _exit_queues(todo, live)
+    sizes = [len(queue) for queue in queues.values()]
     signed: list[dict[str, list]] = [{} for _ in todo]
     errors = [0] * len(todo)
 
     async def consume(queue: deque[int]) -> None:
-        while queue:
+        pace = _paced_by.get()
+        while queue and not pace.stuck:
             index = queue.popleft()
             broken = [0]
             signed[index] = await _sign_games(todo[index], games, broken)
             errors[index] = broken[0]
 
     await _run_workers(queues, SIGN_WORKERS, consume)
+    left = [index for queue in queues.values() for index in queue]
+    for index in left:  # 记成出错，重签那一遍才会带上它们
+        errors[index] = 1
+    if left:
+        logger.warning(f"Nightly sign-in: an exit kept being blocked, {len(left)} account(s) not reached in this pass")
     return SignBatch(signed, errors, sizes, down, paces)
 
 
@@ -1668,7 +1695,8 @@ async def warm_tokens() -> Counter[str]:
             await asyncio.sleep(wait)
 
         async def consume(queue: deque[int]) -> None:
-            while queue and loop.time() < deadline and not _signing.locked():
+            pace = _paced_by.get()
+            while queue and loop.time() < deadline and not _signing.locked() and not pace.stuck:
                 account_id = todo[queue.popleft()]
                 try:
                     saved = await _warm_account(account_id)

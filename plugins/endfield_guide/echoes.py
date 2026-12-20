@@ -430,7 +430,7 @@ def _log_end(started: float, stats: Counter):
 async def _commit(session, stats: Counter) -> None:
     """保存刷新过的 token；数据库被别的写操作锁住时先等，等不到就放弃（下次会再刷新 token）。
 
-    被锁时不抛出：异常会停掉所有 worker、结束这一轮，还没轮到的群友这一轮都拉不到。
+    保存不了都不抛出：异常会停掉所有 worker、结束这一轮，还没轮到的群友这一轮都拉不到。
     """
     for attempt in range(1, COMMIT_TRIES + 1):
         try:
@@ -440,6 +440,10 @@ async def _commit(session, stats: Counter) -> None:
             await session.rollback()
             if attempt < COMMIT_TRIES:  # 最后一次失败后直接放弃
                 await asyncio.sleep(3 * attempt)
+        except Exception as e:  # 采集途中解绑的账号已经没有这一行
+            await session.rollback()
+            stats[f"commit_{type(e).__name__}"] += 1
+            return
     stats["commit_locked"] += 1
 
 

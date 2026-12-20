@@ -22,7 +22,7 @@ from nonebot.typing import T_State
 
 MEMBER_ROLE = re.compile(r"(?:-r\s*(\d+))?")  # "角色2" 已由 command_tolerance 换成 "-r 2"
 TYPED_NUMBER = re.compile(r"\d{5,}")
-TYPED_MENTION = re.compile(r"@\S")
+TYPED_MENTION = re.compile(r"[@＠]")  # 半角、全角都算，后面有没有空格都算：指令的参数里本来就没有带 @ 的
 MENTION_NOT_SEEN = "无法识别 @ 的是谁，请输入 @ 后从成员列表里点选群友，手打或复制的名字我认不出来。"
 AT_TO_VIEW = "看群友的记录请 @ 对方（不能直接写号码）"
 CODE_EXPIRED = "按钮已过期，请重新 @ 对方查一次"
@@ -35,7 +35,8 @@ _codes: dict[str, tuple[str, str, str, int | None, float]] = {}  # 编号 → �
 
 def command_ends_cleanly(event: Event, state: T_State, glued: tuple[str, ...] = (), digits: bool = False) -> bool:
     """指令文字后面没有多余的字。glued：可以紧贴指令名的选项开头（小写，比较时不分大小写）；
-    digits：紧贴的数字也算（"/卫3"、"/导入小黑盒12345678"）。"""
+    digits：紧贴的数字也算（"/卫3"、"/导入小黑盒12345678"）。紧贴的 @ 总是算：照抄别人的指令时
+    @名字 就贴在指令后面，交给指令去说认不出（typed_mention），而不是没人理。"""
     message = event.get_message()
     if not message or message[0].type != "text":
         return True
@@ -44,7 +45,7 @@ def command_ends_cleanly(event: Event, state: T_State, glued: tuple[str, ...] = 
     if not raw or not text.startswith(raw):
         return True
     rest = text[len(raw) :]
-    return not rest or rest[0].isspace() or (digits and rest[0].isdigit()) or rest.lower().startswith(glued)
+    return not rest or rest[0].isspace() or rest[0] in "@＠" or (digits and rest[0].isdigit()) or rest.lower().startswith(glued)
 
 
 async def _command_ends_cleanly(event: Event, state: T_State) -> bool:
@@ -106,7 +107,7 @@ def member_of(game: str, code: str) -> tuple[str, int | None] | None:
 
 
 def typed_mention(arg: Message) -> bool:
-    """指令后面有打出来的 @名字，却没有真 @ 到人。真 @ 是单独的一段，不在文字里：只剩文字的 @ 认不出是谁，不能当成查自己。"""
+    """指令后面有打出来的 @（半角或全角），却没有真 @ 到人。真 @ 是单独的一段，不在文字里：只剩文字的 @ 认不出是谁，不能当成查自己。"""
     real = any(seg.type == "at" and seg.data.get("qq") not in (None, "all") for seg in arg)
     return not real and bool(TYPED_MENTION.search(arg.extract_plain_text()))
 

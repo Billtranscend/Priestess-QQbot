@@ -316,11 +316,13 @@ def _page_buttons(number: int, total: int, *, favored: bool, role: str = "") -> 
     return page_row(number, total, lambda i: f"{prefix} 第{i}页")
 
 
-def _detail_menu(view: GarrisonView, page: int, *, favored: bool, role: str = "") -> tuple[str, Rows, str]:
+def _detail_menu(view: GarrisonView, page: int, *, favored: bool, role: str = "", other: bool = False) -> tuple[str, Rows, str]:
     """「单局详情」的下一级：和全部记录同样分页。按钮是每局的编号和策略，最后一行翻页；
     叠了层的盟约放不进按钮，写在上方的文字里，一局一行（行首不能是 #，QQ 会当成标题）。
     返回 (文字, 按钮, 按钮发不出时的文字菜单：同样的各局，不用 markdown，末尾写明怎么选、怎么翻页)；
-    没有对局时按钮为空，文字是一句说明。"""
+    没有对局时按钮为空，文字是一句说明。
+    other：列的是群友的对局。按钮点了是以点的人自己的名义发指令，带不上被看的人，所以不给按钮，
+    文字菜单里写明要 @ 对方。"""
     size = render.PAGE_RECORDS
     total = max(1, -(-len(view.records) // size))
     page = min(max(page, 1), total)
@@ -338,9 +340,13 @@ def _detail_menu(view: GarrisonView, page: int, *, favored: bool, role: str = ""
     turns = [("上一页", f"{prefix} 详情 第{page - 1}页")] if page > 1 else []
     turns += [("下一页", f"{prefix} 详情 第{page + 1}页")] if page < total else []
     how = f"发送 {prefix} 加编号查看，例如 {prefix} {games[0].index}" + ("；" + "，".join(f"{label} {command}" for label, command in turns) if turns else "")
+    if other:
+        mention = f"{prefix} @对方"
+        how = f"看其中一局请 @ 对方并加上编号，例如 {mention} {games[0].index}" + (
+            "；" + "，".join(f"{label} {command.replace(prefix, mention, 1)}" for label, command in turns) if turns else "")
     text = "\n".join([head] + [f"{number} **{name}**：{bonds}" for number, name, bonds in lines])
     words = "\n".join([head] + [f"{number} {name}：{bonds}" for number, name, bonds in lines] + [how])
-    return text, rows_of(buttons, 2) + ([turns] if turns else []), words
+    return text, [] if other else rows_of(buttons, 2) + ([turns] if turns else []), words
 
 
 def _next_steps(view: GarrisonView, *, favored: bool, role: str, show_all: bool, page: int | None = None, total: int = 1) -> tuple[str, Rows]:
@@ -388,9 +394,9 @@ async def answer(event: MessageEvent, user_session: UserSession, session: async_
         if not view.records and not sum(m.total for m in view.modes):
             await garrison.finish(("对方" if about_other else "") + f"还没有{season_title()}的记录", at_sender=not about_other)
         if menu:
-            text, rows, words = _detail_menu(view, page_number or 1, favored=favored, role=role)
-            if not rows:  # 没有可选的对局：只是一句回答，不是菜单
-                await garrison.finish(text)
+            text, rows, words = _detail_menu(view, page_number or 1, favored=favored, role=role, other=about_other)
+            if not rows:  # 没有可选的对局，或者列的是群友的：只是一段文字，不是菜单
+                await garrison.finish(words if about_other else text)
             await send_buttons(text, rows, fallback=words)
             return
         await fill_avatars({o.char_id for r in view.records for o in r.operators})

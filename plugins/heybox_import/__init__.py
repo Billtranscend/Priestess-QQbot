@@ -637,10 +637,8 @@ async def _import_game(app_code: str, user_id: int, heybox_id: str, session) -> 
         logger.info(f"Heybox import ({app_code}) skipped: imported {int(COOLDOWN - wait)} s ago")
         return GameImport("cooldown", f"刚导入过，请 {int(wait // 60) + 1} 分钟后再试")
     try:
-        result = await (fetch_overview if app_code == "endfield" else fetch_ark_analysis)(heybox_id)
+        result = await (fetch_overview if app_code == "endfield" else _ark_analysis)(heybox_id)
     except HeyboxLoginExpired:
-        logger.warning("Heybox import: the saved Heybox login is missing or expired")
-        await _tell_login_lost()
         return GameImport("failed", LOGIN_LOST)
     except Exception as e:
         logger.warning(f"Heybox fetch ({app_code}) failed: {type(e).__name__}: {str(e).splitlines()[0][:120] if str(e) else ''}")  # Playwright 的调用日志里会出现小黑盒 id（所以只记第一行）
@@ -972,12 +970,23 @@ OPEN_IN_APP = "https://web.xiaoheihe.cn/open_inapp**"
 LOGIN_URL = "https://login.xiaoheihe.cn/"
 LOGIN_FILE = DATA_DIR / "login" / "state.json"
 LOGIN_COOKIE = "user_pkey"  # 扫码登录成功后才有的 cookie
+OWN_ID_COOKIE = "user_heybox_id"  # 登录的那个小黑盒账号自己的 id
+DEVICE_COOKIE = "x_xhh_tokenid"  # 登录页的设备标识脚本跑完才有，没有它登录接口直接拒绝
+# 所有者自己放的机器人专用小黑盒账号（权限 600，三行：区号、手机号、密码），绝不打印、不写日志。
+CREDENTIALS = Path.home() / ".config" / "heybox" / "login"
+PASSWORD_LOGIN_EVERY = 6 * 3600  # 密码登录隔多久才再试一次：登不上时不反复提交密码
+PASSWORD_LOGIN_WAIT = 30  # 提交后等登录完成的秒数
+# 账号接口还认这份登录时，抽卡分析也可能单独回 relogin「请重新登录」，续期续不回来，只能重新扫码。
+LOGIN_ASKED = ("login", "relogin")
 LOGIN_WAIT = 150  # 等扫码的秒数（二维码约 2 分钟内有效）
+QR_CANVAS = ".login-qr-panel canvas"  # 页面背景也是一张 canvas
 LOGIN_LOST_REPEAT = 6 * 3600  # 登录失效的私聊提醒，隔多久才再发一次
 DESKTOP_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 LOGIN_LOST = "暂时导入不了：我读取小黑盒用的登录已失效，已通知管理员重新登录，请过段时间再试"
 LOGIN_LOST_NOTICE = "小黑盒登录已失效，成员现在用 /导入小黑盒 导入不了明日方舟。请私聊机器人发送 /小黑盒登录，用机器人专用的小黑盒账号扫码"
 RENEW_FAILING = "小黑盒登录这几天没能自动续期，{until} 到期；到期后成员用 /导入小黑盒 导入不了明日方舟。可以私聊机器人发送 /小黑盒登录 重新扫码"
+# 小黑盒把登录和登录时的浏览器绑在一起：换一种浏览器标识去读，抽卡分析就回 relogin。登录、读取、续期用同一套。
+LOGIN_BROWSER = {"device_scale_factor": 1, "viewport": {"width": 1280, "height": 900}, "user_agent": DESKTOP_AGENT}
 QR_DRAWN = (  # 二维码画好之前是空白的：数一数深色像素
     "c => { try { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0;"
     " for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && d[i] < 100) n++; return n; } catch (e) { return 9999; } }"
@@ -985,6 +994,7 @@ QR_DRAWN = (  # 二维码画好之前是空白的：数一数深色像素
 
 login_cmd = on_command("小黑盒登录", rule=strict, permission=SUPERUSER, priority=5, block=True)
 _login_lost_told = 0.0
+_password_tried = 0.0
 
 
 class HeyboxLoginExpired(Exception):
@@ -1001,6 +1011,71 @@ def _save_login(state: dict) -> None:
     write_json(LOGIN_FILE, state)
 
 
+def _credentials() -> tuple[str, str, str] | None:
+    """（区号，手机号，密码）；没放文件或不是三行时为 None。区号写成 +01 也认。"""
+    try:
+        lines = [line.strip() for line in CREDENTIALS.read_text("utf-8").splitlines() if line.strip()]
+    except OSError:
+        return None
+    if len(lines) != 3:
+        return None
+    return "+" + lines[0].lstrip("+").lstrip("0"), lines[1], lines[2]
+
+
+def _area_option(options: list[str], area: str) -> int | None:
+    """登录页区号下拉里该选第几项。+1 有两个国家共用，账号是美国号码。"""
+    matches = [i for i, text in enumerate(options) if text.strip().endswith(f" {area}")]
+    return next((i for i in matches if "美国" in options[i]), matches[0] if matches else None)
+
+
+async def password_login() -> bool:
+    """用本机存的账号密码走一次网页的密码登录，成功就存下新登录。
+
+    没放账号、刚试过、或者登不上（密码不对、小黑盒要验证码）都返回 False，由调用方提醒超级用户扫码。"""
+    global _password_tried
+    wanted = _credentials()
+    if wanted is None or time.time() - _password_tried < PASSWORD_LOGIN_EVERY:
+        return False
+    _password_tried = time.time()
+    area, phone, password = wanted
+    state: dict = {}
+    try:
+        async with (
+            httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
+            get_new_page(**LOGIN_BROWSER) as page,
+        ):
+            await page.route(f"https://{CDN_HOST}/**", _via(client))
+            await page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
+            await page.locator(".login-page__tab", has_text="密码登录").click(timeout=15000)
+            for _ in range(20):
+                if any(c.get("name") == DEVICE_COOKIE for c in (await page.context.storage_state())["cookies"]):
+                    break
+                await asyncio.sleep(1)
+            index = _area_option(await page.locator("#login-phone-field-prefix option").all_inner_texts(), area)
+            if index is None:
+                raise ValueError("area code not offered")
+            await page.select_option("#login-phone-field-prefix", index=index)
+            await page.get_by_placeholder("请输入手机号码").fill(phone)
+            await page.get_by_placeholder("请输入密码").fill(password)
+            await page.locator(".login-password-form__submit").click()
+            deadline = time.monotonic() + PASSWORD_LOGIN_WAIT
+            while time.monotonic() < deadline and not _login_expires(state):
+                await asyncio.sleep(1)
+                state = await page.context.storage_state()
+            if _login_expires(state):
+                await asyncio.sleep(2)  # 让登录后的跳转把 cookie 写完
+                state = await page.context.storage_state()
+    except Exception as e:  # 只记类型：Playwright 的报错里会带上填进去的内容
+        logger.warning(f"Heybox password login failed: {type(e).__name__}")
+        return False
+    if not _login_expires(state):
+        logger.warning("Heybox password login failed: not accepted")
+        return False
+    await asyncio.to_thread(_save_login, state)
+    logger.info("Heybox login made again with the stored account")
+    return True
+
+
 async def _tell_login_lost() -> None:
     global _login_lost_told
     if time.time() - _login_lost_told >= LOGIN_LOST_REPEAT:
@@ -1013,7 +1088,7 @@ async def _fetch_ark_once(heybox_id: str) -> dict:
         raise HeyboxLoginExpired
     async with (
         httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
-        get_new_page(device_scale_factor=1, viewport={"width": 430, "height": 900}, user_agent=USER_AGENT, storage_state=str(LOGIN_FILE)) as page,
+        get_new_page(**LOGIN_BROWSER, storage_state=str(LOGIN_FILE)) as page,
     ):
         await page.route(f"https://{CDN_HOST}/**", _via(client))
         # 网页版会跳到“请在 App 中打开”，跳走会中断还没回来的请求；回 204，浏览器就留在原页面
@@ -1039,12 +1114,34 @@ async def fetch_ark_analysis(heybox_id: str) -> dict:
             last = e
             logger.info(f"Heybox fetch attempt {attempt + 1} failed: {type(e).__name__}")
             continue
-        if payload.get("status") == "login":
+        if payload.get("status") in LOGIN_ASKED:
             raise HeyboxLoginExpired
         if payload.get("status") != "ok":
             raise HeyboxRefused(str(payload.get("msg") or "").strip()[:60])
         return payload.get("result") or {}
     raise last or RuntimeError("heybox fetch failed")
+
+
+async def _ark_analysis(heybox_id: str) -> dict:
+    """登录失效时先用本机存的账号密码重新登录再读一次，还不行才提醒超级用户。"""
+    try:
+        return await fetch_ark_analysis(heybox_id)
+    except HeyboxLoginExpired:
+        logger.warning("Heybox import: the saved Heybox login is missing or expired")
+        if await password_login():
+            with contextlib.suppress(HeyboxLoginExpired):
+                return await fetch_ark_analysis(heybox_id)
+        await _tell_login_lost()
+        raise
+
+
+async def _tool_asks_login() -> bool:
+    """用登录账号自己的 id 读一次抽卡分析，看它是不是要求重新登录。"""
+    state = json.loads(LOGIN_FILE.read_text("utf-8"))
+    own = next((str(c.get("value")) for c in state.get("cookies") or [] if c.get("name") == OWN_ID_COOKIE), "")
+    if not own.isdigit():
+        return False
+    return (await _fetch_ark_once(own)).get("status") in LOGIN_ASKED
 
 
 async def renew_login() -> float:
@@ -1053,7 +1150,7 @@ async def renew_login() -> float:
         raise HeyboxLoginExpired
     async with (
         httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
-        get_new_page(device_scale_factor=1, viewport={"width": 430, "height": 900}, user_agent=USER_AGENT, storage_state=str(LOGIN_FILE)) as page,
+        get_new_page(**LOGIN_BROWSER, storage_state=str(LOGIN_FILE)) as page,
     ):
         await page.route(f"https://{CDN_HOST}/**", _via(client))
         await page.route(OPEN_IN_APP, lambda route: route.fulfill(status=204))
@@ -1065,6 +1162,21 @@ async def renew_login() -> float:
         raise HeyboxLoginExpired
     await asyncio.to_thread(_save_login, state)
     return _login_expires(state)
+
+
+async def _check_tool_login() -> None:
+    """续期成功不等于成员能导入：没人导入的日子也要发现抽卡分析要求重新登录。页面没加载出来就等下一轮。"""
+    try:
+        async with _lock:
+            asked = await _tool_asks_login()
+            if asked and await password_login():
+                asked = await _tool_asks_login()
+    except Exception as e:
+        logger.info(f"Heybox login check skipped: {type(e).__name__}")
+        return
+    if asked:
+        logger.warning("Heybox login check: the gacha tool asks for a new login")
+        await _tell_login_lost()
 
 
 @scheduler.scheduled_job("cron", hour="6,18", minute=10, id="heybox_login_renew", misfire_grace_time=3600, coalesce=True)
@@ -1079,12 +1191,16 @@ async def _renew_daily() -> None:
                 until = await renew_login()
         except HeyboxLoginExpired:
             logger.warning("Heybox login renewal: the saved login is no longer accepted")
-            await _tell_login_lost()
+            async with _lock:
+                made = await password_login()
+            if not made:
+                await _tell_login_lost()
             return
         except Exception as e:  # 小黑盒的网页没加载出来之类：过一会儿再试
             logger.warning(f"Heybox login renewal attempt {attempt + 1} failed: {type(e).__name__}")
             continue
         logger.info(f"Heybox login renewed until {datetime.fromtimestamp(until, CN):%m-%d %H:%M}")
+        await _check_tool_login()
         return
     with contextlib.suppress(Exception):  # 这一轮都没续上：十二小时后的下一轮再试，快到期了就提醒
         until = _login_expires(json.loads(LOGIN_FILE.read_text("utf-8")))
@@ -1093,10 +1209,9 @@ async def _renew_daily() -> None:
 
 
 async def _login_qr(page) -> bytes:
-    """打开小黑盒的网页登录，换到扫码登录，等二维码画好后截图。"""
+    """打开小黑盒的网页登录，等右侧的二维码画好后截图。"""
     await page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
-    await page.locator(".login-code-form__qr-trigger").first.click(timeout=15000)
-    qr = page.locator("canvas").first
+    qr = page.locator(QR_CANVAS).first
     await qr.wait_for(state="visible", timeout=15000)
     for _ in range(60):  # 页面拿到登录票据后才画二维码
         if await qr.evaluate(QR_DRAWN) > 200:
@@ -1118,7 +1233,7 @@ async def _(event: MessageEvent) -> None:
     async with (
         _lock,
         httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
-        get_new_page(device_scale_factor=1, viewport={"width": 1280, "height": 900}, user_agent=DESKTOP_AGENT) as page,
+        get_new_page(**LOGIN_BROWSER) as page,
     ):
         await page.route(f"https://{CDN_HOST}/**", _via(client))
         try:

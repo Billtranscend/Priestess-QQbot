@@ -40,6 +40,7 @@ from nonebot_plugin_skland.services.sign import SignCacheFormatError, read_sign_
 
 from plugins.shared import private_answer
 from plugins.skland_roles import owner_id_of
+from plugins.strict_command import MENTION_NOT_SEEN
 
 __plugin_meta__ = PluginMetadata(
     name="Skland project shortcuts",
@@ -216,12 +217,20 @@ def _shown(raw: str) -> str:
 
 
 AGAIN = "这次没有执行。请重新发送完整的指令"
+
+
+def _unmatched(m: re.Match) -> str:
+    """认不出的参数：打出来的 @名字 说 @ 没认出（和自己写的指令同一句），其余照引。"""
+    shown = _shown(m.group(1))
+    return MENTION_NOT_SEEN if shown.startswith(("@", "＠")) else f"「{shown}」无法识别，{AGAIN}"
+
+
 PATTERN_REWRITES = (
     (re.compile(r"^>> [\w.-]+: (.+?)\s*$", re.S), r"\1，直接回复即可（1 分钟内有效）"),
     # 应该填数字的地方填了别的，不管用哪种引号
     (re.compile(r"参数 (.+?) 不正确, 其应该符合 '?int'?"), lambda m: f"「{_shown(m.group(1))}」不是数字，{AGAIN}，序号写数字"),
     (re.compile(r"参数 (.+?) 不正确, 其应该符合 [^\n]+"), lambda m: f"「{_shown(m.group(1))}」不符合要求，{AGAIN}"),
-    (re.compile(r"参数 (.+?) 匹配失败"), lambda m: f"「{_shown(m.group(1))}」无法识别，{AGAIN}"),
+    (re.compile(r"参数 (.+?) 匹配失败"), _unmatched),
     (re.compile(r"参数 \S+ 丢失|你应当传入更多的参数来完成解析!|子命令 \"[^\"]*\" 缺少必要参数"), f"指令缺少内容，{AGAIN}"),
     (re.compile(r"补全会话超时, 已自动退出"), "等待超时，已取消"),
     (re.compile(r"补全会话已退出"), "已取消"),

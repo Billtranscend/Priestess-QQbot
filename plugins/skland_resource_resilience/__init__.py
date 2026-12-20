@@ -1,4 +1,4 @@
-"""Skland 资源数据的两处补丁：GitHub 文件列表请求的重试和缓存；启动时不等网络检查。
+"""Skland 资源数据的三处补丁：GitHub 文件列表请求的重试和缓存；启动时不等网络检查；图片资源自动补缺。
 
 文件列表：上游下载图片资源时，每个资源路径都要拉一次完整的递归 GitHub 目录树（好几 MB），
 用的是 httpx 默认的 5 秒超时、没有重试，所以偶尔会报 ``获取文件列表失败: ReadTimeout``。
@@ -12,6 +12,9 @@
 等启动完成（ready）后再在后台跑同一个检查，三项仍按原来的顺序（图标检查要用卡池表）。
 缓存缺文件或读不出来（全新部署）时，这次启动照旧先等网络检查。
 每日更新和 /资源更新 用的是上游各自的引用，不受影响。
+
+图片：头像、立绘和技能图标上游只在超管发 /资源更新 时下载，没人发的话新时装在干员列表里一直显示成默认头像。
+这里在启动后的那次后台检查之后和每天清晨各查一次图片版本，版本变了只补缺的文件。
 
 上游挪了模块、版本或源码哈希对不上时，对应的补丁跳过并给出警告，不会卡住启动。
 """
@@ -31,7 +34,10 @@ from httpx import AsyncClient, HTTPError, Timeout
 from nonebot import get_driver, logger, require
 from nonebot.plugin import PluginMetadata
 
+require("nonebot_plugin_apscheduler")
 require("nonebot_plugin_skland")
+
+from nonebot_plugin_apscheduler import scheduler  # noqa: E402
 
 try:
     from nonebot_plugin_skland import data_source as skland_data
@@ -48,7 +54,7 @@ else:
 
 __plugin_meta__ = PluginMetadata(
     name="Skland resource resilience",
-    description="Skland GitHub 文件列表加长超时、重试和缓存；启动时先用本地数据，网络检查在启动完成后进行。",
+    description="Skland GitHub 文件列表加长超时、重试和缓存；启动时先用本地数据，网络检查在启动完成后进行；图片资源自动补缺。",
     usage="无指令，自动生效。",
     type="application",
 )
@@ -72,6 +78,7 @@ _CACHE_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)  # �
 _on_ready = getattr(getattr(get_driver(), "_lifespan", None), "on_ready", None)  # driver 没有公开的 on_ready
 _pending: dict[str, bool] | None = None  # 推迟到启动完成后的那次检查的参数
 _tasks: set[asyncio.Task] = set()
+_images = asyncio.Lock()
 
 
 def _upstream_matches(patch: str, *modules: ModuleType) -> bool:
@@ -184,6 +191,18 @@ async def _check(**options: bool) -> None:
         logger.info("Skland startup resource check skipped: an update is already running")
     except Exception as e:  # 后台任务的异常没人接：记下来
         logger.warning(f"Skland startup resource check failed: {type(e).__name__}: {e}")
+    await check_images()
+
+
+async def check_images() -> None:
+    """图片版本没变时只发一个很小的请求；已有的文件不重下。"""
+    if _images.locked():
+        return
+    async with _images:
+        try:
+            await skland_download.download_img_resource(force=False, update=False)
+        except Exception as e:  # 后台任务和定时任务的异常没人接
+            logger.warning(f"Skland image resource check failed: {type(e).__name__}: {e}")
 
 
 async def _check_after_startup() -> None:
@@ -204,6 +223,8 @@ def _install() -> None:
         return
     if _upstream_matches("resource list", skland_download):
         GameResourceDownloader.fetch_file_list = classmethod(fetch_file_list)
+        scheduler.add_job(check_images, "cron", hour=4, minute=40, timezone="Asia/Shanghai", id="skland_image_resources",
+                          misfire_grace_time=3600, replace_existing=True)
         logger.info("Skland resource list resilience patch active")
     if _on_ready is None:
         logger.warning("NoneBot driver has no ready hook; Skland startup resource patch skipped")

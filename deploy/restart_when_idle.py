@@ -8,6 +8,7 @@
 以及启动后的补统计）和森空岛体检（每周一 04:00，以及 /森空岛体检）开始了还没结束时也会等待；
 夜间森空岛签到（北京时间 00:05 一轮签完两款游戏）从 00:00 到 00:50 同样等待，除非当晚两份签到结果都已在 00:05 之后写入：定时任务不留
 matcher 日志，只看 matcher 日志会在签到中途重启；00:05 之前那几分钟也等，因为跨过 00:05 才起来的话，当晚的签到任务就错过了。
+零点前的 token 预刷新（23:40 排定，按账号数提前开始）也不留日志，中途重启当晚就不再预刷新：23:40 到零点一律等待。
 连续两次检查空闲后重启，否则超时放弃。
 """
 
@@ -22,6 +23,7 @@ from pathlib import Path
 SERVICE = "nonebot.service"
 BEIJING = timezone(timedelta(hours=8))
 SIGN_WINDOW = ((0, 0), (0, 50))  # 北京时间：这段时间里签到没完成就不重启
+WARM_FROM = (23, 40)  # 北京时间：plugins/skland_health 的 WARM_AT，从这时到零点不重启
 SIGN_AT = (0, 5)  # 00:05 开始一轮签两款游戏（plugins/skland_health 的 run_daily_sign）：这之后写入的结果才算当晚的
 SIGN_RESULTS = [Path(__file__).resolve().parents[1] / "cache" / "nonebot_plugin_skland" / name
                 for name in ("sign_result.json", "endfield_sign_result.json")]
@@ -96,11 +98,18 @@ def in_sign_window(now: datetime | None = None) -> bool:
     return not all(p.exists() and p.stat().st_mtime >= started for p in SIGN_RESULTS)
 
 
+def in_warm_window(now: datetime | None = None) -> bool:
+    """处于零点前的 token 预刷新时段（零点之后归 in_sign_window 管）。"""
+    now = (now or datetime.now(BEIJING)).astimezone(BEIJING)
+    return (now.hour, now.minute) >= WARM_FROM
+
+
 def main() -> int:
     deadline = time.time() + (float(sys.argv[1]) if len(sys.argv) > 1 else 180)
     idle_checks = 0
     while time.time() < deadline:
         reasons = busy(journal()) + (["nightly Skland sign (00:00-00:50 Beijing) not finished"] if in_sign_window() else [])
+        reasons += ["token warm-up before the nightly sign (23:40-00:00 Beijing)"] if in_warm_window() else []
         if reasons:
             idle_checks = 0
             print("busy:", "; ".join(r[-70:] for r in reasons), flush=True)

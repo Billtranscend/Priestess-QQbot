@@ -24,6 +24,7 @@ from nonebot_plugin_user import UserSession, get_user
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from plugins import ark_theme, ef_theme
+from plugins.strict_command import AT_TO_VIEW
 
 from .tiles import AVATAR_TIMEOUT, PAGE_CSS, TILE_CSS, WIDTH, _avatar, _img, _res, fill_avatars, foot, portrait
 
@@ -171,7 +172,8 @@ def _run(record: Record, number: int, topic_id: str) -> str:
     )
 
 
-def overview_html(data: RogueData, topic_id: str, name: str) -> str:
+def overview_html(data: RogueData, topic_id: str, name: str, own: bool = True) -> str:
+    """总览页。own：看的是自己的；看群友的不写怎么看单局详情，那个指令只出自己的对局。"""
     history, doctor = data.history, data.gameUserInfo
     top = f"{history.mode} · {history.modeGrade}" if history.mode else NONE
     best = _numbers(SUMMARY, (top, history.bpLevel, history.score))
@@ -180,7 +182,7 @@ def overview_html(data: RogueData, topic_id: str, name: str) -> str:
         body += _section(FAVORED, "".join(_run(r, i, topic_id) for i, r in enumerate(history.favourRecords, 1)))
     recent = "".join(_run(r, i, topic_id) for i, r in enumerate(history.records[:RECENT_SHOWN], 1))
     body += _section(RECENT, recent or f'<p class="none">{NO_RECORDS.format(RECENT)}</p>')
-    if history.records or history.favourRecords:
+    if own and (history.records or history.favourRecords):
         body += f'<div class="hint">{ROGUE_HINT}</div>'
     return _page(escape(name), f"{escape(doctor.name)} · {SERVERS[doctor.isOfficial]}", BP.format(history.bpLevel), body)
 
@@ -329,11 +331,10 @@ async def rogue_handler(
     role_index: int | None = None,
 ) -> None:
     owner = user_session.user_id
-    if target.available:
-        platform_id = target.result.target if isinstance(target.result, At) else target.result
-        target_id = (await get_user(user_session.platform, str(platform_id))).id
-    else:
-        target_id = owner
+    if target.available and not isinstance(target.result, At):  # 号码（/树海肉鸽 12345）：只认 @，也不为随手写的号码建成员
+        await UniMessage.text(AT_TO_VIEW).send(reply_to=True)
+        return
+    target_id = (await get_user(user_session.platform, str(target.result.target))).id if target.available else owner
     own = target_id == owner
     requested = result.query("rogue.topic.topic_name")
     topic_id = Topics(str(requested)).topic_id if requested else ""
@@ -347,7 +348,7 @@ async def rogue_handler(
     ids.update(
         char.id for record in history.favourRecords + history.records[:RECENT_SHOWN] for char in record.lastChars
     )
-    sent = await _send_page(lambda: overview_html(data, topic_id, name), ids, own)
+    sent = await _send_page(lambda: overview_html(data, topic_id, name, own), ids, own)
     if sent and own:
         _remember(owner, topic_id, role_index)
         if (matcher := current_matcher.get(None)) is not None:

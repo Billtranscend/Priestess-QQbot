@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 from nonebot import logger
 from nonebot_plugin_skland.api import login, request
+from nonebot_plugin_skland.services import gacha as gacha_pages
 
 ROOT = Path(__file__).resolve().parents[1]
 EXITS_FILE = ROOT / "data" / "skland_health" / "exits.json"
@@ -32,7 +33,9 @@ def extra_addresses() -> list[str]:
         for item in items:
             if not isinstance(item, str):  # IPv4Address 也接受整数。
                 raise TypeError
-            IPv4Address(item)
+            address = IPv4Address(item)
+            if address.is_unspecified or address.is_loopback or address.is_link_local or address.is_multicast:
+                raise ValueError  # 0.0.0.0 就是默认出口：当成另一个出口，同一个公网地址上的请求就翻倍
     except FileNotFoundError:
         return []
     except (OSError, ValueError, TypeError, RecursionError) as e:
@@ -104,8 +107,11 @@ def client(**kwargs: Any) -> httpx.AsyncClient:
 
 
 def install() -> None:
-    """上游自行创建客户端，只替换这两个模块的引用，其他插件仍直接使用 httpx。"""
-    request.httpx = login.httpx = _httpx
+    """上游自行创建客户端，只替换这三个模块的引用，其他插件仍直接使用 httpx。
+
+    抽卡记录的分页（services/gacha.py）用的是另一个域名，但凭证是同一轮里从选定的出口取的：
+    分页不跟着走，就成了从一个地址取凭证、从另一个地址用，而且几个出口的分页全压在默认出口上。"""
+    request.httpx = login.httpx = gacha_pages.httpx = _httpx
 
 
 install()

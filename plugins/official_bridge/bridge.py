@@ -44,6 +44,7 @@ from nonebot.adapters.qq.exception import RateLimitException as QQRateLimited
 from nonebot.adapters.qq.models import Action, Button, InlineKeyboard, InlineKeyboardRow, Media, MessageKeyboard, MessageMarkdown, MessageReference, Permission, RenderData
 from nonebot.adapters.qq.models import MessagePromptKeyboard, PromptAction, PromptButton, PromptContent, PromptKeyboardModel, PromptRenderData, PromptRow
 from nonebot.drivers import Driver, Request
+from nonebot.exception import MatcherException
 from nonebot.matcher import current_event, current_matcher
 from pydantic import BaseModel, ConfigDict
 
@@ -51,6 +52,7 @@ from .idmap import GROUP_BASE, SELF, USER_BASE, IdMap
 from .schemas.group_events import BotState
 
 GROUP, C2C = "group", "c2c"
+CardButton = tuple[str, str] | tuple[str, str, bool]
 
 # 被动回复：（收到的消息在多少秒内可以回复，每条消息可回复几次）。比文档写的 60 分钟 x 5 次（群）和
 # 60 分钟 x 4 次（私聊）略少一点，免得上传慢时越过界限。
@@ -64,6 +66,7 @@ UNPROMPTED_REFUSED = 40_034_105  # 该群不允许机器人在没被搭话时主
 BOT_STATE_FRESH = 600.0  # 秒：同一个群问过 bot_state，这么久之内不再问
 BOT_STATE_PACE = 2.1  # 秒：bot_state 每分钟最多 30 次，全机器人两次之间至少隔这么久
 BOT_STATE_WAIT_MAX = 5.0  # 秒：轮到问 bot_state 要等更久就跳过这次推送
+BOT_STATE_ASKED = 10.0  # 秒：成员自己发指令要看开关时只隔这么久，群主刚打开就能接着用
 MEMBERS_NOT_GRANTED = 11253  # 成员名单权限是逐个机器人单独开通的
 MEMBER_PAGES = 400  # 平台成员名单最多读这么多页（每页 30 人）；到了上限还没读完的，不算读完
 MEMBER_PAGE_PACE = 1.1  # 读成员名单时任意两次请求（不分哪个群）至少隔这么多秒（文档写这个接口 60 QPM）
@@ -1228,10 +1231,10 @@ class Bridge:
         except Exception as e:
             logger.info(f"official bridge: the mention after a picture was not sent ({getattr(e, 'code', None) or type(e).__name__})")
 
-    async def send_card(self, kind: str, openid: str, text: str, rows: list[list[tuple[str, str]]]) -> str:
+    async def send_card(self, kind: str, openid: str, text: str, rows: list[list[CardButton]]) -> str:
         """一条下面带几排按钮的 markdown 消息；返回官方消息的 id。
 
-        每个按钮是（按钮上的字，点击后以成员名义发出的指令）。最多五排，每排五个。机器人不允许发送时，
+        每个按钮是（按钮上的字，指令），第三项为 False 时只填入输入框。最多五排，每排五个。机器人不允许发送时，
         抛出平台的应答（自定义按钮权限是逐个机器人单独开通的）。
         """
         keyboard = MessageKeyboard(content=InlineKeyboard(rows=[
@@ -1239,9 +1242,10 @@ class Bridge:
                 Button(
                     id=f"{r}-{c}",
                     render_data=RenderData(label=label, visited_label=label, style=1),
-                    action=Action(type=2, permission=Permission(type=2), data=command, enter=True, unsupport_tips=f"请手动发送：{command}"),
+                    action=Action(type=2, permission=Permission(type=2), data=command,
+                                  enter=enter[0] if enter else True, unsupport_tips=f"请手动发送：{command}"),
                 )
-                for c, (label, command) in enumerate(row[:5])
+                for c, (label, command, *enter) in enumerate(row[:5])
             ])
             for r, row in enumerate(rows[:5])
         ]))
@@ -1336,17 +1340,23 @@ class Bridge:
         row = self.idmap.group_by_openid(group_openid)
         return row is not None and bool(row["muted_at"])
 
-    async def _allowed_again(self, group_openid: str) -> bool:
-        """仅在 bot_state 明确允许主动发言时清掉标记，放行本次推送。
+    async def takes_unprompted(self, group_openid: str, fresh: float = BOT_STATE_FRESH) -> bool | None:
+        """订阅提示只读主动发言权限，有拒收标记时沿用推送的恢复条件。"""
+        if self._muted(group_openid):
+            return await self._allowed_again(group_openid, fresh)
+        return await self._poll_proactive(group_openid, fresh)
 
-        同一个群 BOT_STATE_FRESH 秒内只问一次；全机器人按 BOT_STATE_PACE 排队，要等超过 BOT_STATE_WAIT_MAX 秒就不问。"""
+    async def _poll_proactive(self, group_openid: str, fresh: float = BOT_STATE_FRESH) -> bool | None:
+        """订阅提示和推送共用查询配额，没轮到或查不到时返回未知。
+
+        同一个群 fresh 秒内只问一次；全机器人按 BOT_STATE_PACE 排队，要等超过 BOT_STATE_WAIT_MAX 秒就不问。"""
         now = time.monotonic()
         asked = self._state_asked.get(group_openid)
-        if asked is not None and now - asked < BOT_STATE_FRESH:
-            return False
+        if asked is not None and now - asked < fresh:
+            return None
         wait = self._state_next_at - now
         if wait > BOT_STATE_WAIT_MAX:
-            return False
+            return None
         self._state_asked[group_openid] = now
         self._state_next_at = max(now, self._state_next_at) + BOT_STATE_PACE  # 先占下这一格
         if wait > 0:
@@ -1354,11 +1364,19 @@ class Bridge:
         try:
             url = self.qq.adapter.get_api_base().joinpath("v2", "groups", group_openid, "bot_state")
             answer = BotState.model_validate(await self.qq._request(Request("GET", url)))
+        except MatcherException:
+            raise
         except Exception as e:
             logger.info(f"official bridge: bot_state not read ({getattr(e, 'code', None) or type(e).__name__})")
-            return False
+            return None
         # 等待回复期间收到的关闭事件优先于这次查询。
-        if self._state_asked.get(group_openid) != now or answer.allow_proactive_msg is not True:
+        if self._state_asked.get(group_openid) != now:
+            return False
+        return answer.allow_proactive_msg
+
+    async def _allowed_again(self, group_openid: str, fresh: float = BOT_STATE_FRESH) -> bool:
+        """仅在 bot_state 明确允许主动发言时清掉标记，放行本次推送。"""
+        if await self._poll_proactive(group_openid, fresh) is not True:
             return False
         self.idmap.set_group_muted(group_openid, False)
         row = self.idmap.group_by_openid(group_openid)
@@ -1393,11 +1411,14 @@ class Bridge:
     async def api_send_card(self, text: Any = "", rows: Any = None, group_id: Any = None, user_id: Any = None, mention: Any = None, **_: Any) -> dict:
         """不是 OneBot 调用：一行文字，下面带几排指令按钮（见 send_card）。
 
-        rows：由 [按钮上的字, 点击后发出的指令] 组成的列表，插件通过 plugins/quick_buttons.py 请求。
+        rows：按钮为 [按钮上的字, 指令, 是否直接发送]，省略第三项时直接发送。
         mention：在群里开头 @ 这位成员（QQ 号或编号）。
         """
         kind, openid = (GROUP, self._group(group_id)) if group_id else (C2C, self._user(user_id))
-        buttons = [[(str(label), str(command)) for label, command in row] for row in rows or [] if row]
+        buttons: list[list[CardButton]] = [
+            [(str(label), str(command), *enter) for label, command, *enter in row]
+            for row in rows or [] if row
+        ]
         if not buttons:
             raise ActionFailed(status="failed", retcode=1200, msg="no buttons to send", wording="没有按钮")
         text = str(text or "").strip() or "请选择"

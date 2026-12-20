@@ -4,6 +4,8 @@ help.html 用注释把只适用于部分部署的内容括起来：
 
     <!--bison-->...<!--/bison-->  只在机器人旁边运行着 nonebot-bison 时（HELP_BISON=true）：
                                   它的订阅指令不属于本项目
+    <!--group-->...<!--/group-->  只在本部署有用户群时（HELP_USER_GROUP="群号 群名"）：
+                                  USER_GROUP 换成群号，USER_GROUP_NAME 换成括号里的群名
 
 机器人的名字写作 BOT_NAME（HELP_BOT_NAME，默认“机器人”）。只要生成的页面与上次渲染时的不同，
 就会重新渲染图片，所以改 help.html 或换机器人都不需要手动操作。
@@ -39,18 +41,24 @@ def _flag(value: Any) -> bool:
 
 def settings(config: Any) -> dict[str, Any]:
     """决定页面内容的设置，从 NoneBot 配置（.env）读取。"""
+    from plugins.shared import user_group
+
     return {
+        "group": user_group(config),
         "bison": _flag(getattr(config, "help_bison", False)),
         "name": str(getattr(config, "help_bot_name", "") or "").strip() or DEFAULT_NAME,
     }
 
 
-def page(*, name: str, bison: bool = False) -> str:
-    """只保留本部署适用部分的 help.html，并填入机器人名字和主题字体。"""
+def page(*, name: str, bison: bool = False, group: tuple[str, str] = ("", "")) -> str:
+    """只保留本部署适用部分的 help.html，并填入机器人名字、用户群和主题字体。"""
     from plugins import ef_theme
 
     html = SOURCE.read_text("utf-8")
     html = re.sub(r"<!--bison-->(.*?)<!--/bison-->", r"\1" if bison else "", html, flags=re.S)
+    number, title = group
+    html = re.sub(r"<!--group-->(.*?)<!--/group-->", r"\1" if number else "", html, flags=re.S)
+    html = html.replace("USER_GROUP_NAME", f"（{markup.escape(title)}）" if title else "").replace("USER_GROUP", markup.escape(number))
     # 字体 URL 是本检出目录下的 file:// 路径，所以在这里填入，而不是写死在文件里
     return html.replace("BOT_NAME", markup.escape(name)).replace("/*EF_FONTS*/", ef_theme.fonts_css())
 

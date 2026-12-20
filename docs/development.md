@@ -120,6 +120,7 @@ nonebot-plugin-htmlrender 固定在 0.6.7，不要升级。
 | 标记 | 保留的条件 |
 |---|---|
 | `<!--bison-->…<!--/bison-->` | `HELP_BISON=true`。Bison 的指令不属于这个项目，没装 Bison 时不应该出现 |
+| `<!--group-->…<!--/group-->` | 设了 `HELP_USER_GROUP`。里面的 `USER_GROUP`、`USER_GROUP_NAME` 换成群号和群名 |
 
 文中的 `BOT_NAME` 会换成 `.env` 的 `HELP_BOT_NAME`，默认「机器人」。机器人启动时比较这次生成的页面和上次的是否一样，
 不一样才重新出图，所以改完重启就行。

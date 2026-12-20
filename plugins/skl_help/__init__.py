@@ -23,6 +23,7 @@ from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
 
 from plugins.quick_buttons import pages_of, rows_fit, send_buttons
+from plugins.shared import user_group_line
 from plugins.strict_command import strict
 from nonebot_plugin_alconna import UniMessage
 
@@ -91,7 +92,7 @@ def in_words(asked: str):
     """代替图片要说的文字，以及挂在下面的按钮；该发图片（或页面读不了）时返回 None。"""
     try:
         page = help_render.page(**help_render.settings(driver.config))
-        return help_guide.answer(help_guide.parse(page), asked)
+        return help_guide.answer(help_guide.parse(page), asked, user_group_line(driver.config))
     except Exception as e:  # 还有图片可以发
         logger.warning(f"Skland help in words not built, the image is sent: {type(e).__name__}: {e}")
         return None
