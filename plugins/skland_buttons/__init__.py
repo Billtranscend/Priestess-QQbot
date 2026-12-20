@@ -34,6 +34,7 @@ from nonebot_plugin_orm import get_session
 
 from plugins.quick_buttons import PAGE_LABEL, PAGE_POSITION, Button, Rows, page_row, plain, rows_fit, rows_of, send_buttons
 from plugins.skland_roles import other_roles, owner_id_of
+from plugins.strict_command import code_for
 
 __plugin_meta__ = PluginMetadata(
     name="Skland buttons",
@@ -93,14 +94,18 @@ def rogue_buttons(result: Arparma, state: T_State) -> tuple[str, Rows] | None:
 
 
 def box_buttons(result: Arparma, state: T_State) -> tuple[str, Rows] | None:
-    """只跟在自己的干员列表后面，角色序号无效时收到的角色卡不算。"""
-    from plugins.arknights_roster.operators import BOX_PAGE  # 用到时再取：不依赖插件的加载顺序
+    """只跟在干员列表后面，角色序号无效时收到的角色卡不算。"""
+    # 用到时再取：不依赖插件的加载顺序
+    from plugins.arknights_roster.operators import BOX_CODE, BOX_PAGE
 
-    if result.query("box.target") is not None or BOX_PAGE not in state:
+    if BOX_PAGE not in state:
         return None
-    number, total, words = state[BOX_PAGE]
-    role = result.query("box.role.role_index")
-    suffix = ROLE_SUFFIX.format(role) if role is not None else ""
+    number, total, words, platform_id, role = state[BOX_PAGE]
+    if platform_id is None:
+        suffix = ROLE_SUFFIX.format(role) if role is not None else ""
+    else:
+        # 按钮只能发送纯文字，编号代替 @ 并保留被查人的角色序号。
+        suffix = f" #{code_for(BOX_CODE, platform_id, role)}"
     title = BOX_TITLE
     rows: Rows = []
     # 只有角色序号能从显式选项还原成按钮指令。

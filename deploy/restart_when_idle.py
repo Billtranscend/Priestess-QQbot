@@ -42,11 +42,15 @@ HEALTH_ENDS = re.compile(r"Skland health check: (?:\{'apply'|failed)")
 
 
 def journal() -> list[str]:
-    since = subprocess.run(
-        ["systemctl", "show", SERVICE, "-p", "ActiveEnterTimestamp", "--value"], capture_output=True, text=True, check=True
-    ).stdout.strip()
+    """现在这个进程自己的日志。启动时间只精确到秒：上一个进程在重启那一秒里开始的指令不会再有结束行，
+    算进来就会一直显示“忙”，所以只取现在的主进程写的行。"""
+    shown = subprocess.run(
+        ["systemctl", "show", SERVICE, "-p", "ActiveEnterTimestamp", "-p", "MainPID"], capture_output=True, text=True, check=True
+    ).stdout
+    unit = dict(row.split("=", 1) for row in shown.splitlines() if "=" in row)
     out = subprocess.run(
-        ["sudo", "-n", "journalctl", "-u", SERVICE, "--since", since, "--no-pager", "-o", "cat"], capture_output=True, text=True, check=True
+        ["sudo", "-n", "journalctl", "-u", SERVICE, f"_PID={unit['MainPID']}", "--since", unit["ActiveEnterTimestamp"],
+         "--no-pager", "-o", "cat"], capture_output=True, text=True, check=True
     ).stdout
     return out.splitlines()
 
