@@ -1,10 +1,15 @@
-"""平台群设置事件只校验桥接要用的字段，避免把字符串当成开关。"""
+"""平台群设置事件和状态查询只校验桥接要用的字段，避免把字符串当成开关。"""
 
 from __future__ import annotations
 
 import re
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class BotState(BaseModel):
+    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+    allow_proactive_msg: bool
 
 
 class GroupChange(BaseModel):

@@ -48,6 +48,7 @@ from nonebot.matcher import current_event, current_matcher
 from pydantic import BaseModel, ConfigDict
 
 from .idmap import GROUP_BASE, SELF, USER_BASE, IdMap
+from .schemas.group_events import BotState
 
 GROUP, C2C = "group", "c2c"
 
@@ -60,10 +61,9 @@ URL_REFUSED = 40_054_010
 # （平台文档）。
 EVERYONE = "<qqbot-at-everyone />"
 UNPROMPTED_REFUSED = 40_034_105  # 该群不允许机器人在没被搭话时主动发言
-MUTED_RETRY = (600.0, 3600.0, 6 * 3600.0, 24 * 3600.0)  # 某群连续第 1、2、3、4 次起拒收主动消息后，隔多少秒再试
 BOT_STATE_FRESH = 600.0  # 秒：同一个群问过 bot_state，这么久之内不再问
 BOT_STATE_PACE = 2.1  # 秒：bot_state 每分钟最多 30 次，全机器人两次之间至少隔这么久
-BOT_STATE_WAIT_MAX = 5.0  # 秒：轮到问 bot_state 要等更久就不问，照旧跳过
+BOT_STATE_WAIT_MAX = 5.0  # 秒：轮到问 bot_state 要等更久就跳过这次推送
 MEMBERS_NOT_GRANTED = 11253  # 成员名单权限是逐个机器人单独开通的
 MEMBER_PAGES = 400  # 平台成员名单最多读这么多页（每页 30 人）；到了上限还没读完的，不算读完
 MEMBER_PAGE_PACE = 1.1  # 读成员名单时任意两次请求（不分哪个群）至少隔这么多秒（文档写这个接口 60 QPM）
@@ -264,8 +264,16 @@ def remember_author(message_id: str, data: Mapping[str, Any]) -> None:
         AUTHOR_EXTRAS.popitem(last=False)
 
 
-class _Muted(Exception):
-    """已知该群拒收主动消息，而且没有可以回复的消息。"""
+class _Muted(ActionFailed):
+    """对外报 OneBot 拒收码，内部也要能按平台错误码阻止改写消息后再发。"""
+
+    code = UNPROMPTED_REFUSED
+
+    def __init__(self) -> None:
+        super().__init__(
+            status="failed", retcode=self.code,
+            msg="the group does not let the bot speak unprompted", wording="本群未允许机器人主动发言",
+        )
 
 
 def without_trailing_space(message: Message) -> Message:
@@ -350,11 +358,6 @@ def _lighten(record: "Record | None") -> None:
     words = {"image": "[图片]", "record": "[语音]", "video": "[视频]", "file": "[文件]"}
     light = Message(MessageSegment.text(words[seg.type]) if _inline(seg) else seg for seg in record.event["message"])
     record.event["message"], record.event["raw_message"] = light, str(light)
-
-
-# 刚才那次发送是不是挂在成员消息上的回复（而不是主动消息）。每次发送各自一份：几条回复同时发送时互不覆盖，
-# 不会因为别人的回复，把一个不收主动消息的群误判成又收了。
-_was_reply: contextvars.ContextVar[bool] = contextvars.ContextVar("was_reply", default=False)
 
 
 @dataclass
@@ -442,8 +445,7 @@ class Bridge:
         self._members_backoff = 0.0  # 上一次 429 之后的暂停秒数；成功一次就归零
         self._member_tasks: dict[str, asyncio.Task] = {}  # 群 OpenID -> 正在排队或在读的那一次（每群最多一个）
         self._info_next_at = 0.0  # 群和用户的基本信息请求共用同一个时间间隔
-        self._refusals: dict[str, int] = {}  # 群 OpenID -> 连续拒收主动消息的次数（重启后从头算）
-        self._state_asked: dict[str, float] = {}  # 群 OpenID -> 上次问 bot_state 的 time.monotonic()
+        self._state_asked: dict[str, float] = {}  # 群 OpenID -> 上次排上 bot_state 查询或收到关闭事件的单调时钟读数
         self._state_next_at = 0.0  # time.monotonic() 到这个时刻之前不问 bot_state（全机器人共用）
         # 正在读成员名单的群 -> 每次读一组（读期间发言、进群的人，读期间发言、进群、退群的人，读期间进群、退群的人）
         self._reading: dict[str, list[tuple[set[str], set[str], set[str]]]] = {}
@@ -1015,8 +1017,25 @@ class Bridge:
         finally:
             self._sending_less(kind, openid)
 
+    async def _post_group_message(self, *, group_openid: str, **payload: Any) -> Any:
+        """群消息共用同一个发送入口，按钮、补发的 @ 和被动回复失败后的主动发送也要检查开关。"""
+        reply = bool(payload.get("msg_id") or payload.get("event_id"))
+        if not reply and self._muted(group_openid) and not await self._allowed_again(group_openid):
+            raise _Muted()
+        try:
+            result = await self.qq.post_group_messages(group_openid=group_openid, **payload)
+        except Exception as e:
+            if getattr(e, "code", None) == UNPROMPTED_REFUSED and not _passive_only():
+                self.idmap.set_group_muted(group_openid, True)
+                row = self.idmap.group_by_openid(group_openid)
+                logger.info(f"official bridge: group {row['gid'] if row else '?'} does not let the official bot speak unprompted; not sent")
+            raise
+        if not reply and self._muted(group_openid):
+            self.idmap.set_group_muted(group_openid, False)
+        return result
+
     async def _post_part(self, kind: str, openid: str, part: Part) -> tuple[str, str | None]:
-        post = self.qq.post_group_messages if kind == GROUP else self.qq.post_c2c_messages
+        post = self._post_group_message if kind == GROUP else self.qq.post_c2c_messages
         target = {"group_openid": openid} if kind == GROUP else {"openid": openid}
         text = part.text
         if part.file_type:
@@ -1086,7 +1105,6 @@ class Bridge:
             inbound = self._pick_inbound(kind, openid)
             if strict and inbound is not _current.get():
                 inbound = None  # 只许被动回复：只认正在回答的这一条，不去挂这位成员别的消息
-            _was_reply.set(inbound is not None)
             if inbound is not None:
                 inbound.used += 1
                 # 回复 @ 了机器人的消息时，平台不会自动 @ 发消息的人（在群里实测过）：插件写的 @ 照样发
@@ -1114,7 +1132,6 @@ class Bridge:
                         logger.info(f"official bridge: passive reply refused ({getattr(e, 'code', type(e).__name__)}) {age}s after the message; not sent (passive only)")
                     else:
                         logger.info(f"official bridge: passive reply refused ({getattr(e, 'code', type(e).__name__)}) {age}s after the message, sending unprompted")
-            _was_reply.set(False)
             if strict:
                 raise ActionFailed(status="failed", retcode=1400, msg="only a passive reply was allowed", wording="这条消息已经不能回复，按要求不改成主动消息")
             await self._pace(kind, openid)
@@ -1153,25 +1170,11 @@ class Bridge:
             if self.mention_markup:
                 parts = self._words_apart(parts)
         for part in parts:
-            try:
-                if kind == GROUP and self._muted(openid) and self._pick_inbound(kind, openid) is None and not await self._allowed_again(openid):
+            # 上传前就拦下已知不能发的推送。上传或排队期间权限和可回复的消息都可能变化。
+            if kind == GROUP and self._muted(openid) and self._pick_inbound(kind, openid) is None:
+                if not await self._allowed_again(openid):
                     raise _Muted()
-                official_id, ref_idx = await self._post(kind, openid, part)
-            except Exception as e:
-                # 不允许机器人主动发言的群只接受对平台投递的消息的回复：平台拒收时记下这个群（只许被动回复的插件不记），
-                # 已知拒收而没有可回复的消息时按平台的拒收码报出
-                row = self.idmap.group_by_openid(openid) if kind == GROUP and not _passive_only() else None
-                if row is not None and getattr(e, "code", None) == UNPROMPTED_REFUSED:
-                    self._mark_refused(row)
-                    logger.info(f"official bridge: group {row['gid']} does not let the official bot speak unprompted; not sent")
-                if isinstance(e, _Muted):
-                    raise ActionFailed(status="failed", retcode=UNPROMPTED_REFUSED, msg="the group does not let the bot speak unprompted", wording="本群未允许机器人主动发言") from None
-                raise
-            else:
-                if kind == GROUP and not _was_reply.get():
-                    row = self.idmap.group_by_openid(openid)
-                    if row is not None and row["muted_at"]:
-                        self._clear_refusals(openid)
+            official_id, ref_idx = await self._post(kind, openid, part)
             if official_id:
                 ids.append(official_id)
             ref = ref or ref_idx
@@ -1218,7 +1221,10 @@ class Bridge:
             else:
                 await self._pace(GROUP, openid)
             words = f"以上是 {markdown_escaped(asked)} 的结果" if asked else "以上是结果"  # 已经 @ 了他，不再说“你的”
-            await self.qq.post_group_messages(group_openid=openid, msg_type=2, markdown=MessageMarkdown(content=f"{mention_tag(member)} {words}"), **attached)
+            await self._post_group_message(
+                group_openid=openid, msg_type=2, markdown=MessageMarkdown(content=f"{mention_tag(member)} {words}"),
+                **attached,
+            )
         except Exception as e:
             logger.info(f"official bridge: the mention after a picture was not sent ({getattr(e, 'code', None) or type(e).__name__})")
 
@@ -1239,7 +1245,7 @@ class Bridge:
             ])
             for r, row in enumerate(rows[:5])
         ]))
-        post = self.qq.post_group_messages if kind == GROUP else self.qq.post_c2c_messages
+        post = self._post_group_message if kind == GROUP else self.qq.post_c2c_messages
         target = {"group_openid": openid} if kind == GROUP else {"openid": openid}
         inbound = self._pick_inbound(kind, openid)
         attached: dict[str, Any] = {}
@@ -1315,36 +1321,23 @@ class Bridge:
         left = 0 if self.idmap.meta(f"everyone:{self._group(int(group_id))}") == self._today() else 1
         return {"can_at_all": True, "remain_at_all_count_for_group": left, "remain_at_all_count_for_uin": left}
 
-    def _mark_refused(self, row: sqlite3.Row) -> None:
-        openid = row["openid"]
-        self._refusals[openid] = self._refusals.get(openid, 0) + 1 if row["muted_at"] else 1
-        self.idmap.set_group_muted(openid, True)
-
-    def _clear_refusals(self, openid: str) -> None:
-        self.idmap.set_group_muted(openid, False)
-        self._refusals.pop(openid, None)
-
     def proactive_changed(self, row: sqlite3.Row, allowed: bool) -> None:
         openid, gid = row["openid"], row["gid"]
+        self.idmap.set_group_muted(openid, not allowed)
         if allowed:
-            self._clear_refusals(openid)
             logger.info(f"official bridge: group {gid} lets the official bot speak unprompted again (event)")
         else:
-            self._mark_refused(row)
             # 事件已经给了最新答案，下一条推送不必再问 bot_state。
             self._state_asked[openid] = time.monotonic()
             logger.info(f"official bridge: group {gid} no longer lets the official bot speak unprompted (event)")
 
     def _muted(self, group_openid: str) -> bool:
-        """该群拒收过主动消息，还没到再试的时候：连续拒收越多次，隔得越久（最多一天）。"""
+        """平台确认允许主动发言前，拒收标记一直有效，不能靠发消息试探。"""
         row = self.idmap.group_by_openid(group_openid)
-        if not row or not row["muted_at"]:
-            return False
-        wait = MUTED_RETRY[min(self._refusals.get(group_openid, 1), len(MUTED_RETRY)) - 1]
-        return time.time() - row["muted_at"] < wait
+        return row is not None and bool(row["muted_at"])
 
     async def _allowed_again(self, group_openid: str) -> bool:
-        """跳过之前先问平台（bot_state）：群主已经打开主动发言，就清掉标记照发。
+        """仅在 bot_state 明确允许主动发言时清掉标记，放行本次推送。
 
         同一个群 BOT_STATE_FRESH 秒内只问一次；全机器人按 BOT_STATE_PACE 排队，要等超过 BOT_STATE_WAIT_MAX 秒就不问。"""
         now = time.monotonic()
@@ -1360,14 +1353,14 @@ class Bridge:
             await asyncio.sleep(wait)
         try:
             url = self.qq.adapter.get_api_base().joinpath("v2", "groups", group_openid, "bot_state")
-            answer = await self.qq._request(Request("GET", url)) or {}
+            answer = BotState.model_validate(await self.qq._request(Request("GET", url)))
         except Exception as e:
             logger.info(f"official bridge: bot_state not read ({getattr(e, 'code', None) or type(e).__name__})")
             return False
         # 等待回复期间收到的关闭事件优先于这次查询。
-        if self._state_asked.get(group_openid) != now or answer.get("allow_proactive_msg") is not True:
+        if self._state_asked.get(group_openid) != now or answer.allow_proactive_msg is not True:
             return False
-        self._clear_refusals(group_openid)
+        self.idmap.set_group_muted(group_openid, False)
         row = self.idmap.group_by_openid(group_openid)
         logger.info(f"official bridge: group {row['gid'] if row else '?'} lets the official bot speak unprompted again (bot_state)")
         return True

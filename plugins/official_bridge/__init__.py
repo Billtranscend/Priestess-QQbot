@@ -170,12 +170,6 @@ async def _on_official_event(bot: QQBot, event: qe.Event) -> None:
     if isinstance(event, qe.FriendAddEvent):
         background.add(task := asyncio.create_task(_name_new_friend(bridge, event.openid)))
         task.add_done_callback(background.discard)
-    if isinstance(event, (qe.GroupMsgReceiveEvent, qe.GroupMsgRejectEvent)):  # 管理员开启或关闭了机器人的主动消息
-        gid = bridge.idmap.group_id(event.group_openid)
-        muted = isinstance(event, qe.GroupMsgRejectEvent)
-        bridge.idmap.set_group_muted(event.group_openid, muted)
-        logger.info(f"official bridge: group {gid} {'turned off' if muted else 'turned on'} unprompted messages")
-        return
     converted = bridge.convert(event)
     if converted is None:
         logger.debug(f"official bridge: {type(event).__name__} has no OneBot counterpart")
