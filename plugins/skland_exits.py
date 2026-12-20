@@ -16,7 +16,7 @@ from nonebot_plugin_skland.api import login, request
 
 ROOT = Path(__file__).resolve().parents[1]
 EXITS_FILE = ROOT / "data" / "skland_health" / "exits.json"
-# 连默认出口在内。签到和战争回响采集在每个出口各占 10 条数据库连接，连接池是 20+20，要给成员的指令留连接。
+# 连默认出口在内。签到和战争回响采集在每个出口各占 10 条数据库连接，连接池是 20+40，三个出口时还剩一半给成员的指令。
 EXITS_MAX = 3
 PROBE_SECONDS = 5
 
