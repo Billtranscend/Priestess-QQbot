@@ -489,7 +489,7 @@ async def _(arg: Message = CommandArg(), command: tuple[str, ...] = Command()) -
 async def _(event: MessageEvent, arg: Message = CommandArg()) -> None:
     action = arg.extract_plain_text().strip()
     if action not in ("退出", "加入"):
-        await stats_opt.finish("用法：/攻略统计 退出  或  /攻略统计 加入\n（竞速榜、/干员统计 和资料卡上的常用队友会使用已绑定群友的战争回响 / 影拓丰碑最佳记录和干员持有情况）")
+        await stats_opt.finish("用法：/攻略统计 退出  或  /攻略统计 加入\n（竞速榜、/干员统计 和资料卡上的常用队友会使用已绑定用户的战争回响 / 影拓丰碑最佳记录和干员持有情况）")
     echo_store.set_optout(str(event.user_id), action == "退出")
     await stats_opt.finish("已退出统计，你的记录不会再被收集，也不会出现在竞速榜上" if action == "退出" else "已重新加入通关阵容统计，下次更新后生效", at_sender=True)
 

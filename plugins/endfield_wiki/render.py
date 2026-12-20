@@ -368,7 +368,11 @@ def _usage_rows(rows: list[tuple[str, int, int]], unit: str) -> str:
     )
 
 
-REFINE_MARGIN = 0.1  # 与该装备精锻最多的词条相差不超过这个值的词条，都标为群友主练的词条
+# 这几节统计的是所有已绑定的用户，不只是发指令的这个群
+BUILDS_TITLE = "配装统计"
+TEAM_TITLE = "组队统计"
+WEARERS_TITLE = "穿戴统计"
+REFINE_MARGIN = 0.1  # 与该装备精锻最多的词条相差不超过这个值的词条，都标为用户主练的词条
 
 
 def _piece_rows(build: dict, pieces: dict[str, dict]) -> tuple[str, bool]:
@@ -390,19 +394,19 @@ def _piece_rows(build: dict, pieces: dict[str, dict]) -> tuple[str, bool]:
 
 
 def _builds_box(builds: dict | None, min_sample: int, pieces: dict[str, dict], by_potential: bool = False) -> str:
-    """已绑定群友给这个干员用的配装；游戏数据里没有官方推荐。
+    """已绑定用户给这个干员用的配装；游戏数据里没有官方推荐。
 
     by_potential（6 星干员）：每个潜能分组（endfield_guide.builds.POTENTIAL_GROUPS）一块，展示该组
     最常用的套装；不足 `min_sample` 人的组会注明。否则展示最常用的几个套装，第一个总带上配装，
-    后面的只有在至少 `min_sample` 位群友用这个套装时才带配装。
+    后面的只有在至少 `min_sample` 位用户用这个套装时才带配装。
     每套配装都是该套装下穿的人最多的整套组合。
     `pieces` 把列出的装备名映射到 {"src": 图标, "attrs": [词条名]}。
     """
     blocks_of = (builds or {}).get("by_potential" if by_potential else "builds") or []
     total = sum(block["n"] for block in blocks_of) if by_potential else (builds or {}).get("n", 0)
     if total < min_sample:
-        body = f'<div class="hint">已成套的群友不足 {min_sample} 人，暂无统计。</div>'
-        return _sec("群友配装", body)
+        body = f'<div class="hint">已成套的用户不足 {min_sample} 人，暂无统计。</div>'
+        return _sec(BUILDS_TITLE, body)
     blocks, refined = "", False
     for rank, build in enumerate(blocks_of):
         head = f'<div class="grp"><b>{escape(build["group"])}</b><span>{build["n"]}<i>人</i></span></div>' if by_potential else ""
@@ -416,23 +420,23 @@ def _builds_box(builds: dict | None, min_sample: int, pieces: dict[str, dict], b
             refined = refined or chips
             detail = f'<div class="lo">这套完整配装 <b>{build["count"]}</b> 人在穿</div>{rows}'
         blocks += f'<div class="typ">{head}<div class="use">{share}</div>{detail}</div>'
-    refine_hint = "词条后的数字是这样穿的群友对该词条的平均精锻次数（满 3 次），黄底是这件装备上群友精锻最多的词条。" if refined else ""
-    how = ("按干员潜能分两组，每组是用得最多的套装，以及该套装下最多群友穿的完整配装（4 件一起算）。" if by_potential
-           else "每个套装下面是穿这套的群友里最多人穿的完整配装（4 件一起算）。")
+    refine_hint = "词条后的数字是这样穿的用户对该词条的平均精锻次数（满 3 次），黄底是这件装备上用户精锻最多的词条。" if refined else ""
+    how = ("按干员潜能分两组，每组是用得最多的套装，以及该套装下最多用户穿的完整配装（4 件一起算）。" if by_potential
+           else "每个套装下面是穿这套的用户里最多人穿的完整配装（4 件一起算）。")
     body = (
         f"{blocks}"
-        f'<div class="hint">{how}{refine_hint}统计自已绑定群友 Lv70 以上、已凑齐 3 件套的该干员，每天更新；不是官方推荐。发送 /套装名 查看套装详情。</div>'
+        f'<div class="hint">{how}{refine_hint}统计自已绑定用户 Lv70 以上、已凑齐 3 件套的该干员，每天更新；不是官方推荐。发送 /套装名 查看套装详情。</div>'
     )
-    return _sec("群友配装", body, f"{total} 人已成套")
+    return _sec(BUILDS_TITLE, body, f"{total} 人已成套")
 
 
-TEAM_MIN = 3  # 群友人数；少于这个就没有参考意义
+TEAM_MIN = 3  # 人数；少于这个就没有参考意义
 
 
 def _partners_box(team: dict | None, mates: dict[str, dict], self_id: str, self_src: str) -> str:
-    """群友在战争回响 / 影拓丰碑通关中让这个干员和谁组队，以及最常见的完整阵容。"""
+    """已绑定用户在战争回响 / 影拓丰碑通关中让这个干员和谁组队，以及最常见的完整阵容。"""
     if not team or team["n"] < TEAM_MIN:
-        return _sec("群友组队", f'<div class="hint">用这名干员通关过高难关卡的群友不足 {TEAM_MIN} 人，暂无统计。</div>')
+        return _sec(TEAM_TITLE, f'<div class="hint">用这名干员通关过高难关卡的用户不足 {TEAM_MIN} 人，暂无统计。</div>')
 
     def face(cid: str, cls: str = "") -> str:
         src = self_src if cid == self_id else mates.get(cid, {}).get("src", "")
@@ -448,8 +452,8 @@ def _partners_box(team: dict | None, mates: dict[str, dict], self_id: str, self_
         for ids, count in team["teams"] if count >= 2
     )
     body = f'<div class="use mate">{rows}</div>' + (f'<div class="lineups"><div class="tt">常见完整阵容</div>{lineups}</div>' if lineups else "")
-    body += '<div class="hint">统计自已绑定群友的战争回响、影拓丰碑通关阵容，百分比为带过这名干员的群友中与该干员同队过的比例；每人每种组合只计一次，每天更新。</div>'
-    return _sec("群友组队", body, f'{team["n"]} 人带过')
+    body += '<div class="hint">统计自已绑定用户的战争回响、影拓丰碑通关阵容，百分比为带过这名干员的用户中与该干员同队过的比例；每人每种组合只计一次，每天更新。</div>'
+    return _sec(TEAM_TITLE, body, f'{team["n"]} 人带过')
 
 
 def equip_set_html(equip_set: dict, icons: dict[str, str], version: str, usage: dict | None, min_sample: int, asked: str = "") -> str:
@@ -473,14 +477,14 @@ def equip_set_html(equip_set: dict, icons: dict[str, str], version: str, usage: 
         tables += _sec(escape(part), f'<table class="eq">{rows}</table>', f"{len(pieces)} 件可选")
     loose = bool(equip_set.get("loose"))
     if usage and usage["n"] >= min_sample:
-        share = ("百分比为该干员（Lv70 以上）的群友中至少穿了这个系列一件的比例" if loose else "百分比为该干员已成套的群友中使用本套装的比例")
+        share = ("百分比为该干员（Lv70 以上）的用户中至少穿了这个系列一件的比例" if loose else "百分比为该干员已成套的用户中使用本套装的比例")
         use_body = (
             f'<div class="use">{_usage_rows(usage["operators"], "人")}</div>'
-            f'<div class="hint">{share}；统计自已绑定群友 Lv70 以上的干员，每天更新。</div>'
+            f'<div class="hint">{share}；统计自已绑定用户 Lv70 以上的干员，每天更新。</div>'
         )
-        use_box = _sec("群友给谁穿", use_body, f'{usage["n"]} 人在穿' if loose else f'{usage["n"]} 套')
+        use_box = _sec(WEARERS_TITLE, use_body, f'{usage["n"]} 人在穿' if loose else f'{usage["n"]} 套')
     else:
-        use_box = _sec("群友给谁穿", f'<div class="hint">穿{"这个系列" if loose else "这套"}的群友不足 {min_sample} 人，暂无统计。</div>')
+        use_box = _sec(WEARERS_TITLE, f'<div class="hint">穿{"这个系列" if loose else "这套"}的用户不足 {min_sample} 人，暂无统计。</div>')
     head = ef_theme.head(
         "Arknights: Endfield · " + ("Loose Equipment" if loose else "Equipment Set"),
         escape(equip_set["name"]),
