@@ -10,12 +10,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-import httpx
 from nonebot_plugin_skland.api import SklandAPI, SklandLoginAPI
 from nonebot_plugin_skland.exception import LoginException
 from nonebot_plugin_skland.model import Character, SkUser
 from nonebot_plugin_skland.schemas import CRED
 
+from plugins import skland_exits as exits
 from plugins.shared import SSL_CONTEXT
 
 from .tiers import DAY, sanity_spent
@@ -37,7 +37,7 @@ async def signed_get(url: str, user: SkUser) -> dict:
 
     async def call() -> dict:
         cred = CRED(cred=user.cred, token=user.cred_token)
-        async with httpx.AsyncClient(timeout=20, verify=SSL_CONTEXT) as client:
+        async with exits.client(timeout=20, verify=SSL_CONTEXT) as client:
             response = await client.get(url, headers=await SklandAPI.get_sign_header(cred, url, method="get"))
         if response.status_code >= 500 or response.status_code == 429:  # 限流、服务器出错：不是对这个人的回答
             raise Unreadable(f"http {response.status_code}")

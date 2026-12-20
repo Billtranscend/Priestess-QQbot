@@ -1,4 +1,4 @@
-"""森空岛防火墙按来源地址限速，签到和预刷新需要让上游请求使用各自限速的本机出口。"""
+"""为森空岛请求选择当前任务的本机出口。签到和预刷新的限速由 skland_health 负责。"""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ import httpx
 from nonebot import logger
 from nonebot_plugin_skland.api import login, request
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 EXITS_FILE = ROOT / "data" / "skland_health" / "exits.json"
-# 每个出口同时开 SIGN_WORKERS 个数据库会话，连接池是 20+20，要给成员的指令留连接。
+# 连默认出口在内。签到和战争回响采集在每个出口各占 10 条数据库连接，连接池是 20+20，要给成员的指令留连接。
 EXITS_MAX = 3
 PROBE_SECONDS = 5
 
@@ -59,6 +59,23 @@ async def reachable(address: str) -> bool:
     return True
 
 
+async def live() -> tuple[list[str | None], int]:
+    """默认出口不探测，额外出口并行探测后按配置顺序取用。"""
+    addresses = extra_addresses()
+    if not addresses:
+        return [None], 0
+    results = await asyncio.gather(*(reachable(address) for address in addresses))
+    available: list[str | None] = [None]
+    down = 0
+    for address, ok in zip(addresses, results):
+        if ok:
+            available.append(address)
+        else:
+            logger.warning(f"Skland exits: {address} unreachable, skipped this round")
+            down += 1
+    return available, down
+
+
 def send_from(address: str | None) -> None:
     """只在当前任务选择出口，None 让系统按默认路由发送。"""
     _address.set(address)
@@ -68,7 +85,7 @@ class _Httpx:
     def AsyncClient(self, *args: Any, **kwargs: Any) -> httpx.AsyncClient:
         address = _address.get()
         if address is not None and "transport" not in kwargs:
-            kwargs["transport"] = httpx.AsyncHTTPTransport(local_address=address)
+            kwargs["transport"] = httpx.AsyncHTTPTransport(local_address=address, verify=kwargs.pop("verify", True))
         return httpx.AsyncClient(*args, **kwargs)
 
     def __getattr__(self, name: str) -> Any:
@@ -78,6 +95,17 @@ class _Httpx:
 _httpx = _Httpx()
 
 
+def client(**kwargs: Any) -> httpx.AsyncClient:
+    """按当前任务的出口创建客户端。
+
+    指定 transport 后客户端的 verify 不再生效，因此绑定出口时要把 verify 交给 transport。
+    """
+    return _httpx.AsyncClient(**kwargs)
+
+
 def install() -> None:
     """上游自行创建客户端，只替换这两个模块的引用，其他插件仍直接使用 httpx。"""
     request.httpx = login.httpx = _httpx
+
+
+install()

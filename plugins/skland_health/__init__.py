@@ -107,7 +107,8 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import backup, exits, inactive
+from . import backup, inactive
+from plugins import skland_exits as exits
 from plugins.shared import block_skland, blocked_skland, tell_superusers, write_json
 from plugins.skland_away import AWAY_DAYS, away_owners, days_left, overdue, paused_owners, still_away, superuser_owners
 
@@ -1296,7 +1297,6 @@ def _install_network_retries() -> None:
 
 
 _install_network_retries()
-exits.install()
 
 
 async def _save_tokens(session: AsyncSession, label: str = "Nightly sign-in") -> bool:
@@ -1400,17 +1400,12 @@ class Exit:
 
 
 async def _live_exits() -> tuple[list[Exit], int]:
-    """默认出口不探测，额外出口并行探测后按配置顺序取用。"""
-    live = [Exit(None, _pace)]
-    addresses = exits.extra_addresses()
-    if not addresses:
-        return live, 0
-    reachable = await asyncio.gather(*(exits.reachable(address) for address in addresses))
-    down = 0
-    for address, ok in zip(addresses, reachable):
-        if not ok:
-            logger.warning(f"Skland exits: {address} unreachable, skipped this round")
-            down += 1
+    """预刷新和签到按地址复用各自的限速器。"""
+    addresses, down = await exits.live()
+    live = []
+    for address in addresses:
+        if address is None:
+            live.append(Exit(None, _pace))
             continue
         if address not in _extra_paces:
             _extra_paces[address] = Pace(api=API_PER_MINUTE, refresh=API_PER_MINUTE)

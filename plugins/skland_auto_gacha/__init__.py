@@ -17,7 +17,6 @@ from datetime import datetime, timezone
 from importlib.metadata import version
 from pathlib import Path
 
-import httpx
 from nonebot import get_driver, logger, require
 from nonebot.plugin import PluginMetadata
 from apscheduler.triggers.cron import CronTrigger
@@ -36,9 +35,9 @@ from nonebot_plugin_skland.schemas import EndfieldPoolType
 from nonebot_plugin_skland.services import binding
 from nonebot_plugin_skland.services.gacha import get_all_ef_gacha_records
 
-
-from plugins.shared import SSL_CONTEXT, begin_write, insert_new, retry_deadlock
 import plugins.skland_activity as activity
+from plugins import skland_exits as exits
+from plugins.shared import SSL_CONTEXT, begin_write, insert_new, retry_deadlock
 from plugins.skland_away import paused_owners
 
 from .core import DAY_STARTS, FULL_CHECK_DAYS, Queue, TZ, full_check_turn, login_expired, record_values
@@ -48,7 +47,7 @@ from .core import DAY_STARTS, FULL_CHECK_DAYS, Queue, TZ, full_check_turn, login
 # 往回读，读到第一条已存的记录为止。一个角色的记录在所有卡池都读完后一次性保存，所以存下的
 # 始终是从最新往旧、连续完整的一段。
 # 兜底：每个成员每 30 天有一天（full_check_turn）完整读一遍，读到的超出最新那一段的记录记为 `missed`（不为 0 时记 WARNING）。
-WORKERS = 10  # 同时同步的成员数：10 个时森空岛没有变慢，和明日方舟同步、竞速榜采集三项同时开也没有限流
+WORKERS = 10  # 同时同步的成员数，每个出口各这么多。10 个时森空岛没有变慢，和明日方舟同步、竞速榜采集三项同时开也没有限流
 REQUEST_GAP = 2  # 同一个 worker 两个成员之间的秒数
 POOL_GAP = 0.5  # 每晚同步时同一个角色两个卡池之间的秒数
 
@@ -165,7 +164,7 @@ async def read_role(role, grant: str, known: Stored, full: bool = False, gap: fl
     if full or not known:
         pools = await read_pools(lambda pool: get_all_ef_gacha_records(role.channel_master_id, pool, role_token), gap)
     else:
-        async with httpx.AsyncClient(verify=SSL_CONTEXT) as client:
+        async with exits.client(verify=SSL_CONTEXT) as client:
             fetch = functools.partial(SklandAPI.get_ef_gacha_history, client=client)
             pools = await read_pools(lambda pool: new_ef_gacha_records(pool, role.channel_master_id, role_token, known, fetch), gap)
     records, versions, missed = {}, {}, 0
@@ -376,8 +375,9 @@ async def _skip(item) -> str | None:
     return None if verdict == activity.tiers.READ else verdict
 
 
-async def _work():
+async def _work(address: str | None) -> None:
     """一个 worker：反复取下一个没人在处理的成员来同步，直到队列里没有到期的任务项。"""
+    exits.send_from(address)
     while not _stopping and (item := _queue.next(_working)) is not None:
         _working.add(item[0])
         try:
@@ -407,7 +407,7 @@ async def _work():
         await asyncio.sleep(REQUEST_GAP)
 
 
-async def drain_queue():
+async def drain_queue() -> None:
     global _active
     if _queue is None or _busy.locked() or _stopping:
         return
@@ -415,9 +415,13 @@ async def drain_queue():
         _active = asyncio.current_task()
         try:
             await queue_daily()  # 停机后补上一次错过的每日时段。
+            if _queue.next(_working) is None:  # 空闲时每 10 秒轮询一次，不必探测出口。
+                return
+            addresses, _ = await exits.live()
             async with asyncio.TaskGroup() as group:
-                for _ in range(WORKERS):
-                    group.create_task(_work())
+                for address in addresses:
+                    for _ in range(WORKERS):
+                        group.create_task(_work(address))
         except asyncio.CancelledError:
             raise
         except Exception as exc:

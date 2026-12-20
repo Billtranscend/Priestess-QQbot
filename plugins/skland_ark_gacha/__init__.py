@@ -68,6 +68,7 @@ from nonebot_plugin_user import UserSession, get_user
 
 import plugins.skland_activity as activity
 from plugins import ef_theme, skland_ark_assets
+from plugins import skland_exits as exits
 from plugins.skland_ef_theme.gacha import Sheet
 from plugins.skland_away import paused_owners
 from plugins.skland_auto_gacha.core import DAY_STARTS, Queue, TZ, login_expired
@@ -91,7 +92,7 @@ DAILY_ID = "skland_auto_arkgacha_daily"
 WORKER_ID = "skland_auto_arkgacha_worker"
 SEEN_ID = "skland_auto_arkgacha_seen"
 SEEN_SECONDS = 60
-WORKERS = 10  # 同时同步的成员数：10 个时森空岛没有变慢，和终末地同步、竞速榜采集三项同时开也没有限流
+WORKERS = 10  # 同时同步的成员数，每个出口各这么多。10 个时森空岛没有变慢，和终末地同步、竞速榜采集三项同时开也没有限流
 REQUEST_GAP = 2  # 同一个 worker 两个成员之间的秒数
 NO_RECORDS = "还没有保存的抽卡记录，请发送 /mrfz抽卡记录更新 拉取数据"
 OTHER_NO_RECORDS = "对方还没有保存的明日方舟抽卡记录"
@@ -559,8 +560,9 @@ async def _skip(item) -> str | None:
     return None if verdict == activity.tiers.READ else verdict
 
 
-async def _work() -> None:
+async def _work(address: str | None) -> None:
     """一个 worker：反复取下一个没人在处理的成员来同步，直到队列里没有到期的任务项。"""
+    exits.send_from(address)
     while not _stopping and (item := _queue.next(_working)) is not None:
         _working.add(item[0])
         try:
@@ -596,9 +598,13 @@ async def drain_queue() -> None:
         _active = asyncio.current_task()
         try:
             await queue_daily()  # 也补上机器人停机时错过的时段
+            if _queue.next(_working) is None:  # 空闲时每 10 秒轮询一次，不必探测出口。
+                return
+            addresses, _ = await exits.live()
             async with asyncio.TaskGroup() as group:
-                for _ in range(WORKERS):
-                    group.create_task(_work())
+                for address in addresses:
+                    for _ in range(WORKERS):
+                        group.create_task(_work(address))
         except asyncio.CancelledError:
             raise
         except Exception as exc:

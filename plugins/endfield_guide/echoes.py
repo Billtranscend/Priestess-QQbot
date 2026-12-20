@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
 import plugins.skland_activity as activity
+from plugins import skland_exits as exits
 from plugins.endfield_wiki.data import TIERS, split_stage_name
 from plugins.skland_activity.status import RecordError, Unreadable, signed_get
 from plugins.skland_away import paused_owners
@@ -38,7 +39,7 @@ WAR_ECHOES_URL = "https://zonai.skland.com/api/v1/game/endfield/card/war-echoes"
 INDIE_HARD_URL = "https://zonai.skland.com/api/v1/game/endfield/card/indie-hard"  # 影拓丰碑
 DIFFICULTY_FIELDS = (("normalDungeon", "普通"), ("hardDungeon", "困难"), ("cruelDungeon", "残酷"))
 REQUEST_GAP = 2.0  # 同一个 worker 两次请求之间的间隔
-WORKERS = 10  # 同时拉取的群友数：10 个时森空岛没有变慢，和两款抽卡同步三项同时开也没有限流
+WORKERS = 10  # 每个出口同时拉取的群友数：10 个时森空岛没有变慢，和两款抽卡同步三项同时开也没有限流
 SAVE_SECONDS = 300  # 采集中途隔多久保存一次通关记录：整份约 20 MB，每写一次要卡主线程约 0.3 秒
 COMMIT_TRIES = 4  # 保存 token 时数据库被别的写操作锁住：最多试几次
 CARD_RETRY_PAUSE = 120  # 名片读不了的群友等这一轮跑完、再隔这么久重读一遍：森空岛名片接口出错多是几分钟一阵
@@ -247,10 +248,10 @@ class EchoStore:
         missed: set[str] = set()  # 这一轮没拉到通关记录的群友：上一轮的记录先留着，这一轮结束时再定
         again: list[tuple[str, int]] = []  # 名片读不了的群友：这一轮跑完再读一遍
 
-        async def worker() -> None:
-            # 每个 worker 一个 session：AsyncSession 不能被并发任务共用。整轮都占着一条数据库连接，
-            # 所以连接池要比三项夜间任务的 worker 加起来还大（见 .env.prod 的 SQLALCHEMY_ENGINE_OPTIONS）
+        # AsyncSession 不能跨任务共用。每个出口整轮占用 WORKERS 条连接，连接池还要留出其他任务和指令的用量。
+        async def worker(address: str | None) -> None:
             nonlocal done, saved
+            exits.send_from(address)
             async with get_session(expire_on_commit=False, autoflush=False) as session:
                 while not queue.empty():
                     qq, bind_id = queue.get_nowait()
@@ -269,9 +270,11 @@ class EchoStore:
 
         finished = False
         try:
+            addresses, _ = await exits.live()
             async with asyncio.TaskGroup() as group:  # 一个 worker 失败会在最终保存前停掉其他 worker
-                for _ in range(WORKERS):
-                    group.create_task(worker())
+                for address in addresses:
+                    for _ in range(WORKERS):
+                        group.create_task(worker(address))
             finished = True
             if again:
                 await self._reread_cards(again, build_members, stats)

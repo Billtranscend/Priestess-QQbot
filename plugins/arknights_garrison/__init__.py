@@ -12,7 +12,7 @@
 
 /卫戍榜 不分群（与 /zmd欧非榜 相同）：每天 10:30（官方每天 10:00 刷新之后，避开夜间签到）
 用每个成员自己的森空岛登录读取他每个明日方舟角色的战绩，奖杯最多的角色上榜（/卫 仍查默认角色），
-WORKERS 个成员同时读，只保存榜单要用的几个数字；网络出错没读到的成员，等其他人都读完、隔 RETRY_PAUSE 秒再读一遍；
+每个出口最多 WORKERS 个成员同时读，只保存榜单要用的几个数字；网络出错没读到的成员，等其他人都读完、隔 RETRY_PAUSE 秒再读一遍；
 还是一个角色也没读到时沿用他上一次的数字。成员可以发 /卫戍榜 更新 只更新自己（5 分钟一次）；超级用户可以发 /卫戍榜 刷新 立即统计一次（在服务器上则是放一个 recount 文件再重启）。
 本群成员显示群名片并标“本群”，其他人显示游戏内的名字；/卫戍榜 退出 / 加入 控制自己是否上榜。
 
@@ -76,6 +76,7 @@ from nonebot_plugin_skland.services.auth import refresh_credentials
 from nonebot_plugin_user import UserSession, get_user
 from sqlalchemy import select
 
+from plugins import skland_exits as exits
 from plugins.arknights_roster import fill_avatars, _avatar
 from plugins.skland_away import paused_owners
 from plugins.shared import write_json
@@ -99,7 +100,7 @@ OPTOUT_FILE = store.get_plugin_data_file("optout.json")
 HISTORY = History(store.get_plugin_data_file("history.sqlite3"))  # 本赛季记录到的对局摘要
 RECOUNT_FILE = store.get_plugin_data_file("recount")  # 有这个文件时，启动后统计一次（统计开始前删掉）；内容为 multi 时只读多角色成员
 BOARD_VERSION = 1
-WORKERS = 5  # 每天统计时同时读取的成员数
+WORKERS = 5  # 每天统计时每个出口同时读取的成员数
 COLLECT_PAUSE = 1.0  # 同一个 worker 两次读取之间的秒数
 RETRY_PAUSE = 30  # 统计时网络出错的成员，全部读完后隔多少秒再读一遍
 NETWORK = "网络请求失败"  # 上游请求超时、连不上时的说法
@@ -179,7 +180,7 @@ async def _ask_garrison(cred: CRED, uid: str, activity: str) -> GarrisonData:
     """上游 SklandAPI.ark_garrison 的副本，只多一步：对局历史为空时抛 NotPlayed（上游在这里报“格式异常”）。"""
     query = urlencode({"uid": uid, "activityId": activity})
     url = f"{GARRISON_URL}?{query}"
-    async with httpx.AsyncClient() as client:
+    async with exits.client() as client:
         try:
             headers = await SklandAPI.get_sign_header(cred, url, method="get")
             response = await client.get(url, headers=headers)
@@ -204,7 +205,7 @@ async def _history_missing(cred: CRED, uid: str, activity: str) -> bool:
     """上游对“对局历史为空”只说“接口响应格式异常”：再取一次原样的回答，看是不是这种情况（只在 ONE_REQUEST 为 False 时用）。"""
     url = f"{GARRISON_URL}?" + urlencode({"uid": uid, "activityId": activity})
     try:
-        async with httpx.AsyncClient() as client:
+        async with exits.client() as client:
             headers = await SklandAPI.get_sign_header(cred, url, method="get")
             payload = (await client.get(url, headers=headers)).json()
     except Exception:
@@ -529,7 +530,7 @@ def keep_or_replace(best: Standing | None, missed: str, before: Standing | None)
 
 
 async def collect(multi_only: bool = False) -> tuple[int, int]:
-    """为每个有默认明日方舟角色的成员读他每个明日方舟角色的战绩（WORKERS 个成员同时读），奖杯最多的角色上榜，保存榜单。
+    """为每个有默认明日方舟角色的成员读他每个明日方舟角色的战绩（每个出口最多 WORKERS 个成员同时读），奖杯最多的角色上榜，保存榜单。
     multi_only：只读有几个明日方舟角色的成员，其他人保留上一次的数字。
     返回（上榜人数，一个角色也没读到的人数）。
     开始时记一行日志，结束时记上榜人数或失败：deploy/restart_when_idle.py 看到开始了还没结束就不重启。"""
@@ -578,7 +579,8 @@ async def _collect(multi_only: bool) -> tuple[int, int]:
         if row is not None:
             standings.append(row)
 
-    async def worker() -> None:
+    async def worker(address: str | None) -> None:
+        exits.send_from(address)
         while not queue.empty():
             owner, characters = queue.get_nowait()
             said: Counter[str] = Counter()
@@ -588,7 +590,9 @@ async def _collect(multi_only: bool) -> tuple[int, int]:
             else:
                 settle(owner, best, missed, said)
 
-    await asyncio.gather(*(worker() for _ in range(min(WORKERS, len(members)) or 1)))
+    addresses, _ = await exits.live()
+    per_exit = min(WORKERS, len(members)) or 1
+    await asyncio.gather(*(worker(address) for address in addresses for _ in range(per_exit)))
     recovered = 0
     if again:  # 多半是森空岛一时忙不过来：其他人都读完了，歇一会儿再读一遍
         await asyncio.sleep(RETRY_PAUSE)
