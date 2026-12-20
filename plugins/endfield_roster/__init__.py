@@ -25,7 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from plugins import ef_theme
-from plugins.strict_command import command_ends_cleanly
+from plugins.strict_command import MENTION_NOT_SEEN, command_ends_cleanly, typed_mention
 
 require("nonebot_plugin_skland")
 require("nonebot_plugin_htmlrender")
@@ -410,6 +410,8 @@ async def _(
         return
 
     at = next((seg.data.get("qq") for seg in event.message if seg.type == "at" and seg.data.get("qq") != "all"), None)
+    if at is None and typed_mention(arg):
+        await roster.finish(MENTION_NOT_SEEN)
     target_id = (await get_user(user_session.platform, str(at))).id if at else user_session.user_id
     role = ROLE.search(text)  # 带空格写的 "all" 照旧忽略：本来就显示全部干员
     # 群友的默认角色，或按 /skl角色 里的序号指定自己的另一个角色

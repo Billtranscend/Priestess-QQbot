@@ -42,7 +42,7 @@ from nonebot_plugin_skland.utils.message import send_request_error
 from nonebot_plugin_user import UserSession, get_user
 
 from plugins import ark_theme, ef_theme, quick_buttons
-from plugins.strict_command import CODE_EXPIRED, command_ends_cleanly
+from plugins.strict_command import CODE_EXPIRED, MENTION_NOT_SEEN, command_ends_cleanly, typed_mention
 
 from . import operators, rogue  # noqa: F401  加载时注册肉鸽战绩的处理函数
 from .tiles import PAGE_CSS, WIDTH, _avatar, _img, _rarity, _res, _skill_icon, fill_avatars, foot
@@ -335,6 +335,8 @@ async def handle_roster(
     request = operators.parse_request(event.message, arg)
     if request is None:
         await UniMessage.text(CODE_EXPIRED).finish(at_sender=True)
+    if request.platform_id is None and typed_mention(arg):
+        await UniMessage.text(MENTION_NOT_SEEN).finish(at_sender=True)
     try:
         catalog = gacha_table_data.operator_catalog
         if not catalog.entries:

@@ -22,6 +22,8 @@ from nonebot.typing import T_State
 
 MEMBER_ROLE = re.compile(r"(?:-r\s*(\d+))?")  # "角色2" 已由 command_tolerance 换成 "-r 2"
 TYPED_NUMBER = re.compile(r"\d{5,}")
+TYPED_MENTION = re.compile(r"@\S")
+MENTION_NOT_SEEN = "无法识别 @ 的是谁，请输入 @ 后从成员列表里点选群友，手打或复制的名字我认不出来。"
 AT_TO_VIEW = "看群友的记录请 @ 对方（不能直接写号码）"
 CODE_EXPIRED = "按钮已过期，请重新 @ 对方查一次"
 # 两款游戏的卡池类型（同 skland_shortcuts 的按钮快捷指令），可带页码
@@ -103,6 +105,12 @@ def member_of(game: str, code: str) -> tuple[str, int | None] | None:
     return entry[2], entry[3]
 
 
+def typed_mention(arg: Message) -> bool:
+    """指令后面有打出来的 @名字，却没有真 @ 到人。真 @ 是单独的一段，不在文字里：只剩文字的 @ 认不出是谁，不能当成查自己。"""
+    real = any(seg.type == "at" and seg.data.get("qq") not in (None, "all") for seg in arg)
+    return not real and bool(TYPED_MENTION.search(arg.extract_plain_text()))
+
+
 def typed_number(arg: Message) -> bool:
     """指令后面只写了一个号码（想看别人却没有 @）。"""
     return all(seg.type == "text" for seg in arg) and bool(TYPED_NUMBER.fullmatch(arg.extract_plain_text().strip()))
@@ -110,7 +118,7 @@ def typed_number(arg: Message) -> bool:
 
 async def _member_or_number(event: Event, state: T_State) -> bool:
     arg = state.get(PREFIX_KEY, {}).get(CMD_ARG_KEY)
-    return command_ends_cleanly(event, state) and arg is not None and (about_member(arg) is not None or about_kind(arg) is not None or typed_number(arg))
+    return command_ends_cleanly(event, state) and arg is not None and (about_member(arg) is not None or about_kind(arg) is not None or typed_number(arg) or typed_mention(arg))
 
 
 member_or_number = Rule(_member_or_number)

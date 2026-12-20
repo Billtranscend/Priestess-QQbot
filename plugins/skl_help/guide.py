@@ -126,7 +126,7 @@ BACK = [("返回分类", MENU_COMMAND), (PICTURE, f"{MENU_COMMAND} {PICTURE}")]
 PLACEHOLDERS = ("名", "序号", "ID")  # 页面里表示“自己填”的词，如 /干员名、/战绩详情 ID
 PAUSED = ("暂停", "已暂停")
 HELP_COMMANDS = {MENU_COMMAND, "/skl帮助", "/help"}
-BARE_ANSWERS = {"/导入小黑盒"}  # 要带参数，但不带参数发送时会回复用法：按钮发不带参数的指令
+BARE_ANSWERS = {"/导入小黑盒", "/公招"}  # 要带参数，但不带参数发送时会回复用法：按钮发不带参数的指令
 
 
 def _bare(command: str) -> str:

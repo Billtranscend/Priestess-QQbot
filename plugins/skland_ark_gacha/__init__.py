@@ -74,7 +74,7 @@ from plugins.skland_away import paused_owners
 from plugins.skland_auto_gacha.core import DAY_STARTS, Queue, TZ, login_expired
 from plugins.quick_buttons import PAGE_COMMANDS, PAGE_POSITION, Rows, page_row, plain, send_buttons
 from plugins.shared import begin_write, heybox_hint, heybox_hints_left, insert_new, retry_deadlock
-from plugins.strict_command import AT_TO_VIEW, CODE_EXPIRED, about_kind, about_member, code_for, member_of, member_or_number, strict
+from plugins.strict_command import AT_TO_VIEW, CODE_EXPIRED, MENTION_NOT_SEEN, about_kind, about_member, code_for, member_of, member_or_number, strict, typed_mention
 
 from . import page as layout
 
@@ -345,7 +345,7 @@ async def _(event: Event, user_session: UserSession, session: async_scoped_sessi
             await UniMessage.text(CODE_EXPIRED).send(reply_to=True)  # 查别人的：引用指令回复
             await others_command.finish()
     if asked is None:
-        await others_command.finish(AT_TO_VIEW)
+        await others_command.finish(MENTION_NOT_SEEN if typed_mention(arg) else AT_TO_VIEW)
     at, role_index = asked
     nothing = Match(None, False)
     target = nothing if at == event.get_user_id() else Match(At("user", at), True)

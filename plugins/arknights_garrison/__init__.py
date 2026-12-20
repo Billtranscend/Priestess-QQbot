@@ -51,7 +51,7 @@ from pydantic import ValidationError
 
 from plugins import ef_theme
 from plugins.quick_buttons import Rows, page_row, rows_fit, rows_of, send_buttons
-from plugins.strict_command import command_ends_cleanly, strict
+from plugins.strict_command import MENTION_NOT_SEEN, command_ends_cleanly, strict, typed_mention
 
 require("nonebot_plugin_skland")
 require("nonebot_plugin_htmlrender")
@@ -363,6 +363,8 @@ async def _send_pictures(images: list[bytes], about_other: bool) -> None:
 async def answer(event: MessageEvent, user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg()) -> None:
     """回复一次 /卫。"""
     at = next((seg.data.get("qq") for seg in event.message if seg.type == "at" and seg.data.get("qq") != "all"), None)
+    if at is None and typed_mention(arg):
+        await garrison.finish(MENTION_NOT_SEEN)
     about_other = bool(at) and str(at) != event.get_user_id()
     choice = parse_choice(arg.extract_plain_text())
     if choice is None:
@@ -870,6 +872,7 @@ async def statistics(user_session: UserSession, session: async_scoped_session, a
         await server_stats.finish("用法：/卫戍统计")
     try:
         mine = await default_role(session, user_session.user_id, "arknights")
+        uid = str(mine[1].uid) if mine else None  # 先取出来：取资源表时会提交，之后这两个对象的属性都过期了
         res = await _any_resources(mine, session)
         activity = res.current_activity_id
         totals = await _server_totals(activity, session)
@@ -877,7 +880,7 @@ async def statistics(user_session: UserSession, session: async_scoped_session, a
             await server_stats.finish(f"还没有记录到{season_title(res)}的对局")
         if totals.players < server.MIN_PLAYERS:
             await server_stats.finish(f"{season_title(res)}记录到的人还太少，过几天再来看")
-        own = await asyncio.to_thread(HISTORY.load, activity, str(mine[1].uid)) if mine else None
+        own = await asyncio.to_thread(HISTORY.load, activity, uid) if uid else None
         stats = server.compare(totals, own)
         bands = {b: _band_item(_listing(res, activity, "bandInfo", b), b) for b in {x.band for x in [*stats.bands, *stats.mine]}}
         bonds = {b: _bond_item(_listing(res, activity, "bondInfo", b), b) for b, _ in stats.bonds}
