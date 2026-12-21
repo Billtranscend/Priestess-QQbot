@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import time
 from html import escape
 from pathlib import Path
@@ -15,7 +14,7 @@ from nonebot_plugin_skland.schemas import OperatorCatalogEntry
 from nonebot_plugin_skland.schemas.arknights.models.chars import Character
 from nonebot_plugin_skland.schemas.arknights.rogue import Char as RogueChar
 
-from plugins import ark_theme
+from plugins import ark_images, ark_theme
 
 WIDTH = 1320
 LEVEL = "LV"
@@ -73,37 +72,40 @@ def _avatar(char_id: str, skin_id: str = "") -> str:
     return ""
 
 
-async def fill_avatars(char_ids: set[str]) -> int:
-    """下载这些干员中尚未缓存的默认头像；返回新增了几个。"""
+async def fill_avatars(char_ids: set[str], *, cached: dict[str, str] | None = None) -> int:
+    """补齐默认头像并返回新增数量，指定 cached 时顺便收集可用的本地地址。"""
     folder = CACHE / "avatar"
-    missing = [c for c in char_ids if c and not (folder / f"{c}.png").is_file()]
+    missing = {}
+    owners: dict[Path, str] = {}
+    for char_id in char_ids:
+        if not char_id:
+            continue
+        path = folder / f"{char_id}.png"
+        if not ark_images.cached(path):
+            missing[path] = AVATAR_URL.format(char_id)
+            owners[path] = char_id
+        elif cached is not None and "@" not in char_id and "#" not in char_id:
+            # 带皮肤标记的编号仍交给 _avatar 转义。
+            cached[char_id] = path.as_uri()
     if not missing:
         return 0
     folder.mkdir(parents=True, exist_ok=True)
-    gate = asyncio.Semaphore(4)
     save_error: str | None = None
 
-    async def fetch(client: httpx.AsyncClient, char_id: str) -> bool:
+    async def fetch(path: Path, url: str) -> bool:
         nonlocal save_error
-        async with gate:
-            try:
-                response = await client.get(AVATAR_URL.format(char_id))
-            except httpx.HTTPError:
-                return False
-        if response.status_code != 200 or not response.content.startswith(b"\x89PNG"):
-            return False
-        tmp = folder / f".{char_id}.png.tmp"
         try:
-            tmp.write_bytes(response.content)
-            tmp.replace(folder / f"{char_id}.png")
+            saved = await ark_images.fetch_png(client, path, url)
         except OSError as e:
-            # 单张写入失败时仍等其他头像完成，否则 gather 会提前退出并关闭共用的客户端。
             save_error = type(e).__name__
             return False
-        return True
+        char_id = owners[path]
+        if saved and cached is not None and "@" not in char_id and "#" not in char_id:
+            cached[char_id] = path.as_uri()
+        return saved
 
     async with httpx.AsyncClient(timeout=AVATAR_TIMEOUT) as client:
-        added = sum(await asyncio.gather(*(fetch(client, c) for c in missing)))
+        added = await ark_images.run(missing.items(), fetch, min(4, len(missing)))
     if save_error is not None:
         logger.warning(f"Arknights roster avatars unavailable: {save_error}")
     logger.info(f"Arknights roster: cached {added}/{len(missing)} missing avatars")

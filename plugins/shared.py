@@ -168,10 +168,20 @@ def write_json(path: Path, value: Any, **options: Any) -> None:
     options 原样交给 json.dumps；不写 ensure_ascii 时中文按原样写入。
     """
     options.setdefault("ensure_ascii", False)
+    prepare_text(path, (json.dumps(value, **options),)).replace(path)
+
+
+def prepare_text(path: Path, chunks: Iterable[str]) -> Path:
+    """分段写好同目录的临时文件，调用方复核后再原子替换。"""
     tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps(value, **options), "utf-8")
-    tmp.chmod(0o600)
-    tmp.replace(path)
+    try:
+        with tmp.open("w", encoding="utf-8") as stream:
+            tmp.chmod(0o600)
+            stream.writelines(chunks)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return tmp
 
 
 def first_bot():

@@ -34,7 +34,9 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from .plan import Official, Plan, PoolResult, _spread
@@ -84,14 +86,29 @@ def _bare(name: str) -> str:
     return re.sub(r"(·复刻|（复刻）)$", "", re.sub(r"^【[^】]*】", "", name or "")).strip()
 
 
-def _match(detail: dict, pools: list[GamePool]) -> GamePool | None:
+class PoolIndex:
+    """同名复刻按游戏表原序保留，通用名按开放时间缩小查找范围。"""
+
+    def __init__(self, pools: Iterable[GamePool]) -> None:
+        self.by_name: dict[str, list[GamePool]] = {}
+        self.by_time = list(pools)
+        for pool in self.by_time:
+            if pool.name != GENERIC_POOL_NAME:
+                self.by_name.setdefault(_bare(pool.name), []).append(pool)
+        self.by_time.sort(key=lambda p: p.open)
+        self.starts = [p.open for p in self.by_time]
+
+
+def _match(detail: dict, pools: PoolIndex, name: str) -> GamePool | None:
     """小黑盒的卡池对应游戏的哪个卡池：先按名称（取开放时间最近的），通用名称的卡池按开放时间（取最近的）。"""
     start = int(detail.get("start") or 0)
-    named = [p for p in pools if p.name != GENERIC_POOL_NAME and _bare(p.name) == _bare(detail.get("name", ""))]
+    named = pools.by_name.get(name)
     if named:
         best = min(named, key=lambda p: abs(p.open - start))
         return best if abs(best.open - start) <= MATCH_WINDOW else None
-    near = sorted((p for p in pools if abs(p.open - start) <= TIME_WINDOW), key=lambda p: abs(p.open - start))
+    left = bisect_left(pools.starts, start - TIME_WINDOW)
+    right = bisect_right(pools.starts, start + TIME_WINDOW)
+    near = sorted(pools.by_time[left:right], key=lambda p: abs(p.open - start))
     if len(near) > 1:
         near = [p for p in near if p.pool_id.startswith(KIND_PREFIXES.get(detail.get("gacha_type"), ()))]
     if len(near) > 1 and abs(near[0].open - start) == abs(near[1].open - start):
@@ -227,7 +244,7 @@ def _add_strays(members: list[_Pool], entries: list[dict], head: dict, key: str)
     return True
 
 
-def build_ark_plan(result: dict, uid: str, official: list[Official], game_pools: list[GamePool]) -> Plan:
+def build_ark_plan(result: dict, uid: str, official: list[Official], game_pools: PoolIndex) -> Plan:
     """根据小黑盒明日方舟的汇总 `result` 和已有的官方记录，生成角色 `uid` 要插入的行。"""
     plan = Plan()
     record = result.get("gacha_record") or {}
@@ -259,7 +276,7 @@ def build_ark_plan(result: dict, uid: str, official: list[Official], game_pools:
         if not alone and kind not in SHARED:
             plan.pools.append(PoolResult(str(detail.get("pool_id") or ""), name, skipped="暂不支持的卡池类型"))
             continue
-        game, entries = _match(detail, game_pools), _six_stars(heybox)
+        game, entries = _match(detail, game_pools, name), _six_stars(heybox)
         problem = ""
         if game is None:
             problem = "对不上游戏里的卡池"

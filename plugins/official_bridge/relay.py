@@ -56,14 +56,42 @@ def wire(event: Any) -> dict[str, Any]:
     if isinstance(event, MessageEvent):
         message = event.original_message
         out: dict[str, Any] = dict(
-            time=event.time, self_id=event.self_id, post_type="message", message_type=event.message_type, sub_type=event.sub_type,
-            message_id=event.message_id, user_id=event.user_id, message=plain(message), raw_message=str(message), font=0,
-            sender={k: v for k, v in event.sender.dict().items() if v is not None},
+            time=event.time, self_id=event.self_id, post_type="message", message_type=event.message_type,
+            sub_type=event.sub_type, message_id=event.message_id, user_id=event.user_id, message=plain(message),
+            raw_message=event.raw_message, font=0, sender=event.sender.model_dump(exclude_none=True),
         )
         if getattr(event, "group_id", None) is not None:
             out["group_id"] = event.group_id
         return out
     return {k: v for k, v in event.dict().items() if v is not None and k != "to_me"}
+
+
+def _frame(payload: dict[str, Any]) -> str | None:
+    """转发失败不能妨碍本机插件处理同一事件。"""
+    try:
+        return json.dumps(payload, ensure_ascii=False, default=plain)
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.debug(f"official bridge relay: frame not encoded ({type(e).__name__})")
+        return None
+
+
+def _possible_step(value: Any) -> bool:
+    """先排除非文字段和无关的单段回复，多段文字可能刚好切开了提示词。"""
+    if isinstance(value, list):
+        if len(value) != 1:
+            return all(not isinstance(seg, dict) or seg.get("type") == "text" for seg in value)
+        value = value[0]
+    if isinstance(value, dict):
+        if value.get("type") != "text":
+            return False
+        data = value.get("data")
+        if isinstance(data, dict):
+            value = data.get("text")
+    # 账号提示可能在第二行。字符串中的 CQ 文字段仍需按 OneBot 的规则解码。
+    return (not isinstance(value, str) or value.startswith(bison_steps.STEP_PREFIXES)
+            or bison_steps.ACCOUNT_PROMPT in value or "[CQ:text" in value)
 
 
 ANSWER_WINDOW = 30  # 秒：对方在成员消息之后这么久之内发到同一个群的，当作回答那条消息
@@ -187,7 +215,6 @@ class Relay:
             current_event.reset(token)
 
     def _forward(self, payload: dict[str, Any], event: Any = None) -> None:
-        payload = bison_steps.tight_uid(payload)
         if isinstance(event, MessageEvent) and getattr(event, "group_id", None):  # 对方很可能就是在回答这条
             self._asked[int(event.group_id)] = (time.monotonic(), event)
             while len(self._asked) > 200:
@@ -200,8 +227,10 @@ class Relay:
                 self._private_platform[event.user_id] = (time.monotonic(), platform)
                 if len(self._private_platform) > 200:
                     self._private_platform.pop(next(iter(self._private_platform)))
-        for socket in list(self._sockets.values()):
-            self._spawn(self._send(socket, payload))
+        if self._sockets:
+            frame = _frame(bison_steps.tight_uid(payload))
+            for socket in self._sockets.values():
+                self._spawn(self._send(socket, frame))
 
     def _spawn(self, coro: Any) -> None:
         task = asyncio.create_task(coro)
@@ -209,9 +238,13 @@ class Relay:
         task.add_done_callback(self._pending.discard)
 
     @staticmethod
-    async def _send(socket: Any, payload: dict[str, Any]) -> None:
+    async def _send(socket: Any, frame: str | None) -> None:
+        if frame is None:
+            return
         try:
-            await socket.send(json.dumps(payload, ensure_ascii=False, default=plain))
+            await socket.send(frame)
+        except MatcherException:
+            raise
         except Exception as e:
             logger.debug(f"official bridge relay: frame not sent ({type(e).__name__})")
 
@@ -226,22 +259,28 @@ class Relay:
             group_id = None
         elif not group_id and (action == "send_group_msg" or params.get("message_type") is not None):
             return None
+        if group_id and question is None:  # 没有最近转发的成员消息时，同样的文字可能是推送。
+            return None
+        value = params.get("message")
+        if value is None or not _possible_step(value):
+            return None
         try:
-            message = as_message(params.get("message"))
+            message = as_message(value)
         except (TypeError, ValueError):
             return None
+        params["message"] = message  # 普通发送和卡片回退都能直接使用这次转换的结果。
         if any(seg.type != "text" or not isinstance(seg.data.get("text"), str) for seg in message):
             return None
+        text = message.extract_plain_text()
         previous = ""
-        if group_id:
-            if question is None:  # 没有最近转发的成员消息时，同样的文字可能是推送。
-                return None
-            previous = question.original_message.extract_plain_text()
-        elif str(user_id).isdecimal():
-            choice = self._private_platform.get(int(user_id))
-            if choice and time.monotonic() - choice[0] < ANSWER_WINDOW:
-                previous = choice[1]
-        step = bison_steps.step_for(message.extract_plain_text(), previous)
+        if bison_steps.ACCOUNT_PROMPT in text:  # 只有账号提示需要上一步的平台选择。
+            if group_id and question is not None:
+                previous = question.original_message.extract_plain_text()
+            elif str(user_id).isdecimal():
+                choice = self._private_platform.get(int(user_id))
+                if choice and time.monotonic() - choice[0] < ANSWER_WINDOW:
+                    previous = choice[1]
+        step = bison_steps.step_for(text, previous)
         if step is None:
             return None
         return await _send_step(bridge, step, group_id, user_id)
@@ -276,7 +315,7 @@ class Relay:
             reply = {"status": "ok", "retcode": 0, "data": data, "echo": echo}
         except ActionFailed as e:
             reply = {"status": "failed", "retcode": e.info.get("retcode") or 1, "data": None, "msg": e.info.get("msg"), "wording": e.info.get("wording"), "echo": echo}
-        await self._send(socket, reply)
+        await self._send(socket, _frame(reply))
 
     async def _run(self, conf: dict[str, Any]) -> None:
         import websockets
@@ -295,7 +334,9 @@ class Relay:
                     self._sockets[url] = socket
                     wait = 5.0
                     logger.info(f"official bridge relay: connected to {url} as {bridge.bot.self_id}")
-                    await self._send(socket, dict(time=int(time.time()), self_id=int(bridge.bot.self_id), post_type="meta_event", meta_event_type="lifecycle", sub_type="connect"))
+                    hello = dict(time=int(time.time()), self_id=int(bridge.bot.self_id), post_type="meta_event",
+                                 meta_event_type="lifecycle", sub_type="connect")
+                    await self._send(socket, _frame(hello))
                     async for raw in socket:
                         try:
                             frame = json.loads(raw)

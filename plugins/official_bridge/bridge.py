@@ -15,14 +15,15 @@ import re
 import sqlite3
 import time
 from collections import OrderedDict, deque
-from copy import deepcopy
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from collections.abc import Mapping
+from ipaddress import ip_address
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
+from httpx import TimeoutException
 from nonebot import logger
 from nonebot.adapters import Adapter as BaseAdapter
 from nonebot.adapters.onebot.v11 import Bot as OneBot
@@ -33,13 +34,13 @@ from nonebot.adapters.onebot.v11.event import (
     GroupIncreaseNoticeEvent,
     GroupMessageEvent,
     PrivateMessageEvent,
-    Sender,
 )
 from nonebot.adapters.onebot.v11.exception import ActionFailed
 from nonebot.adapters.qq import Bot as QQBot
 from nonebot.adapters.qq import Message as QQMessage
 from nonebot.adapters.qq import event as qe
 from nonebot.adapters.qq.exception import ActionFailed as QQActionFailed
+from nonebot.adapters.qq.exception import NetworkError as QQNetworkError
 from nonebot.adapters.qq.exception import RateLimitException as QQRateLimited
 from nonebot.adapters.qq.models import Action, Button, InlineKeyboard, InlineKeyboardRow, Media, MessageKeyboard, MessageMarkdown, MessageReference, Permission, RenderData
 from nonebot.adapters.qq.models import MessagePromptKeyboard, PromptAction, PromptButton, PromptContent, PromptKeyboardModel, PromptRenderData, PromptRow
@@ -58,6 +59,13 @@ CardButton = tuple[str, str] | tuple[str, str, bool]
 # 60 分钟 x 4 次（私聊）略少一点，免得上传慢时越过界限。
 PASSIVE = {GROUP: (3500, 5), C2C: (3500, 4)}
 INLINE_UPLOAD_MAX = 6 * 1024 * 1024  # 更大的文件走分片上传
+MEDIA_CACHE_SECONDS = 600
+MEDIA_CACHE_BYTES = 64 * 1024 * 1024
+MEDIA_CACHE_ENTRIES = 64
+MEDIA_CACHE_ITEM_MAX = 16 * 1024 * 1024
+# 平台按网址取图失败（取不到、超时、网址不收）：退回下载后上传。实测 404 → 40_093_007，本机地址 → 40_093_010。
+MEDIA_FETCH_ERRORS = (40_093_001, 40_093_002, 40_093_007, 40_093_010, 850_027)
+LOCAL_SUFFIXES = (".localhost", ".local", ".localdomain", ".internal", ".lan", ".home.arpa")
 URL_REFUSED = 40_054_010
 # 在群里 @全体成员：平台自己的标记，用在文字消息里，仅限身为群管理员的机器人，每个群每天一次
 # （平台文档）。
@@ -67,6 +75,7 @@ BOT_STATE_FRESH = 600.0  # 秒：同一个群问过 bot_state，这么久之内�
 BOT_STATE_PACE = 2.1  # 秒：bot_state 每分钟最多 30 次，全机器人两次之间至少隔这么久
 BOT_STATE_WAIT_MAX = 5.0  # 秒：轮到问 bot_state 要等更久就跳过这次推送
 BOT_STATE_ASKED = 10.0  # 秒：成员自己发指令要看开关时只隔这么久，群主刚打开就能接着用
+PACE_WINDOW = 60.0  # 秒：同一聊天的主动消息计数窗口
 MEMBERS_NOT_GRANTED = 11253  # 成员名单权限是逐个机器人单独开通的
 MEMBER_PAGES = 400  # 平台成员名单最多读这么多页（每页 30 人）；到了上限还没读完的，不算读完
 MEMBER_PAGE_PACE = 1.1  # 读成员名单时任意两次请求（不分哪个群）至少隔这么多秒（文档写这个接口 60 QPM）
@@ -223,15 +232,16 @@ def as_message(value: Any) -> Message:
     """调用方传进来的各种形式的 OneBot 消息：文字、消息段，或它们的 dict 形式。"""
     if isinstance(value, Message):
         return value
-    if isinstance(value, MessageSegment):
-        return Message(value)
-    if isinstance(value, str):
+    if isinstance(value, (MessageSegment, str)):
         return Message(value)
     if isinstance(value, Mapping):
-        return Message(MessageSegment(str(value.get("type")), dict(value.get("data") or {})))
+        value = (value,)
     out = Message()
     for item in value or []:
-        out += as_message(item)
+        if isinstance(item, Mapping):
+            out.append(MessageSegment(str(item.get("type")), dict(item.get("data") or {})))
+        else:
+            out += as_message(item)
     return out
 
 
@@ -360,6 +370,41 @@ class Part:
     mentions: dict[str, str] = field(default_factory=dict)  # 文字里的“@名字” -> 被 @ 成员的 openid（发出时换成真正的 @）
 
 
+def _public_media_url(url: str) -> bool:
+    """只按网址判断平台能否取图，避免每群多做一次 DNS 查询。"""
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").rstrip(".")
+        if parsed.scheme not in ("http", "https") or parsed.username is not None or not host or parsed.port == 0:
+            return False
+    except ValueError:
+        return False
+    if "%" in host:
+        return False
+    # 常见图床域名无需尝试解析成 IP。只认带字母开头后缀的域名，避免把缩写、八进制地址交给平台。
+    if re.fullmatch(r"(?:[\w-]+\.)+[a-zA-Z][\w-]*", host):
+        return not host.endswith(LOCAL_SUFFIXES)
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return False
+    return address.is_global and not address.is_multicast
+
+
+def _media_fetch_failed(error: Exception) -> bool:
+    """只有平台取图失败或超时才能改传文件，拒收、权限和限频不能重试。"""
+    if isinstance(error, QQActionFailed):
+        status = getattr(error, "status_code", None)
+        if status in (401, 403, 429) or error.code == UNPROMPTED_REFUSED:
+            return False
+        # 网址不收（URL_REFUSED）时下载后上传就是原来的做法，不算绕过拒绝。
+        return (error.code in MEDIA_FETCH_ERRORS or error.code == URL_REFUSED or status == 408
+                or (status is not None and 500 <= status < 600))
+    # 官方适配器把驱动的超时包在 NetworkError 里。
+    cause = error.__cause__ if isinstance(error, QQNetworkError) else error
+    return isinstance(cause, (TimeoutError, TimeoutException))
+
+
 def _inline(segment: MessageSegment) -> bool:
     """消息段里直接带着文件内容（base64:// 或字节），而不是一个网址或路径。"""
     file = segment.data.get("file")
@@ -458,6 +503,9 @@ class Bridge:
         self.ledger = Ledger()
         self.recent: dict[tuple[str, str], deque[Inbound]] = {}
         self._seen: OrderedDict[str, None] = OrderedDict()
+        self._media_cache: OrderedDict[str, tuple[float, bytes]] = OrderedDict()  # 网址 -> (过期时刻, 文件内容)
+        self._media_cache_bytes = 0
+        self._media_tasks: dict[str, asyncio.Task[bytes | None]] = {}
         self._members_denied_until = 0.0
         self._members_read_at: dict[str, float] = {}  # 群 OpenID -> 上次排上读它的成员名单的时间
         self._members_lock = asyncio.Lock()  # 一次只读一个群的成员名单
@@ -471,6 +519,7 @@ class Bridge:
         self._reading: dict[str, list[tuple[set[str], set[str], set[str]]]] = {}
         self.stitch_height = 0  # 合并转发卡片的各页拼成不超过这个高度的图（0：每页单独发）
         self._unprompted: dict[tuple[str, str], deque[float]] = {}
+        self._next_trim = 0.0
 
     # ------------------------------------------------------------------ 接收
 
@@ -615,6 +664,24 @@ class Bridge:
                 return item[len("msg_idx=") :]
         return None
 
+    def _message_event(
+        self, inbound: Inbound, message: Message, fields: dict[str, Any], ref_idx: str | None,
+    ) -> tuple[GroupMessageEvent | PrivateMessageEvent, Inbound]:
+        """群聊和私聊共用一次原文编码，账本独立于插件拿到的两个消息对象。"""
+        mid = self.ledger.add(Record(inbound.kind, inbound.openid, [inbound.msg_id], ref_idx, fields))
+        raw = str(message)
+        # OneBot 的校验器会深拷贝 message 生成 original_message。接收侧各段的值都是标量，
+        # 账本只需独立的段和数据字典，插件修改消息或读回的记录时互不影响。
+        saved = Message(MessageSegment(seg.type, seg.data.copy()) for seg in message)
+        event_type = GroupMessageEvent if inbound.kind == GROUP else PrivateMessageEvent
+        event = event_type(**fields, message_id=mid, message=message, raw_message=raw)
+        fields.update(message_id=mid, real_id=mid, message=saved, raw_message=raw)
+        key = (inbound.kind, inbound.openid)
+        if key not in self.recent:
+            self.recent[key] = deque(maxlen=20)
+        self.recent[key].append(inbound)
+        return event, inbound
+
     def convert(self, event: qe.Event) -> tuple[Any, Inbound | None] | None:
         """官方事件对应的 OneBot 事件（以及回复它时可以引用的内容），或 None。"""
         if isinstance(event, qe.GroupMessageCreateEvent):
@@ -627,7 +694,9 @@ class Bridge:
             failed = [False]  # 这条消息里写库失败过一次，就不再逐个去写（每次都可能要等锁）
             uid = self.idmap.user_id(author.member_openid, author.username)
             # 先记发言人：他刚说了话，不能因为记被 @ 的人失败而留着退群标记
-            if self._note_member(gid, group_openid, author.member_openid, author.member_role, card or author.username, seen=True, at=self._timestamp(event.timestamp), failed=failed):
+            timestamp = self._timestamp(event.timestamp)
+            if self._note_member(gid, group_openid, author.member_openid, author.member_role, card or author.username,
+                                 seen=True, at=timestamp, failed=failed):
                 logger.info(f"official bridge: a member on record as gone from group {gid} spoke there: counted as a member again")
             for mention in extras.get("mentions") or []:  # 成员身份和名字唯一会出现的另一个地方
                 mentioned = mention.get("member_openid")
@@ -642,17 +711,12 @@ class Bridge:
                 message.insert(0, quoted)
             inbound = Inbound(GROUP, group_openid, event.id, time.time(), author=uid, text="".join(message.extract_plain_text().split()), at_me=at_me, ref_idx=self._ref_idx(event))
             fields = dict(
-                time=self._timestamp(event.timestamp), self_id=self.self_id, post_type="message", sub_type="normal",
+                time=timestamp, self_id=self.self_id, post_type="message", sub_type="normal",
                 user_id=uid, message_type="group", group_id=gid, font=0, to_me=False,
             )
-            sender = dict(user_id=uid, nickname=author.username or card or str(uid), card=card, role=author.member_role,
-                          bot=bool(getattr(author, "bot", False)))  # 发言的是不是别的机器人（平台给的标记；OneBot 没有这一项）
-            summary = {**fields, "sender": sender}
-            fields["sender"] = Sender(**sender)
-            mid = self.ledger.add(Record(GROUP, group_openid, [event.id], self._ref_idx(event), summary))
-            summary.update(message_id=mid, real_id=mid, message=deepcopy(message), raw_message=str(message))
-            self.recent.setdefault((GROUP, group_openid), deque(maxlen=20)).append(inbound)
-            return GroupMessageEvent(**fields, message_id=mid, message=message, original_message=deepcopy(message), raw_message=str(message)), inbound
+            fields["sender"] = dict(user_id=uid, nickname=author.username or card or str(uid), card=card,
+                                    role=author.member_role, bot=bool(getattr(author, "bot", False)))
+            return self._message_event(inbound, message, fields, inbound.ref_idx)
 
         if isinstance(event, qe.C2CMessageCreateEvent):
             openid = event.author.user_openid
@@ -666,12 +730,8 @@ class Bridge:
                 time=self._timestamp(event.timestamp), self_id=self.self_id, post_type="message", sub_type="friend",
                 user_id=uid, message_type="private", font=0, to_me=True,
             )
-            summary = {**fields, "sender": dict(user_id=uid, nickname=name)}
-            fields["sender"] = Sender(user_id=uid, nickname=name)
-            mid = self.ledger.add(Record(C2C, openid, [event.id], self._ref_idx(event), summary))
-            summary.update(message_id=mid, real_id=mid, message=deepcopy(message), raw_message=str(message))
-            self.recent.setdefault((C2C, openid), deque(maxlen=20)).append(inbound)
-            return PrivateMessageEvent(**fields, message_id=mid, message=message, original_message=deepcopy(message), raw_message=str(message)), inbound
+            fields["sender"] = dict(user_id=uid, nickname=name)
+            return self._message_event(inbound, message, fields, self._ref_idx(event))
 
         if isinstance(event, (qe.GroupAddRobotEvent, qe.GroupDelRobotEvent)):
             gid = self.idmap.group_id(event.group_openid)
@@ -787,16 +847,33 @@ class Bridge:
         row = self.idmap.user(uid)
         return (row["nickname"] if row and row["nickname"] else "") or str(uid)
 
+    def _trim_activity(self, now: float) -> None:
+        """至多每分钟清一次短期记录。正在等平台回答的群仍要共用同一次查询。"""
+        if now < self._next_trim:
+            return
+        self._next_trim = now + PACE_WINDOW
+        expired = [key for key, state in self._state_asked.items()
+                   if now - state.asked >= BOT_STATE_FRESH and state.ready.is_set()]
+        for key in expired:
+            del self._state_asked[key]
+        for chat in [k for k, sent in self._unprompted.items() if not sent or now - sent[-1] > PACE_WINDOW]:
+            del self._unprompted[chat]
+
     async def _pace(self, kind: str, openid: str) -> None:
         """对同一个聊天的主动消息每分钟限 20 条：宁可等一等，也不要被拒。"""
-        sent = self._unprompted.setdefault((kind, openid), deque())
+        key = (kind, openid)
         while True:
             now = time.monotonic()
-            while sent and now - sent[0] > 60:
+            self._trim_activity(now)
+            # 等待期间队列可能已过期被清掉，醒来后仍要和同一聊天的其他发送共用计数。
+            sent = self._unprompted.get(key)
+            if sent is None:
+                sent = self._unprompted[key] = deque()
+            while sent and now - sent[0] > PACE_WINDOW:
                 sent.popleft()
             if len(sent) < 18:
                 break
-            await asyncio.sleep(min(60 - (now - sent[0]) + 0.2, 30))
+            await asyncio.sleep(min(PACE_WINDOW - (now - sent[0]) + 0.2, 30))
         sent.append(time.monotonic())
 
     @staticmethod
@@ -993,19 +1070,68 @@ class Bridge:
                 return current
         return None
 
+    def _trim_media_cache(self) -> None:
+        """命中不续期也不换位置，按下载完成的顺序从队首清理即可。"""
+        now = time.monotonic()
+        while self._media_cache:
+            expires, _ = next(iter(self._media_cache.values()))
+            if (
+                expires > now
+                and len(self._media_cache) <= MEDIA_CACHE_ENTRIES
+                and self._media_cache_bytes <= MEDIA_CACHE_BYTES
+            ):
+                break
+            _, (_, blob) = self._media_cache.popitem(last=False)
+            self._media_cache_bytes -= len(blob)
+
     async def _download(self, url: str) -> bytes | None:
+        self._trim_media_cache()
+        if (cached := self._media_cache.get(url)) is not None:
+            return cached[1]
+        task = self._media_tasks.get(url)
+        if task is None:
+            task = asyncio.create_task(self._fetch_media(url))
+            self._media_tasks[url] = task
+        # 一个群放弃等待时，其他群仍要用这次下载。
+        return await asyncio.shield(task)
+
+    async def _fetch_media(self, url: str) -> bytes | None:
         try:
             response = await self.qq.adapter.request(Request("GET", url, timeout=60))
-            if response.status_code == 200 and isinstance(response.content, bytes) and response.content:
-                return response.content
+            if response.status_code != 200 or not isinstance(response.content, bytes) or not response.content:
+                return None
+        except MatcherException:
+            raise
         except Exception as e:
             logger.debug(f"official bridge: could not fetch media ({type(e).__name__}), passing the address on")
-        return None
+            return None
+        else:
+            blob = response.content
+            if len(blob) <= MEDIA_CACHE_ITEM_MAX:
+                self._media_cache[url] = (time.monotonic() + MEDIA_CACHE_SECONDS, blob)
+                self._media_cache_bytes += len(blob)
+                self._trim_media_cache()
+            return blob
+        finally:
+            self._media_tasks.pop(url, None)
 
     async def _upload(self, kind: str, openid: str, part: Part) -> str:
         blob, url = part.data, part.url
         if blob is None and url:
-            blob = await self._download(url)
+            if kind == GROUP and part.file_type == 1 and _public_media_url(url):
+                try:
+                    result = await self.qq.post_group_files(
+                        group_openid=openid, file_type=1, srv_send_msg=False, url=url,
+                    )
+                    return result.file_info
+                except (QQActionFailed, QQNetworkError, TimeoutError, TimeoutException) as e:
+                    if not _media_fetch_failed(e):
+                        raise
+                    blob = await self._download(url)
+                    if blob is None:
+                        raise  # 本机也取不到，不能把同一网址再交给平台一次。
+            else:
+                blob = await self._download(url)
         target = {"group_openid": openid} if kind == GROUP else {"openid": openid}
         if blob is not None and len(blob) > INLINE_UPLOAD_MAX:
             chunked = self.qq.post_group_upload if kind == GROUP else self.qq.post_c2c_upload
@@ -1357,7 +1483,10 @@ class Bridge:
         openid = row["openid"]
         self.idmap.set_group_muted(openid, not allowed)
         now = time.monotonic()
-        state = self._state_asked.setdefault(openid, _Proactive(now))
+        self._trim_activity(now)
+        state = self._state_asked.get(openid)
+        if state is None:
+            state = self._state_asked[openid] = _Proactive(now)
         state.asked = now
         state.finish(allowed)
         logger.info(f"official bridge: unprompted messages {'allowed' if allowed else 'disabled'} (event)")
@@ -1378,6 +1507,7 @@ class Bridge:
 
         同一个群 fresh 秒内只问一次；全机器人按 BOT_STATE_PACE 排队，要等超过 BOT_STATE_WAIT_MAX 秒就不问。"""
         now = time.monotonic()
+        self._trim_activity(now)
         state = self._state_asked.get(group_openid)
         if state is not None:
             if not state.ready.is_set():
@@ -1855,7 +1985,14 @@ class Bridge:
         一次只排一个群，别人现要的名单插得进来。最久没读的先读；上次没读成的（报错、没读完、没权限）6 小时内不再试，
         而且排在读成过的后面：一个总是失败的群挡不住别的群，重启也一样。没权限的那几个小时里不查表、不发请求。
         """
+        # 回复窗口和读名单间隔都较长，借每小时这一轮清掉闲置会话，收消息时不用遍历。
+        self._trim_activity(time.monotonic())
         now = time.time()
+        for chat in [k for k, items in self.recent.items() if not items or now - items[-1].at >= PASSIVE[k[0]][0]]:
+            del self.recent[chat]
+        for group in [k for k, at in self._members_read_at.items()
+                      if now - at >= MEMBERS_REFRESH_EVERY and k not in self._member_tasks]:
+            del self._members_read_at[group]
         if now < self._members_denied_until:
             return 0
         due = []
@@ -1897,11 +2034,11 @@ class Bridge:
                 if time.time() < self._members_denied_until:
                     return False
                 complete = await self._read_members(group_openid)
+        except MatcherException:
+            raise
         except Exception as e:
             if getattr(e, "code", None) == MEMBERS_NOT_GRANTED:
                 self._members_denied_until = time.time() + 6 * 3600
-            else:
-                self._members_read_at[group_openid] = time.time() - MEMBERS_REFRESH_EVERY + MEMBERS_RETRY_AFTER
             code = getattr(e, "code", None) or type(e).__name__
             if code == MEMBERS_NOT_GRANTED:
                 logger.debug(f"official bridge: member list not refreshed ({code}), using members seen so far")
@@ -1911,15 +2048,18 @@ class Bridge:
                 except sqlite3.Error:  # 查不了群号，也得把这一次了结
                     row = None
                 logger.info(f"official bridge: the member list of group {row['gid'] if row else '?'} not read ({code}), using members seen so far")
-            self._note_not_read(group_openid)
+            self._note_not_read(group_openid, retry=code != MEMBERS_NOT_GRANTED)
             return False
         if not complete:
-            self._members_read_at[group_openid] = time.time() - MEMBERS_REFRESH_EVERY + MEMBERS_RETRY_AFTER
             self._note_not_read(group_openid)
         return complete
 
-    def _note_not_read(self, group_openid: str) -> None:
+    def _note_not_read(self, group_openid: str, *, retry: bool = True) -> None:
         """记下这个群这次没读成（重启不丢）：每小时那一轮 6 小时内不再试它。"""
+        if group_openid not in self._members_read_at:  # 在途时已清群，不能再写回旧的重试时间。
+            return
+        if retry:
+            self._members_read_at[group_openid] = time.time() - MEMBERS_REFRESH_EVERY + MEMBERS_RETRY_AFTER
         try:
             if self.idmap.group_by_openid(group_openid) is not None:  # 已经不在的群不留记录
                 self.idmap.set_meta(f"members_tried:{group_openid}", str(time.time()))
@@ -1987,7 +2127,11 @@ class Bridge:
         return "named"
 
     def _forget_group(self, openid: str) -> int | None:
-        """清掉一个机器人已不在的群，连同内存里"刚读过它的名单"：它再出现时，下一轮就读。"""
+        """重进群时不沿用旧查询和回复上下文，在途的旧许可也不能解除新群的拒收标记。"""
+        if state := self._state_asked.pop(openid, None):
+            state.finish(False)
+        self.recent.pop((GROUP, openid), None)
+        self._unprompted.pop((GROUP, openid), None)
         self._members_read_at.pop(openid, None)
         return self.idmap.forget_group(openid)
 

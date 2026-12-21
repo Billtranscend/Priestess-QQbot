@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import quote
 
 import httpx
 from nonebot import get_driver, logger, require
+from nonebot.exception import MatcherException
+
+from plugins import ark_images
 
 require("nonebot_plugin_skland")
 require("nonebot_plugin_apscheduler")
@@ -46,49 +50,62 @@ _ORIGINAL = {
     name: getattr(filters, name)
     for name in ("ark_skin_portrait_url", "ark_skill_icon_url", "ark_uniequip_icon_url", "charId_to_avatarUrl")
 }
-_pending: set[Path] = set()
+_queued: dict[Path, str] = {}
+_drain_task: asyncio.Task[None] | None = None
+_page_jobs: set[Path] = set()
 _tasks: set[asyncio.Task] = set()
 
 
 def _uri(path: Path) -> str:
-    return path.as_uri() if path.is_file() else ""
+    return path.as_uri() if ark_images.cached(path) else ""
 
 
-async def _download(url: str, path: Path) -> bool:
+async def _download(jobs: dict[Path, str], workers: int) -> int:
+    if not jobs:
+        return 0
+
+    async def fetch(path: Path, url: str) -> bool:
+        try:
+            return await ark_images.fetch_png(client, path, url, MAX_BYTES)
+        except OSError as e:
+            logger.warning(f"Skland Arknights asset save failed: {type(e).__name__}")
+            return False
+
+    async with httpx.AsyncClient(timeout=TIMEOUT, headers=HEADERS, follow_redirects=True) as client:
+        return await ark_images.run(jobs.items(), fetch, min(workers, len(jobs)))
+
+
+async def _page_download(jobs: dict[Path, str]) -> int:
     try:
-        return await _fetch(url, path)
-    finally:  # 失败的图片在本进程稍后还可以再请求
-        _pending.discard(path)
+        return await _download(jobs, 6)
+    finally:
+        _page_jobs.difference_update(jobs)
 
 
-async def _fetch(url: str, path: Path) -> bool:
+async def _drain() -> None:
+    # 模板同步渲染时连续发现的缺图合并为一批，共用连接池。
+    global _queued, _drain_task
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT, headers=HEADERS, follow_redirects=True) as client:
-            response = await client.get(url)
-    except httpx.HTTPError:
-        return False
-    data = response.content
-    if response.status_code != 200 or not data.startswith(b"\x89PNG") or len(data) > MAX_BYTES:
-        return False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(data)
-    tmp.replace(path)
-    return True
+        while _queued:
+            jobs, _queued = _queued, {}
+            _page_jobs.update(jobs)
+            await _page_download(jobs)
+    finally:
+        _drain_task = None
 
 
 def _later(url: str, path: Path) -> None:
-    """在后台下载到缓存，每个文件每个进程只下载一次；没有谁会等它。"""
-    if path in _pending:
+    """模板不能等待下载，先用占位图。"""
+    global _drain_task
+    if path in _page_jobs or path in _queued:
         return
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    _pending.add(path)
-    task = loop.create_task(_download(url, path))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    _queued[path] = url
+    if _drain_task is None:
+        _drain_task = loop.create_task(_drain())
 
 
 def _portrait_id(skin_id: str) -> str:
@@ -97,7 +114,7 @@ def _portrait_id(skin_id: str) -> str:
 
 def ark_skin_portrait_url(skin_id: str) -> str:
     path = CACHE_DIR / "portrait" / f"{_portrait_id(skin_id)}.png"
-    if path.is_file():
+    if ark_images.cached(path):
         return path.as_uri()
     _later(PORTRAIT_URL.format(quote(skin_id, safe="")), path)
     char_id = skin_id.split("@", 1)[0].split("#", 1)[0]
@@ -110,7 +127,7 @@ def _avatar_path(char_id: str) -> Path:
 
 def charId_to_avatarUrl(char_id: str) -> str:
     path = _avatar_path(char_id)
-    if path.is_file():
+    if ark_images.cached(path):
         return path.as_uri()
     _later(AVATAR_URL.format(quote(char_id, safe="")), path)
     return BLANK
@@ -118,7 +135,7 @@ def charId_to_avatarUrl(char_id: str) -> str:
 
 def ark_skill_icon_url(skill_id: str) -> str:
     path = CACHE_DIR / "skill" / f"skill_icon_{skill_id}.png"
-    if path.is_file():
+    if ark_images.cached(path):
         return path.as_uri()
     _later(SKILL_URL.format(quote(skill_id, safe="")), path)
     return BLANK
@@ -132,7 +149,7 @@ def ark_uniequip_icon_url(type_icon: str | None) -> str:
     if not type_icon:
         return ""
     path = _uniequip_path(type_icon)
-    if path.is_file():
+    if ark_images.cached(path):
         return path.as_uri()
     _later(UNIEQUIP_URL.format(quote(type_icon.lower(), safe="")), path)
     return BLANK
@@ -151,42 +168,41 @@ for _module in MODULES:
             setattr(_module, _name, _replacement)
 
 
-async def _wait_for(jobs: dict[Path, str]) -> list[asyncio.Task]:
-    """下载这些图片，最多等 ENSURE_TIMEOUT；剩下的在后台完成。"""
-    gate = asyncio.Semaphore(6)
-
-    async def one(path: Path, url: str) -> bool:
-        async with gate:
-            return await _download(url, path)
-
-    tasks = [asyncio.ensure_future(one(p, u)) for p, u in jobs.items()]
-    for task in tasks:
-        _tasks.add(task)
-        task.add_done_callback(_tasks.discard)
-    _pending.update(jobs)
-    done, _ = await asyncio.wait(tasks, timeout=ENSURE_TIMEOUT)
-    logger.info(f"Skland Arknights assets: page waited for {sum(t.result() for t in done)}/{len(jobs)} missing pictures")
-    return tasks
+async def _wait_for(jobs: dict[Path, str]) -> None:
+    """页面只等 ENSURE_TIMEOUT 秒，超时后同一批下载继续在后台完成。"""
+    _page_jobs.update(jobs)
+    task = asyncio.create_task(_page_download(jobs))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    done, _ = await asyncio.wait({task}, timeout=ENSURE_TIMEOUT)
+    if done:
+        logger.info(f"Skland Arknights assets: page waited for {task.result()}/{len(jobs)} missing pictures")
 
 
 _avatar_retry: dict[Path, float] = {}
 
 
-def _avatar_jobs(char_ids) -> dict[Path, str]:
+def _avatar_jobs(char_ids: Iterable[str]) -> dict[Path, str]:
     """这些干员里还没缓存、也不在下载或等重试的头像。"""
     now = time.monotonic()
-    jobs = {_avatar_path(char_id): AVATAR_URL.format(quote(char_id, safe="")) for char_id in set(char_ids)}
-    return {path: url for path, url in jobs.items() if not path.is_file() and path not in _pending and _avatar_retry.get(path, 0) <= now}
+    jobs = {}
+    for char_id in set(char_ids):
+        path = _avatar_path(char_id)
+        if path in _page_jobs or path in _queued or _avatar_retry.get(path, 0) > now:
+            continue
+        if not ark_images.cached(path):
+            jobs[path] = AVATAR_URL.format(quote(char_id, safe=""))
+    return jobs
 
 
 async def _fetch_avatars(jobs: dict[Path, str]) -> None:
     if jobs:
         await _wait_for(jobs)
         retry = time.monotonic() + AVATAR_RETRY
-        _avatar_retry.update((path, retry) for path in jobs if not path.is_file())
+        _avatar_retry.update((path, retry) for path in jobs if not ark_images.cached(path))
 
 
-async def ensure_avatars(char_ids) -> None:
+async def ensure_avatars(char_ids: Iterable[str]) -> None:
     """画抽卡记录之前先下载缺的头像（最多等 ENSURE_TIMEOUT）；没拿到的 AVATAR_RETRY 之后再去请求。"""
     await _fetch_avatars(_avatar_jobs(char_ids))
 
@@ -224,28 +240,27 @@ async def prefetch() -> None:
             catalog = gacha_table_data.load_operator_catalog()
         types = {m.type_icon.lower() for e in catalog.entries for m in e.modules if m.type_icon and m.type_icon.lower() != "original"}
         for t in types:
-            if not _uniequip_path(t).is_file():
-                jobs[_uniequip_path(t)] = UNIEQUIP_URL.format(quote(t, safe=""))
+            path = _uniequip_path(t)
+            if not ark_images.cached(path):
+                jobs[path] = UNIEQUIP_URL.format(quote(t, safe=""))
         with_catalog = len(types)
         for e in catalog.entries:  # 默认立绘；只有 4 星及以上才有精英 2 的图
-            if not _avatar_path(e.char_id).is_file():
-                jobs[_avatar_path(e.char_id)] = AVATAR_URL.format(quote(e.char_id, safe=""))
+            avatar = _avatar_path(e.char_id)
+            if not ark_images.cached(avatar):
+                jobs[avatar] = AVATAR_URL.format(quote(e.char_id, safe=""))
             elite2 = CACHE_DIR / "portrait" / f"{e.char_id}_2.png"
-            for n in (1, 2) if e.rarity >= 3 else (1,):
-                path = CACHE_DIR / "portrait" / f"{e.char_id}_{n}.png"
-                if n == 1 and elite2.is_file():  # 有些形态（阿米娅的）只有精英 2 的图
-                    continue
-                if not path.is_file():
-                    jobs[path] = PORTRAIT_URL.format(quote(f"{e.char_id}#{n}", safe=""))
+            if ark_images.cached(elite2):  # 有些形态（阿米娅的）只有精英 2 的图
+                continue
+            elite1 = CACHE_DIR / "portrait" / f"{e.char_id}_1.png"
+            if not ark_images.cached(elite1):
+                jobs[elite1] = PORTRAIT_URL.format(quote(f"{e.char_id}#1", safe=""))
+            if e.rarity >= 3:
+                jobs[elite2] = PORTRAIT_URL.format(quote(f"{e.char_id}#2", safe=""))
+    except MatcherException:
+        raise
     except Exception as e:  # 之后图标会在页面需要时逐个下载
         logger.warning(f"Skland Arknights assets: catalog unavailable ({type(e).__name__})")
-    gate = asyncio.Semaphore(4)
-
-    async def one(path: Path, url: str) -> bool:
-        async with gate:
-            return await _download(url, path)
-
-    got = sum(await asyncio.gather(*(one(p, u) for p, u in jobs.items()))) if jobs else 0
+    got = await _download(jobs, 4)
     logger.info(f"Skland Arknights assets: {got}/{len(jobs)} fetched, {with_catalog} module types known")
 
 

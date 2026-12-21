@@ -33,14 +33,16 @@ import asyncio
 import contextlib
 import json
 import math
-import socket
 import re
+import socket
 import time
 import unicodedata
 from collections import Counter
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from pathlib import Path
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from weakref import WeakValueDictionary
 
 import httpx
 from nonebot import logger, on_command, require
@@ -51,8 +53,6 @@ from nonebot.matcher import current_event
 from nonebot.params import CommandArg
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
-
-
 
 require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_localstore")
@@ -73,16 +73,17 @@ from nonebot_plugin_skland.data_source import ef_gacha_pool_data, gacha_table_da
 from nonebot_plugin_skland.model import Character, CharacterDefault, GachaRecord, SkUser
 from nonebot_plugin_user import UserSession
 from sqlalchemy import delete, event, func, insert, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from plugins import skland_ark_gacha as ark_gacha
 from plugins import skland_auto_gacha as auto_gacha
 from plugins.quick_buttons import Rows, send_buttons
+from plugins.shared import first_bot, tell_superusers, write_json
 from plugins.skland_roles import default_role, other_roles, switch_default
 from plugins.strict_command import strict
 
-from .ark_plan import UNRECORDED, GamePool, build_ark_plan
+from .ark_plan import UNRECORDED, GamePool, PoolIndex, build_ark_plan
 from .plan import Official, Plan, build_plan
-from plugins.shared import first_bot, tell_superusers, write_json
 
 __plugin_meta__ = PluginMetadata(
     name="Heybox gacha import",
@@ -109,7 +110,9 @@ LINK_ID = re.compile(r"user_?id=([0-9]{4,12})(?![0-9])", re.I)
 
 # 不用 strict：指令名够长，不会误触发；"/导入小黑盒ID12345678"、"/导入小黑盒：12345678" 也要回答
 import_cmd = on_command("导入小黑盒", priority=5, block=True)
-_lock = asyncio.Lock()
+_lock = asyncio.Lock()  # 方舟网页与扫码、续期共用登录文件。
+_overview_lock = asyncio.Lock()  # 公开概览独立排队，限制同时打开的网页数。
+_write_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
 _last_run: dict[tuple[int, str], float] = {}
 _running: set[int] = set()  # 正在导入（含排队）的成员：重复发送时不再排第二次
 
@@ -118,21 +121,32 @@ class ImportBusy(Exception):
     """排队等了 QUEUE_WAIT 秒，前面的导入还没结束。"""
 
 
+def _write_lock(owner_id: int) -> asyncio.Lock:
+    """导入和重建共用成员锁，最后一个使用者退出后自动回收。"""
+    return _write_locks.setdefault(owner_id, asyncio.Lock())
+
+
+def _page_lock(app_code: str) -> asyncio.Lock:
+    return _overview_lock if app_code == "endfield" else _lock
+
+
 @contextlib.asynccontextmanager
-async def _queued():
-    """一次只做一个导入：后来的人排队，不用自己再发一遍。"""
+async def _queued(app_code: str, remaining: float) -> AsyncIterator[float]:
+    """仅等待网页时消耗排队额度，页面加载和重试沿用各自的超时。"""
+    lock = _page_lock(app_code)
+    start = time.monotonic()
     try:
-        async with asyncio.timeout(QUEUE_WAIT):
-            await _lock.acquire()
+        async with asyncio.timeout(remaining):
+            await lock.acquire()
     except TimeoutError:
         raise ImportBusy from None
     try:
-        yield
+        yield remaining - (time.monotonic() - start)
     finally:
-        _lock.release()
+        lock.release()
 
 
-WHERE_ID ="小黑盒 ID 是小黑盒 App 个人主页里的 ID 数字，不是游戏 UID"
+WHERE_ID = "小黑盒 ID 是小黑盒 App 个人主页里的 ID 数字，不是游戏 UID"
 COMMAND = "/导入小黑盒"
 NOT_BOUND = f"你还没有在我这里绑定森空岛。请先发送 /skl绑定 扫码绑定，绑定成功后再发送 {COMMAND} 小黑盒ID"
 NO_ROLE = "你绑定的森空岛账号下没有终末地和明日方舟角色，无法导入。如果刚创建角色，请先发送 /skl角色更新"
@@ -144,6 +158,8 @@ STILL_RUNNING = "导入进行中，完成后会回复结果，请稍等"
 NO_DATA_SKIP = "小黑盒里没有{game}的抽卡分析数据（没绑定{game}，或还没点过更新），已跳过"
 MISMATCH = "没有导入：这个小黑盒账号绑定的{game} UID 和你在我这里绑定的{game}角色都对不上"
 IMPORT_FAILED = "导入失败"
+WRITE_FAILED = "导入时程序出错，没有写入任何数据。问题已记录，请稍后再试"
+COOLDOWN_HINT = "刚导入过，请 {minutes} 分钟后再试"
 RETRY_HINT = (  # 指令单独成句，skland_shortcuts 才会在下面挂 /skl添加账号 按钮
     "如果小黑盒绑定的{games}号在你的另一个森空岛账号上，可以把那个账号也绑上来。"
     "发送 /skl添加账号 绑定，一小时内绑好的话，我会自动用这个小黑盒 ID 再导入一次{games}。"
@@ -155,20 +171,36 @@ def _uid(character: Character) -> str:
     return str((character.role_id if character.app_code == "endfield" else character.uid) or "")
 
 
-async def _roles(owner_id: int, session, app_code: str = "endfield") -> list[Character]:
-    """成员某个游戏的角色（所有账号），默认角色在前。"""
-    uid = Character.role_id if app_code == "endfield" else Character.uid
-    default_id = await session.scalar(select(CharacterDefault.character_id).where(CharacterDefault.owner_id == owner_id, CharacterDefault.app_code == app_code))
-    roles = (
-        await session.scalars(
-            select(Character).join(Character.account).where(SkUser.owner_id == owner_id, Character.app_code == app_code, uid != "").order_by(Character.id)
-        )
-    ).all()
-    return sorted(roles, key=lambda role: role.id != default_id)
+async def _games(owner_id: int, session: AsyncSession) -> dict[str, dict[int, str]] | None:
+    """一次读出两款游戏的角色编号和 UID，未绑定与绑定了但没角色分开。"""
+    rows = await session.execute(
+        select(Character.app_code, Character.id, Character.role_id, Character.uid)
+        .select_from(SkUser).outerjoin(Character, Character.account_id == SkUser.id)
+        .where(SkUser.owner_id == owner_id)
+    )
+    games: dict[str, dict[int, str]] = {app: {} for app in GAMES}
+    bound = False
+    for app, role_id, ef_uid, ark_uid in rows:
+        bound = True
+        uid = ef_uid if app == "endfield" else ark_uid
+        if app in games and uid:
+            games[app][role_id] = str(uid)
+    return games if bound else None
 
 
-async def _is_bound(owner_id: int, session) -> bool:
-    return (await session.scalars(select(SkUser.id).where(SkUser.owner_id == owner_id).limit(1))).first() is not None
+async def _roles(owner_id: int, session: AsyncSession, app_code: str) -> list[Character]:
+    """重新核对当前归属，同 UID 优先选默认角色，其余按角色编号排序。"""
+    column = Character.role_id if app_code == "endfield" else Character.uid
+    query = (
+        select(Character).join(Character.account)
+        .outerjoin(CharacterDefault, (
+            (CharacterDefault.character_id == Character.id) & (CharacterDefault.owner_id == owner_id)
+            & (CharacterDefault.app_code == app_code)
+        ))
+        .where(SkUser.owner_id == owner_id, Character.app_code == app_code, column != "")
+        .order_by(CharacterDefault.character_id.is_(None), Character.id)
+    )
+    return list(await session.scalars(query))
 
 
 def _has_data(app_code: str, result: dict) -> bool:
@@ -176,8 +208,6 @@ def _has_data(app_code: str, result: dict) -> bool:
     if app_code == "endfield":
         return bool(result.get("is_bind") and result.get("user_info"))
     return bool(result.get("user_info") and (result.get("gacha_record") or {}).get("total_pools"))
-
-
 
 
 class HeyboxRefused(Exception):
@@ -342,23 +372,40 @@ def _pool_name(pool_id: str, fallback: str, known: dict[str, str]) -> str:
     return (local.pool_name if local and local.pool_name else fallback) or pool_id
 
 
+_calendar_cache: tuple[object, dict[str, tuple[int, int]]] | None = None
+_ark_cache: tuple[object, str | None, PoolIndex] | None = None
+
+
 def _pool_windows() -> dict[str, tuple[int, int]]:
-    """卡池 id -> (开放, 关闭) 的 unix 秒，来自 wiki 索引的日历；拿不到时为空。"""
+    """wiki 索引更新时会替换整个日历，只保留当前日历的解析结果。"""
+    global _calendar_cache
     windows: dict[str, tuple[int, int]] = {}
     with contextlib.suppress(Exception):
+        # 用到时再取：不依赖插件的加载顺序
         from plugins import endfield_wiki
 
         loaded = endfield_wiki._resolver()
-        for pool in ((loaded[0] if loaded else {}).get("calendar") or {}).get("pools") or []:
+        pools = ((loaded[0] if loaded else {}).get("calendar") or {}).get("pools")
+        if not pools:
+            return windows
+        if _calendar_cache is not None and _calendar_cache[0] is pools:
+            return _calendar_cache[1]
+        for pool in pools:
             with contextlib.suppress(KeyError, ValueError):
                 opened, closed = (datetime.strptime(pool[key], "%Y/%m/%d %H:%M:%S").replace(tzinfo=CN) for key in ("open", "close"))
                 windows[pool["id"]] = (int(opened.timestamp()), int(closed.timestamp()))
+        _calendar_cache = pools, windows
     return windows
 
 
-def _game_pools() -> list[GamePool]:
-    """明日方舟的游戏卡池表（上游启动时加载）。"""
-    return [GamePool(p.gachaPoolId, p.gachaPoolName, p.openTime, p.endTime) for p in gacha_table_data.gacha_table]
+def _game_pools() -> PoolIndex:
+    """上游会整体替换卡池表，同版本重新加载时也要失效。"""
+    global _ark_cache
+    table, version = gacha_table_data.gacha_table, gacha_table_data.version
+    if _ark_cache is None or _ark_cache[0] is not table or _ark_cache[1] != version:
+        index = PoolIndex(GamePool(p.gachaPoolId, p.gachaPoolName, p.openTime, p.endTime) for p in table)
+        _ark_cache = table, version, index
+    return _ark_cache[2]
 
 
 async def _ark_rows(session, character, plan: Plan) -> list[dict]:
@@ -469,11 +516,20 @@ async def reconcile(character_id: int) -> str:
     从没导入过的角色（没有保存的回答，或者没有导入的行）什么都不会发生。计划不再接受的卡池，
     会失去导入的行：两边重叠的地方以官方行为准。
     """
-    async with _lock, get_session() as session:
-        character = await session.get(Character, character_id)
+    async with get_session() as session:
+        owner_id = await session.scalar(
+            select(SkUser.owner_id)
+            .join(Character, Character.account_id == SkUser.id)
+            .where(Character.id == character_id)
+        )
+    if owner_id is None:
+        return "no role"
+    async with _write_lock(owner_id), get_session() as session:
+        character = await session.scalar(
+            select(Character).join(Character.account).where(Character.id == character_id, SkUser.owner_id == owner_id)
+        )
         if character is None or character.app_code not in GAMES or not _uid(character):
             return "no role"
-        owner_id = await session.scalar(select(SkUser.owner_id).where(SkUser.id == character.account_id))
         snapshot = await asyncio.to_thread(_snapshot, owner_id, _snapshot_key(character), _uid(character))
         if not snapshot or not isinstance(snapshot.get("result"), dict):
             return "no snapshot"
@@ -534,13 +590,18 @@ def _official_row_added(mapper, connection, target) -> None:
 
 
 async def _after_official_sync(owner_id: int, status: str, records: int, final: bool, app_code: str = "endfield") -> None:
-    if status in ("success", "partial") and records:
-        async with get_session() as session:
-            roles = [role.id for role in await _roles(owner_id, session, app_code)]
+    rebuild = status in ("success", "partial") and bool(records)
+    entry = _waiting(owner_id, app_code) if final else None
+    if not rebuild and entry is None:
+        return
+    async with get_session() as session:
+        roles = {role.id: _uid(role) for role in await _roles(owner_id, session, app_code)}
+    if rebuild:
         for character_id in roles:
             _schedule_reconcile(character_id, 1)
-    if final:
-        await _retry_if_bound(owner_id, app_code)
+    # 查角色期间同时结束的另一次同步可能已经处理了这条记录。
+    if entry is not None and _waiting(owner_id, app_code) is entry:
+        await _retry_if_bound(owner_id, app_code, entry, roles)
 
 
 async def _after_ark_sync(owner_id: int, status: str, records: int, final: bool) -> None:
@@ -606,7 +667,7 @@ def summary(plan: Plan, app_code: str = "endfield") -> str:
 class GameImport:
     """一款游戏的导入结果。"""
 
-    outcome: str  # 见 _import_game
+    outcome: str  # imported、nothing、no_role、no_data、mismatch、cooldown、failed
     text: str  # 给成员的话
     heybox_uid: str = ""  # 小黑盒账号绑定的这款游戏的 UID，读到数据时才有
     role_id: int = 0  # 导入到的角色，读到数据且 UID 对上时才有
@@ -623,24 +684,20 @@ def _role_name(character: Character) -> str:
     return f"{character.nickname}（{ARK_SERVERS.get(character.channel_master_id, character.server_name)}）"
 
 
-async def _import_game(app_code: str, user_id: int, heybox_id: str, session) -> GameImport:
-    """导入一款游戏。不在这里结束指令。
-
-    结果：imported 补回了记录；nothing 小黑盒没有更早的记录；no_role 成员没有这款游戏的角色；
-    no_data 小黑盒账号里没有这款游戏的数据；mismatch 小黑盒账号的游戏 UID 和成员的角色都对不上；
-    cooldown 刚导入过；failed 出错，没有写入。
-    """
-    game = GAMES[app_code]
-    roles = await _roles(user_id, session, app_code)  # 每款游戏重新查：前一款回滚后旧对象已过期
-    if not roles:
-        return GameImport("no_role", NO_ROLE_SKIP.format(game=game))
-    now = time.time()
-    for key in [key for key, at in _last_run.items() if now - at >= COOLDOWN]:
+def _expire_run(key: tuple[int, str], at: float) -> None:
+    """定时回调可能比下一次成功导入更晚执行，只清理该次冷却。"""
+    if _last_run.get(key) == at:
         del _last_run[key]
+
+
+async def _fetch_game(app_code: str, user_id: int, heybox_id: str) -> GameImport | dict:
+    """返回可供导入的网页数据，或无须写入的最终结果。"""
+    game = GAMES[app_code]
+    now = time.time()
     wait = COOLDOWN - (now - _last_run.get((user_id, app_code), 0))
     if wait > 0:
         logger.info(f"Heybox import ({app_code}) skipped: imported {int(COOLDOWN - wait)} s ago")
-        return GameImport("cooldown", f"刚导入过，请 {int(wait // 60) + 1} 分钟后再试")
+        return GameImport("cooldown", COOLDOWN_HINT.format(minutes=int(wait // 60) + 1))
     try:
         result = await (fetch_overview if app_code == "endfield" else _ark_analysis)(heybox_id)
     except HeyboxLoginExpired:
@@ -653,24 +710,37 @@ async def _import_game(app_code: str, user_id: int, heybox_id: str, session) -> 
     if not _has_data(app_code, result):
         logger.info(f"Heybox import ({app_code}) skipped: no data for this game on the Heybox account")
         return GameImport("no_data", NO_DATA_SKIP.format(game=game))
-    try:
-        # 小黑盒账号会指明它的角色；导入就放到那个角色下，不管它是成员的哪一个角色。
-        heybox_uid = str((result.get("user_info") or {}).get("uid"))
-        character = next((role for role in roles if _uid(role) == heybox_uid), None)
-        if character is None:
-            logger.info(f"Heybox import ({app_code}) skipped: the Heybox account's game UID matches none of the member's roles")
-            return GameImport("mismatch", MISMATCH.format(game=game), heybox_uid)
-        # ORM 对象在提交后会过期；先留下普通值，供之后使用
-        key, role_id, role_name = _snapshot_key(character), character.id, _role_name(character)
-        plan = await run_import(session, character, result)
-    except Exception as e:
-        await session.rollback()
-        logger.opt(exception=True).error(f"Heybox import ({app_code}) failed while building or writing rows: {type(e).__name__}: {e}")
-        return GameImport("failed", "导入时程序出错，没有写入任何数据。问题已记录，请稍后再试")
-    if plan.rows and not plan.error:
-        _last_run[(user_id, app_code)] = time.time()
-        with contextlib.suppress(Exception):
-            await asyncio.to_thread(_keep_raw, user_id, key, heybox_id, result)
+    return result
+
+
+async def _import_game(app_code: str, user_id: int, heybox_id: str, result: dict) -> GameImport:
+    """同一成员的写入和快照须一起完成，重建才能读到一致的数据。"""
+    game = GAMES[app_code]
+    async with _write_lock(user_id):
+        try:
+            heybox_uid = str((result.get("user_info") or {}).get("uid"))
+            async with get_session() as session:
+                roles = await _roles(user_id, session, app_code)
+                if not roles:
+                    return GameImport("no_role", NO_ROLE_SKIP.format(game=game))
+                character = next((role for role in roles if _uid(role) == heybox_uid), None)
+                if character is None:
+                    logger.info(f"Heybox import ({app_code}) skipped: no matching UID")
+                    return GameImport("mismatch", MISMATCH.format(game=game), heybox_uid)
+                # 提交后 ORM 对象过期，快照和回复只用普通值。
+                key, role_id, role_name = _snapshot_key(character), character.id, _role_name(character)
+                plan = await run_import(session, character, result)
+        except MatcherException:
+            raise
+        except Exception as e:
+            logger.opt(exception=True).error(f"Heybox import ({app_code}) failed while building or writing rows: {type(e).__name__}: {e}")
+            return GameImport("failed", WRITE_FAILED)
+        if plan.rows and not plan.error:
+            run_key = user_id, app_code
+            _last_run[run_key] = at = time.time()
+            asyncio.get_running_loop().call_later(COOLDOWN, _expire_run, run_key, at)
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(_keep_raw, user_id, key, heybox_id, result)
     logger.info(
         f"Heybox import ({app_code}): error={plan.error[:16] or None} pools={len(plan.imported)} rows={len(plan.rows)} "
         f"skipped={len(plan.skipped)} heybox_pulls={plan.heybox_pulls} official_pulls={plan.official_pulls}"
@@ -678,6 +748,20 @@ async def _import_game(app_code: str, user_id: int, heybox_id: str, session) -> 
     if plan.error:
         return GameImport("failed", summary(plan, app_code), heybox_uid)
     return GameImport("imported" if plan.imported else "nothing", summary(plan, app_code), heybox_uid, role_id, role_name)
+
+
+async def _import_games(user_id: int, heybox_id: str, apps: list[str]) -> dict[str, GameImport]:
+    """两款游戏共用一次排队额度，全部取完再写，避免第二款排队超时却已导入第一款。"""
+    remaining: float = QUEUE_WAIT
+    answers: dict[str, GameImport | dict] = {}
+    for app in apps:
+        async with _queued(app, remaining) as remaining:
+            answers[app] = await _fetch_game(app, user_id, heybox_id)
+
+    return {
+        app: answer if isinstance(answer, GameImport) else await _import_game(app, user_id, heybox_id, answer)
+        for app, answer in answers.items()
+    }
 
 
 def heybox_id_in(text: str) -> str:
@@ -704,10 +788,11 @@ async def _import(matcher, user_session: UserSession, session, arg: Message) -> 
             "只能导入与你已绑定的游戏 UID 相同的小黑盒账号。"
         )
     user_id = user_session.user_id
-    if not await _is_bound(user_id, session):
+    games = await _games(user_id, session)
+    await session.rollback()  # 注入的用户和角色查询共用事务，排队前归还连接。
+    if games is None:
         logger.info("Heybox import refused: not bound")
         await matcher.finish(NOT_BOUND, at_sender=True)
-    games = {app_code: {role.id: _uid(role) for role in await _roles(user_id, session, app_code)} for app_code in GAMES}  # 角色 id -> 游戏 UID
     if not any(games.values()):
         logger.info("Heybox import refused: no role in either game")
         await matcher.finish(NO_ROLE, at_sender=True)
@@ -719,18 +804,22 @@ async def _import(matcher, user_session: UserSession, session, arg: Message) -> 
         await matcher.finish(STILL_RUNNING, at_sender=True)
     _running.add(user_id)
     try:
-        names = "和".join(GAMES[app_code] for app_code, uids in games.items() if uids)
-        await UniMessage.text(RECEIVED.format(games=names) + (QUEUED if _lock.locked() else "")).send(at_sender=True)  # 先说一句收到了
-        results: dict[str, GameImport] = {}
+        apps = [app for app, roles in games.items() if roles]
+        names = "和".join(GAMES[app] for app in apps)
+        waiting = any(_page_lock(app).locked() for app in apps)
+        await UniMessage.text(RECEIVED.format(games=names) + (QUEUED if waiting else "")).send(at_sender=True)
         try:
-            async with _queued():
-                for app_code in GAMES:
-                    results[app_code] = await _import_game(app_code, user_id, heybox_id, session)
+            imported = await _import_games(user_id, heybox_id, apps)
         except ImportBusy:
             logger.info(f"Heybox import refused: waited {QUEUE_WAIT} s for other imports")
             await matcher.finish(f"现在导入的人多，排队超过 {QUEUE_WAIT // 60} 分钟了，请过一会儿再试", at_sender=True)
+        results = {
+            app: imported[app] if app in imported else GameImport("no_role", NO_ROLE_SKIP.format(game=game))
+            for app, game in GAMES.items()
+        }
         # 在 _remember 之前：要看上次 UID 对不上时他有哪些角色；仍在 _running 里，自动再导入不会同时开始
-        notes = {app_code: await _role_note(session, user_id, app_code, result) for app_code, result in results.items()}
+        async with get_session() as notes_session:
+            notes = {app: await _role_note(notes_session, user_id, app, result) for app, result in results.items()}
     finally:
         _running.discard(user_id)
     _remember(user_id, heybox_id, results, games, asked_at)
@@ -884,15 +973,9 @@ def _forget_game(owner_id: int, app_code: str, entry: Mismatch | None = None) ->
             del _mismatches[owner_id]
 
 
-async def _retry_if_bound(owner_id: int, app_code: str) -> None:
-    """这款游戏的同步结束了：成员绑上了小黑盒的那个角色就再导入（不在这里等它），绑了别的角色就告诉他一次。"""
-    if (entry := _waiting(owner_id, app_code)) is None:
-        return
+async def _retry_if_bound(owner_id: int, app_code: str, entry: Mismatch, roles: dict[int, str]) -> None:
+    """成员绑上了小黑盒的角色就再导入，绑了别的角色就告诉他一次。"""
     heybox_uid, known = entry.games[app_code]
-    async with get_session() as session:
-        roles = {role.id: _uid(role) for role in await _roles(owner_id, session, app_code)}
-    if _waiting(owner_id, app_code) is not entry:  # 查角色期间同时结束的另一次同步已经处理过了
-        return
     if heybox_uid in roles.values():
         task = asyncio.get_running_loop().create_task(_retry(owner_id, app_code, entry))
         _retries.add(task)
@@ -912,6 +995,8 @@ async def _retry(owner_id: int, app_code: str, entry: Mismatch) -> None:
         try:
             logger.info(f"Heybox import ({app_code}): retrying after a new binding")
             text = await _retried(owner_id, app_code, entry.heybox_id)
+        except MatcherException:
+            raise
         except Exception as e:
             logger.opt(exception=True).error(f"Heybox import ({app_code}) retry failed: {type(e).__name__}")
             text = RETRY_FAILED.format(game=GAMES[app_code], text=f"程序出错，问题已记录，请稍后再发一次 {COMMAND}")  # 不知道出错前写没写入
@@ -924,14 +1009,13 @@ async def _retry(owner_id: int, app_code: str, entry: Mismatch) -> None:
 async def _retried(owner_id: int, app_code: str, heybox_id: str) -> str:
     """再导入一款游戏；导入到的角色不是默认角色就换成默认。返回告诉成员的话。"""
     game = GAMES[app_code]
+    try:
+        result = (await _import_games(owner_id, heybox_id, [app_code]))[app_code]
+    except ImportBusy:
+        return RETRY_BUSY.format(game=game)
+    if result.outcome not in ("imported", "nothing"):
+        return RETRY_FAILED.format(game=game, text=result.text)
     async with get_session() as session:
-        try:
-            async with _queued():
-                result = await _import_game(app_code, owner_id, heybox_id, session)
-        except ImportBusy:
-            return RETRY_BUSY.format(game=game)
-        if result.outcome not in ("imported", "nothing"):
-            return RETRY_FAILED.format(game=game, text=result.text)
         return RETRIED.format(game=game, text=result.text) + await _switched(session, owner_id, app_code, result)
 
 

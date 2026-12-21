@@ -22,7 +22,7 @@ from nonebot.adapters import Event
 from nonebot.matcher import Matcher
 from nonebot.message import run_preprocessor
 from nonebot_plugin_localstore import get_data_dir
-from nonebot_plugin_orm import get_session
+from nonebot_plugin_orm import AsyncSession, get_session
 from nonebot_plugin_skland.model import Character, SkUser
 from nonebot_plugin_user.models import Bind
 from sqlalchemy import select, update
@@ -158,13 +158,19 @@ async def _save_tokens(users: dict[int, SkUser], before: dict[int, tuple[str, st
         logger.warning(f"activity tiers: refreshed tokens not saved ({type(e).__name__})")
 
 
-async def stored_verdict(session, game: str, owner: int, last_read: float | None) -> str:
+async def stored_verdict(
+    session: AsyncSession, game: str, owner: int, last_read: float | None,
+    *, roles: list[int] | None = None, numbers: list[str] | None = None,
+) -> str:
     """用这一晚已经读到的状态定档（不发请求）：01:08 的竞速和配装用。"""
     now = time.time()
     if braked(game, now):
         return tiers.READ
-    roles = [char.id for _, char in await member_roles(session, owner, game) if USABLE_ROLE[game](char)]
-    member = STORE.member(game, roles, await _numbers(session, owner), now)
+    if roles is None:
+        roles = [char.id for _, char in await member_roles(session, owner, game) if USABLE_ROLE[game](char)]
+    if numbers is None:
+        numbers = await _numbers(session, owner)
+    member = STORE.member(game, roles, numbers, now)
     return tiers.verdict(member, boosted(game, now), last_read, now)
 
 

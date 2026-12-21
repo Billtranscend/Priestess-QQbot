@@ -44,6 +44,12 @@ AFTER_ADD = (("查看本群订阅", "/查询订阅"), ("再加一个", "/添加�
 AFTER_QUERY = (("添加订阅", "/添加订阅"), ("删除订阅", "/删除订阅"))
 
 LIST_HEADER = "订阅的帐号为："
+PLATFORM_PROMPT = "请输入想要订阅的平台"
+DIRECTORY_HEADER = "全部平台"
+ACCOUNT_PROMPT = "请输入订阅用户的id"
+CATEGORY_PROMPT = "请输入要订阅的类别"
+TAG_PROMPT = "请输入要订阅/屏蔽的标签"
+STEP_PREFIXES = (PLATFORM_PROMPT, DIRECTORY_HEADER, LIST_HEADER, "添加 ", CATEGORY_PROMPT, TAG_PROMPT)
 DELETE_PROMPT = "请输入要删除的订阅的序号"
 # quick_buttons 导入时会注册 NoneBot 钩子，桥接也会单独加载。预留最后一排给取消。
 PER_ROW = 3
@@ -115,21 +121,21 @@ def tight_uid(payload: dict) -> dict:
 
 def step_for(text: str, previous: str = "") -> Step | None:
     """根据 Bison 回复和同一会话最近的选择识别步骤，无法识别时保留原消息。"""
-    if text.startswith("请输入想要订阅的平台"):
+    if text.startswith(PLATFORM_PROMPT):
         return _platforms(text, common=True)
-    if text.startswith("全部平台"):
+    if text.startswith(DIRECTORY_HEADER):
         return _platforms(text, common=False)
     if text.startswith(LIST_HEADER):
         return _subscriptions(text)
     if re.fullmatch(r"添加 .+ 成功", text):
         return Step(text, list(AFTER_ADD), cancel=False, check_delivery=True, plain=True)
-    if "请输入订阅用户的id" in text:
+    if ACCOUNT_PROMPT in text:
         return Step(UID, [FILL_UID]) if previous.strip() in UID_PLATFORMS else Step(ACCOUNT, [])
-    if text.startswith("请输入要订阅的类别"):
+    if text.startswith(CATEGORY_PROMPT):
         names = text.partition("支持的类别有：")[2].split()
         if not names or len(names) + 1 > MAX_CHOICES:
             return None
         return Step(CATEGORIES, [(ALL_CATEGORIES, " ".join(names)), *((name, name) for name in names)])
-    if text.startswith("请输入要订阅/屏蔽的标签"):
+    if text.startswith(TAG_PROMPT):
         return Step(TAGS, [ALL_TAGS])
     return None

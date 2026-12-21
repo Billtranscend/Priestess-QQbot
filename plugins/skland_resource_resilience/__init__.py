@@ -3,7 +3,7 @@
 文件列表：上游下载图片资源时，每个资源路径都要拉一次完整的递归 GitHub 目录树（好几 MB），
 用的是 httpx 默认的 5 秒超时、没有重试，所以偶尔会报 ``获取文件列表失败: ReadTimeout``。
 这里给 ``GameResourceDownloader.fetch_file_list`` 套上更长的超时、最多三次尝试，
-以及按 URL 的短时目录树缓存，免得每个路径都把同一份列表重新下载一遍。
+以及按 URL 和已确认版本的短时目录索引，免得每个路径都把同一份列表重新下载一遍。
 
 启动：上游的启动钩子依次检查方舟数据和终末地卡池表，全部做完前机器人连不上 QQ，而结果几乎总是
 “已是最新”。这里只换掉启动钩子里的那次调用：先只读这两项在磁盘上的缓存，等启动完成（ready）后
@@ -14,7 +14,7 @@
 我们的抽卡页用的是 AKEData 的图。所以这一步换成空操作，启动、每日更新和 /资源更新 都不再抓官网。
 
 图片：启动完成后只比版本号（一个很小的请求），版本变了才下载；每天清晨那次还按目录树补缺，
-版本没变也能补回丢失和零字节的文件。目录树约 10 MB，所以不在每次启动时取。
+版本没变也能补回丢失和零字节的文件。手动更新单独导入了下载函数，两个入口都要替换才能共用下载限额。
 
 上游挪了模块、版本或源码哈希对不上时，对应的补丁跳过并给出警告，不会卡住启动。
 """
@@ -24,18 +24,23 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sys
 import time
-from collections.abc import Iterable
+from collections import defaultdict
+from collections.abc import AsyncIterator, Iterable, Iterator
+from contextlib import ExitStack, asynccontextmanager
 from importlib.metadata import version
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 
-from httpx import AsyncClient, HTTPError, Timeout
+from httpx import AsyncClient, HTTPError, Response, Timeout
 from nonebot import get_driver, logger, require
 from nonebot.exception import MatcherException
 from nonebot.plugin import PluginMetadata
 from pydantic import BaseModel, ValidationError
+
+from plugins import ark_images
 
 require("nonebot_plugin_apscheduler")
 require("nonebot_plugin_skland")
@@ -46,10 +51,12 @@ try:
     from nonebot_plugin_skland import data_source as skland_data
     from nonebot_plugin_skland import download as skland_download
     from nonebot_plugin_skland import hook as skland_hook
+    from nonebot_plugin_skland.commands import sync as skland_sync
     from nonebot_plugin_skland.config import GACHA_DATA_PATH
-    from nonebot_plugin_skland.download import File, GameResourceDownloader
+    from nonebot_plugin_skland.download import DownloadResult, File, GameResourceDownloader
     from nonebot_plugin_skland.exception import RequestException, ResourceUpdateInProgress
     from nonebot_plugin_skland.services import resources as skland_resources
+    from nonebot_plugin_skland.utils.files import atomic_write
 except ImportError as e:  # 上游挪了模块：两处补丁都跳过，不让启动失败
     _import_error: ImportError | None = e
 else:
@@ -65,6 +72,7 @@ __plugin_meta__ = PluginMetadata(
 FILE_LIST_FAILED = "获取文件列表失败"
 _EXPECTED_VERSION = "0.7.4"
 _EXPECTED_SHA256 = {
+    "nonebot_plugin_skland.commands.sync": "c6092cfe8d8adbf7fc570673faa0a9ab3b88b25481fb08facdca173a203e08d8",
     "nonebot_plugin_skland.download": "d80bdb4a8fe9b26259b93817296d7be7508207b2d13aa8058e7f776590e0be74",
     "nonebot_plugin_skland.hook": "1e1bcd23252c90f8b215d088c4fde0b44bde7fe6f5daca06f00be3e51b5cb703",
     "nonebot_plugin_skland.services.resources": "fee7449a65c426d63b91506964293102d9d68649dffefc256603977486a0dca7",
@@ -74,6 +82,14 @@ _TIMEOUT = Timeout(60.0, connect=15.0)
 _ATTEMPTS = 3
 _BACKOFF_SECONDS = (3, 10)
 _CACHE_TTL_SECONDS = 600
+_IMAGE_TIMEOUT = Timeout(300.0, connect=30.0, read=60.0, write=30.0, pool=10.0)
+_CHUNK_BYTES = 64 * 1024
+_MAX_FILES = 512
+_MAX_BYTES = 256 * 1024 * 1024
+_ROUND_SECONDS = 600
+_round_lock = asyncio.Lock()
+# 覆盖更新不能靠文件是否存在来续传；只保留当前版本尚未完成的一轮。
+_overwritten: dict[tuple[Path, str], set[Path]] = {}
 
 
 class _TreeEntry(BaseModel):
@@ -86,7 +102,7 @@ class _ResourceTree(BaseModel):
     tree: list[_TreeEntry]
 
 
-_tree_cache: dict[str, tuple[float, _ResourceTree]] = {}
+_tree_cache: dict[str, tuple[float, str | None, dict[str, list[str]]]] = {}
 _tree_locks: dict[str, asyncio.Lock] = {}
 
 _CACHE_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)  # 和上游读缓存时接的一样
@@ -109,72 +125,217 @@ def _upstream_matches(patch: str, *modules: ModuleType) -> bool:
     return True
 
 
-async def _fetch_tree(url: str) -> _ResourceTree:
+def _index_tree(content: bytes, routes: set[str] | None) -> dict[str, list[str]]:
+    """只保留文件路径，不在缓存里留下整棵树的模型。"""
+    tree = _ResourceTree.model_validate_json(content)
+    index: dict[str, list[str]] = defaultdict(list)
+    for item in tree.tree:
+        if item.type != "blob":
+            continue
+        folder, slash, _ = item.path.partition("/")
+        if routes is None or (slash and folder in routes):
+            index[folder].append(item.path)
+    return index
+
+
+async def _fetch_tree(url: str, revision: str | None = None) -> dict[str, list[str]]:
     lock = _tree_locks.setdefault(url, asyncio.Lock())
     async with lock:
         cached = _tree_cache.get(url)
-        if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
-            return cached[1]
+        if cached and cached[1] == revision and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+            return cached[2]
 
-        from nonebot_plugin_skland.config import config
+        from nonebot_plugin_skland.config import RESOURCE_ROUTES, config
 
+        routes = set(RESOURCE_ROUTES) if revision is not None else None
         headers = {"Authorization": f"{config.github_token}"} if config.github_token else {}
         last_error: HTTPError | None = None
-        for attempt in range(_ATTEMPTS):
-            try:
-                async with AsyncClient(timeout=_TIMEOUT) as client:
+        async with AsyncClient(timeout=_TIMEOUT) as client:
+            for attempt in range(_ATTEMPTS):
+                try:
                     response = await client.get(url, headers=headers)
                     response.raise_for_status()
-                    data = _ResourceTree.model_validate_json(response.content)
-                _tree_cache[url] = (time.monotonic(), data)
-                return data
-            except ValidationError:
-                # 上游把空列表也当作成功，必须在缓存和写版本之前拒绝不完整的目录树。
-                raise RequestException(FILE_LIST_FAILED) from None
-            except HTTPError as e:
-                last_error = e
-                if attempt < _ATTEMPTS - 1:
-                    delay = _BACKOFF_SECONDS[attempt]
-                    logger.warning(
-                        f"Skland file list attempt {attempt + 1}/{_ATTEMPTS} failed "
-                        f"({type(e).__name__}); retrying in {delay}s"
-                    )
-                    await asyncio.sleep(delay)
+                    index = await asyncio.to_thread(_index_tree, response.content, routes)
+                    _tree_cache[url] = (time.monotonic(), revision, index)
+                    return index
+                except ValidationError:
+                    raise RequestException(FILE_LIST_FAILED) from None
+                except HTTPError as e:
+                    last_error = e
+                    if attempt < _ATTEMPTS - 1:
+                        delay = _BACKOFF_SECONDS[attempt]
+                        logger.warning(
+                            f"Skland file list attempt {attempt + 1}/{_ATTEMPTS} failed "
+                            f"({type(e).__name__}); retrying in {delay}s"
+                        )
+                        await asyncio.sleep(delay)
         raise RequestException(f"{FILE_LIST_FAILED}: {type(last_error).__name__}: {last_error}")
 
 
-async def fetch_file_list(cls: type[GameResourceDownloader], url: str, dl_url: str, route: str) -> list[File]:
-    from nonebot_plugin_skland.config import CACHE_DIR, RESOURCE_ROUTES
-
-    data = await _fetch_tree(url)
-    if "." in route.split("/")[-1]:
-
-        def path_filter(path: str) -> bool:
-            return path == route
-
-    else:
-        dir_route = route.rstrip("/") + "/"
-
-        def path_filter(path: str) -> bool:
-            return path.startswith(dir_route)
-
-    files = [
-        File(name=item.path.split("/")[-1], download_url=f"{dl_url}{item.path}")
-        for item in data.tree
-        if item.type == "blob" and path_filter(item.path)
-    ]
-    # 上游只看 exists()，只清除本次清单里确认是空文件的图片。
-    if route not in RESOURCE_ROUTES:
-        return files
-    folder = CACHE_DIR / route
-    for file in files:
-        path = folder / file.name
+def _scan(
+    folder: Path, paths: list[str], overwritten: set[Path] | None, limit: int,
+) -> tuple[dict[Path, str], int, list[Path]]:
+    """只为本轮能领取的缺图保留路径，其余计数，下一轮重新核对磁盘。"""
+    jobs = {}
+    empty = []
+    total = 0
+    for remote in paths:
+        path = folder / remote.rsplit("/", 1)[-1]
         try:
             if path.stat().st_size == 0:
-                path.unlink()
+                empty.append(path)
+            elif overwritten is None or path in overwritten:
+                continue
         except FileNotFoundError:
-            continue
-    return files
+            pass
+        total += 1
+        if len(jobs) < limit:
+            jobs[path] = remote
+    return jobs, total, empty
+
+
+async def _targets(
+    folder: Path, paths: list[str], overwritten: set[Path] | None, limit: int,
+) -> tuple[dict[Path, str], int]:
+    jobs, total, empty = await asyncio.to_thread(_scan, folder, paths, overwritten, limit)
+    for path in empty:
+        ark_images.remove_empty(path)
+    return jobs, total
+
+
+async def fetch_file_list(cls: type[GameResourceDownloader], url: str, dl_url: str, route: str) -> list[File]:
+    """保留上游单独列目录或单个文件的接口。"""
+    from nonebot_plugin_skland.config import CACHE_DIR, RESOURCE_ROUTES
+
+    index = await _fetch_tree(url)
+    paths = index.get(route.partition("/")[0], [])
+    if "." in route.split("/")[-1]:
+        matches = [route] if route in paths else []
+    else:
+        prefix = route.rstrip("/") + "/"
+        matches = [path for path in paths if path.startswith(prefix)]
+    if route in RESOURCE_ROUTES:
+        await _targets(CACHE_DIR / route, matches, None, 0)
+    return [File(name=path.rsplit("/", 1)[-1], download_url=dl_url + path) for path in matches]
+
+
+@asynccontextmanager
+async def _open_image(path: Path) -> AsyncIterator[BinaryIO]:
+    """沿用上游的原子发布逻辑，打开临时文件时被取消也要清理。"""
+    stack = ExitStack()
+    try:
+        yield await ark_images.file_io(stack.enter_context, atomic_write(path))
+    except BaseException:
+        await ark_images.file_io(stack.__exit__, *sys.exc_info())
+        raise
+    else:
+        await ark_images.file_io(stack.close)
+
+
+class _ImageRound:
+    """三个目录共用限额，未完成的文件也计入失败数，不能提前写版本。"""
+
+    def __init__(self, update: bool) -> None:
+        self.client: AsyncClient
+        self.update = update
+        self.remaining = _MAX_BYTES
+        self.total = 0
+        self.completed: set[Path] = set()
+        self.exhausted = False
+        self.last_error: str | None = None
+
+    def jobs(self, targets: dict[Path, str]) -> Iterator[tuple[Path, str]]:
+        for path, remote in targets.items():
+            if self.exhausted or self.remaining <= 0:
+                break
+            file = File(name=path.name, download_url=_RAW_URL + remote)
+            yield path, file.download_url
+
+    async def fetch(self, path: Path, url: str) -> bool:
+        if self.exhausted or self.remaining <= 0:
+            return False
+        try:
+            async with self.client.stream("GET", url) as response:
+                response.raise_for_status()
+                size = 0 if response.headers.get("Content-Encoding") else int(response.headers.get("Content-Length", 0))
+                if size > self.remaining:
+                    self.exhausted = True
+                    return False
+                # 先为已知长度预留整张图的额度，避免并发的大图各下一半就都得放弃。
+                if size < 0:
+                    raise ValueError
+                self.remaining -= size
+                await self.save(path, response, size)
+            return True
+        except (HTTPError, OSError, ValueError) as e:
+            self.last_error = type(e).__name__
+            return False
+
+    async def save(self, path: Path, response: Response, size: int) -> None:
+        written = 0
+        async with _open_image(path) as output:
+            async for chunk in response.aiter_bytes(_CHUNK_BYTES):
+                written += len(chunk)
+                if not size:
+                    # 代理可能省掉长度或压缩内容，按解码后的实际数据扣减。
+                    if len(chunk) > self.remaining:
+                        self.remaining = 0
+                        raise ValueError
+                    self.remaining -= len(chunk)
+                elif written > size:
+                    raise ValueError
+                await ark_images.file_io(output.write, chunk)
+            if not written or (size and written != size):
+                raise ValueError
+
+    async def run(self, force: bool) -> DownloadResult:
+        from nonebot_plugin_skland.config import CACHE_DIR, RESOURCE_ROUTES
+
+        revision = await GameResourceDownloader.get_version()
+        version_file = CACHE_DIR / "version"
+        if not force and version_file.exists() and version_file.read_text(encoding="utf-8") == revision:
+            return DownloadResult(version=None, success_count=0, failed_count=0)
+
+        index = await _fetch_tree(_TREE_URL, revision)
+        key = CACHE_DIR, revision
+        if key not in _overwritten:
+            _overwritten.clear()
+        overwritten = _overwritten.setdefault(key, set()) if self.update else None
+        targets = {}
+        for route in RESOURCE_ROUTES:
+            limit = _MAX_FILES - len(targets)
+            jobs, count = await _targets(CACHE_DIR / route, index.get(route, []), overwritten, limit)
+            targets.update(jobs)
+            self.total += count
+        if targets:
+            try:
+                async with AsyncClient(timeout=_IMAGE_TIMEOUT) as self.client:
+                    await ark_images.run(self.jobs(targets), self.fetch, len(targets),
+                                         update=self.update, completed=self.completed)
+            finally:
+                if overwritten is not None:
+                    overwritten.update(self.completed)
+        success = len(self.completed)
+        failed = self.total - success
+        if failed:
+            logger.warning(f"Skland image round incomplete: {success}/{self.total}, last error: {self.last_error}")
+        else:
+            await ark_images.file_io(GameResourceDownloader.update_version_file, revision)
+            if self.update:
+                _overwritten.clear()
+        return DownloadResult(version=None if failed else revision, success_count=success, failed_count=failed)
+
+
+async def download_img_resource(force: bool, update: bool) -> DownloadResult:
+    batch = _ImageRound(update)
+    try:
+        async with asyncio.timeout(_ROUND_SECONDS):
+            async with _round_lock:
+                return await batch.run(force)
+    except TimeoutError:
+        logger.warning(f"Skland image round timed out after {_ROUND_SECONDS}s")
+        success = len(batch.completed)
+        return DownloadResult(version=None, success_count=success, failed_count=max(1, batch.total - success))
 
 
 def _read_json(path: Path) -> Any:
@@ -262,12 +423,17 @@ async def _check_after_startup() -> None:
 
 def _install() -> None:
     """上游模块、版本和源码哈希都对得上的补丁才装上，其余跳过并警告。"""
+    global _RAW_URL, _TREE_URL
     if _import_error is not None:
         logger.warning(f"Skland modules changed ({_import_error}); resource patches skipped")
         return
-    images_supported = _upstream_matches("resource list", skland_download)
+    images_supported = _upstream_matches("resource list", skland_download, skland_sync)
     if images_supported:
+        repo = dict(owner="yuanyan3060", repo="ArknightsGameResource", branch="main")
+        _RAW_URL = GameResourceDownloader.RAW_BASE_URL.format(**repo)
+        _TREE_URL = GameResourceDownloader.BASE_URL.format(**repo)
         GameResourceDownloader.fetch_file_list = classmethod(fetch_file_list)
+        skland_download.download_img_resource = skland_sync.download_img_resource = download_img_resource
         scheduler.add_job(check_images, "cron", kwargs={"repair": True}, hour=4, minute=40, timezone="Asia/Shanghai",
                           id="skland_image_resources", misfire_grace_time=3600, replace_existing=True)
         logger.info("Skland resource list resilience patch active")

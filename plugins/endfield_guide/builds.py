@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from pathlib import Path
+
 from plugins.shared import write_json
 
 CARD_URL = "https://zonai.skland.com/web/v1/game/endfield/card/detail"
@@ -169,12 +170,16 @@ class BuildStore:
         except (OSError, ValueError):
             return {"members": {}}
 
-    def current(self) -> bool:
-        """存储的快照是否按当前规则提取。"""
-        return self.data_file.exists() and self.load().get("schema") == BUILD_SCHEMA
+    def current(self, data: dict | None = None) -> bool:
+        """采集时复用已加载的快照，启动检查时才单独读文件。"""
+        return (self.load() if data is None else data).get("schema") == BUILD_SCHEMA
+
+    @staticmethod
+    def snapshot(members: dict) -> dict:
+        return {"schema": BUILD_SCHEMA, "members": members}
 
     def save(self, members: dict) -> None:
-        write_json(self.data_file, {"schema": BUILD_SCHEMA, "members": members}, ensure_ascii=False)
+        write_json(self.data_file, self.snapshot(members), ensure_ascii=False)
 
     def forget(self, numbers: set[str]) -> int:
         """删掉这些号的配装（封禁）；返回删了几个。调用方持有 EchoStore.builds_lock。"""

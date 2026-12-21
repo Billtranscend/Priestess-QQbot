@@ -137,10 +137,6 @@ def _words(text: str) -> str:
     return re.sub(r"\$[A-Za-z_]+(?:\.[A-Za-z_]+)+", "", text or "")
 
 
-def _avatar(char_id: str, avatars: dict[str, str]) -> str:
-    return avatars.get(char_id, "")
-
-
 def _percent(value: float | None) -> str:
     return f"{value:.0f}" if value is not None else "-"
 
@@ -274,7 +270,8 @@ def _record(r, avatars: dict[str, str], *, detail: bool = False) -> str:
     )
     if detail:
         ops = "".join(
-            f'<div class="dop"><div class="pic">{_img(_avatar(o.char_id, avatars), "av")}{_img(o.tier_icon_url, "tier") if o.tier_icon_url else ""}</div>'
+            f'<div class="dop"><div class="pic">{_img(avatars.get(o.char_id, ""), "av")}'
+            f'{_img(o.tier_icon_url, "tier") if o.tier_icon_url else ""}</div>'
             f'<div><div class="nm">{escape(o.name)}<small>{escape(o.rank_label)} · 精英 {o.elite_phase} · Lv {o.level}</small></div>'
             + "".join(f'<div class="ln"><b>{escape(e.name)}</b>{escape(_words(e.description))}</div>' for e in o.equipment)
             + "".join(f'<div class="ln"><b>能力</b>{escape(_words(a.description))}</div>' for a in o.abilities)
@@ -284,7 +281,8 @@ def _record(r, avatars: dict[str, str], *, detail: bool = False) -> str:
         body = f'<div class="rb" style="grid-template-columns: 1fr">{side}</div><div class="det">{ops}</div>'
     else:
         ops = "".join(
-            f'<div class="op"><div class="pic">{_img(_avatar(o.char_id, avatars), "av")}{_img(o.tier_icon_url, "tier") if o.tier_icon_url else ""}'
+            f'<div class="op"><div class="pic">{_img(avatars.get(o.char_id, ""), "av")}'
+            f'{_img(o.tier_icon_url, "tier") if o.tier_icon_url else ""}'
             f'<div class="lv"><small>LV</small>{o.level}</div></div><div class="nm">{escape(o.name)}</div>'
             f'<div class="eq">{"".join(_img(e.icon_url) for e in o.equipment[:3])}</div></div>'
             for o in r.operators

@@ -30,7 +30,8 @@ import inspect
 import json
 import re
 import time
-from collections import Counter
+from collections import Counter, deque
+from collections.abc import Iterable
 from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
@@ -71,7 +72,9 @@ from nonebot_plugin_skland.commands.selection import check_user_character
 from nonebot_plugin_skland.exception import RequestException, SklandException
 from nonebot_plugin_skland.model import Character, CharacterDefault, SkUser
 from nonebot_plugin_skland.schemas import CRED
-from nonebot_plugin_skland.schemas.arknights.garrison import GarrisonData, GarrisonResources, GarrisonView, _band_item, _bond_item
+from nonebot_plugin_skland.schemas.arknights.garrison import (
+    GarrisonData, GarrisonRecordView, GarrisonResources, GarrisonView, _band_item, _bond_item,
+)
 from nonebot_plugin_skland.services.auth import refresh_credentials
 from nonebot_plugin_user import UserSession, get_user
 from sqlalchemy import select
@@ -359,10 +362,52 @@ def _next_steps(view: GarrisonView, *, favored: bool, role: str, show_all: bool,
     return f"第 {page}/{total} 页", _page_buttons(page, total, favored=favored, role=role) + back
 
 
-async def _send_pictures(images: list[bytes], about_other: bool) -> None:
-    """查自己时第一张图 @ 本人，查别人时引用指令。"""
-    for index, image in enumerate(images):
-        await UniMessage.image(raw=image).send(at_sender=index == 0 and not about_other, reply_to=index == 0 and about_other)
+async def _avatars(records: list[GarrisonRecordView]) -> dict[str, str]:
+    """只补本次要画的头像，多页共用等待上限。"""
+    char_ids = {o.char_id for r in records for o in r.operators}
+    avatars: dict[str, str] = {}
+    try:
+        await asyncio.wait_for(fill_avatars(char_ids, cached=avatars), timeout=AVATAR_TIMEOUT)
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"Arknights stronghold avatars unavailable: {type(e).__name__}")
+    # 带皮肤标记的编号、其他请求并发补好的头像仍按原规则查找。
+    for char_id in char_ids:
+        if char_id not in avatars:
+            avatars[char_id] = _avatar(char_id)
+    return avatars
+
+
+async def _send_pictures(pages: Iterable[str], about_other: bool) -> None:
+    """最多保留两页，按原顺序发出，第一张图 @ 本人或引用指令。"""
+    pending: deque[asyncio.Task[bytes]] = deque()
+    count = size = 0
+
+    async def send_first() -> None:
+        nonlocal count, size
+        image = await pending.popleft()
+        await UniMessage.image(raw=image).send(
+            at_sender=count == 0 and not about_other, reply_to=count == 0 and about_other,
+        )
+        count += 1
+        size += len(image)
+
+    try:
+        for page in pages:
+            pending.append(asyncio.create_task(
+                ef_theme.render_page(page, render.WIDTH, scale=render.SCALE, quality=render.QUALITY)
+            ))
+            if len(pending) == 2:
+                await send_first()
+        while pending:
+            await send_first()
+    finally:
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+    logger.info(f"Arknights stronghold: {count} pictures, {size // 1024} KB")
 
 
 @garrison.handle()
@@ -401,32 +446,27 @@ async def answer(event: MessageEvent, user_session: UserSession, session: async_
                 )
             await send_buttons(text, rows, fallback=words)
             return
-        char_ids = {o.char_id for r in view.records for o in r.operators}
-        try:
-            # 一整页共用等待上限；没补上的头像留空，已经缓存的照常画。
-            await asyncio.wait_for(fill_avatars(char_ids), timeout=AVATAR_TIMEOUT)
-        except MatcherException:
-            raise
-        except Exception as e:
-            logger.warning(f"Arknights stronghold avatars unavailable: {type(e).__name__}")
-        avatars = {char_id: _avatar(char_id) for char_id in char_ids}
         shown, total = None, 1
         if view.is_detail:
-            pages = [render.detail(view, avatars)]
+            avatars = await _avatars(view.records[:1])
+            await _send_pictures([render.detail(view, avatars)], about_other)
         elif show_all:
             size = render.PAGE_RECORDS
-            chunks = [view.records[i : i + size] for i in range(0, len(view.records), size)] or [[]]
-            total = len(chunks)
-            # 查自己时一次一页（下面有翻页按钮）；指定了第几页也只发那一页；看别人的全部发出
-            paged = page_number is not None or not about_other
-            shown = min(max(page_number or 1, 1), total) if paged else None
-            numbered = [(shown, chunks[shown - 1])] if shown else list(enumerate(chunks, 1))
-            pages = [render.records_page(view, chunk, avatars, page=n, page_total=total) for n, chunk in numbered]
+            total = max(1, -(-len(view.records) // size))
+            if page_number is not None or not about_other:
+                shown = min(max(page_number or 1, 1), total)
+            records = view.records[(shown - 1) * size : shown * size] if shown else view.records
+            avatars = await _avatars(records)
+            now = time.time()  # 发送跨分钟时各页仍用同一个生成时间。
+            pages = (
+                render.records_page(view, records[i : i + size], avatars, page=shown or i // size + 1,
+                                    page_total=total, now=now)
+                for i in range(0, len(records) or 1, size)
+            )
+            await _send_pictures(pages, about_other)
         else:
-            pages = [render.summary(view, avatars)]
-        images = [await ef_theme.render_page(page, render.WIDTH, scale=render.SCALE, quality=render.QUALITY) for page in pages]
-        logger.info(f"Arknights stronghold: {len(images)} pictures, {sum(len(i) for i in images) // 1024} KB")
-        await _send_pictures(images, about_other)
+            avatars = await _avatars(view.records[:render.SUMMARY_RECORDS])
+            await _send_pictures([render.summary(view, avatars)], about_other)
         if not about_other and not view.is_detail:  # 看别人的、单局详情不给下一步
             title, rows = _next_steps(view, favored=favored, role=role, show_all=show_all, page=shown, total=total)
             # 无文字兜底：图后附带的下一步，按钮发不出就算了
