@@ -24,6 +24,7 @@ FAILED = "终末地日历：{source} 已连续 24 小时刷新失败，我会继
 CONFLICTS = "终末地日历：下面这些时间解包和 ef-cal 对不上，我先按解包显示："
 NAMES = {"official": OFFICIAL, "ef-cal": "ef-cal"}
 WHO = "Endfield calendar"
+RETRY_SECONDS = 10  # 官方公告偶尔回 522 或超时：同一次刷新里隔一会儿再取一次
 _lock = asyncio.Lock()
 
 
@@ -138,6 +139,24 @@ def _forget(reported: dict[str, datetime], keys: list[str]) -> None:
         reported.pop(key, None)
 
 
+def _transient(e: Exception) -> bool:
+    """连不上、超时或服务器出错时再取一次可能就好了；内容不对再取也一样。"""
+    if isinstance(e, httpx.HTTPStatusError):
+        return e.response.status_code >= 500
+    return isinstance(e, httpx.TransportError)
+
+
+async def _notices(client: httpx.AsyncClient) -> list[Article]:
+    try:
+        return await api.notices(client)
+    except Exception as e:
+        if not _transient(e):
+            raise
+        logger.info(f"Endfield calendar official: {type(e).__name__}, retrying in {RETRY_SECONDS}s")
+    await asyncio.sleep(RETRY_SECONDS)
+    return await api.notices(client)
+
+
 async def _refresh(client: httpx.AsyncClient, snapshot: Snapshot, data: dict, now: datetime) -> list[Message]:
     messages = []
     for source in ("ef-cal", "official"):
@@ -145,7 +164,7 @@ async def _refresh(client: httpx.AsyncClient, snapshot: Snapshot, data: dict, no
             if source == "ef-cal":
                 snapshot.community = await api.community(client, now)
             else:
-                notices = {a.cid: a for a in await api.notices(client)}
+                notices = {a.cid: a for a in await _notices(client)}
                 _carry(notices, snapshot.notices)
                 if not _parse(notices, snapshot, data, now):
                     raise Incomplete

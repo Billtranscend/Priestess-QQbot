@@ -5,21 +5,29 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import ssl
+from collections.abc import Coroutine
 from contextvars import ContextVar
+from dataclasses import dataclass, field
+from http.cookiejar import CookieJar
 from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Any
 
 import httpx
-from nonebot import logger
+from nonebot import get_driver, logger
+from nonebot.exception import MatcherException
 from nonebot_plugin_skland.api import login, request
 from nonebot_plugin_skland.services import gacha as gacha_pages
 
 ROOT = Path(__file__).resolve().parents[1]
 EXITS_FILE = ROOT / "data" / "skland_health" / "exits.json"
-# 连默认出口在内。签到和战争回响采集在每个出口各占 10 条数据库连接，连接池是 20+40，三个出口时还剩一半给成员的指令。
+# 连默认出口在内。战争回响采集在每个出口各占 10 条数据库连接（签到等网络时不占），连接池是 20+60，三个出口时还剩一半多给成员的指令。
 EXITS_MAX = 3
 PROBE_SECONDS = 5
+# 签到和预刷新每个出口 20 个 worker，战争回响 10 个，还要给成员指令留余量。
+LIMITS = httpx.Limits(max_connections=40, max_keepalive_connections=10, keepalive_expiry=5)
+MAX_POOLS = 32  # 换出口或导入外部抽卡链接不能一直留下旧客户端。
 
 _address: ContextVar[str | None] = ContextVar("skland_exit_address", default=None)
 
@@ -84,26 +92,126 @@ def send_from(address: str | None) -> None:
     _address.set(address)
 
 
+class _NoCookies(CookieJar):
+    """登录要读 response.cookies，但共享客户端不能收下任何账号的 Set-Cookie。"""
+
+    def extract_cookies(self, response: Any, request: Any) -> None:
+        pass
+
+
+async def _keep_alive(request: httpx.Request) -> None:
+    """只改已支持长连接的两个服务的出站请求，不动上游签名和公用请求头。"""
+    if request.url.scheme == "https" and request.url.netloc in (b"zonai.skland.com", b"as.hypergryph.com"):
+        if request.headers.get("Connection", "").lower() == "close":
+            request.headers["Connection"] = "keep-alive"
+
+
+Verify = bool | str | ssl.SSLContext
+
+
+def _new_client(address: str | None, verify: Verify) -> httpx.AsyncClient:
+    options: dict[str, Any] = {"cookies": _NoCookies(), "event_hooks": {"request": [_keep_alive]}}
+    if address is None:  # 保留默认路由的环境代理设置。
+        return httpx.AsyncClient(verify=verify, limits=LIMITS, **options)
+    # 指定 transport 后客户端的 verify 和 limits 都不再生效。
+    transport = httpx.AsyncHTTPTransport(local_address=address, verify=verify, limits=LIMITS)
+    return httpx.AsyncClient(transport=transport, **options)
+
+
+@dataclass(slots=True)
+class _Pool:
+    client: httpx.AsyncClient
+    active: int = 0
+
+
+_pools: dict[tuple[asyncio.AbstractEventLoop, str | None, str, bytes, Verify], _Pool] = {}
+_stopping = False
+
+
+async def _close(client: httpx.AsyncClient) -> None:
+    try:
+        await client.aclose()
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"Skland exits: client close failed ({type(e).__name__})")
+
+
+@get_driver().on_shutdown
+async def close_clients() -> None:
+    """由进程统一关闭，单次调用退出 async with 时别关掉其他任务的连接。"""
+    global _stopping
+    _stopping = True
+    clients = [pool.client for pool in _pools.values()]
+    _pools.clear()
+    for client in clients:
+        await _close(client)
+
+
+@dataclass(frozen=True, slots=True)
+class Requests:
+    """上游创建客户端时还没有 URL，等发请求时才能按目标服务选池。"""
+
+    address: str | None = field(default_factory=_address.get)
+    verify: Verify = True
+    timeout: Any = httpx.USE_CLIENT_DEFAULT
+
+    async def __aenter__(self) -> Requests:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        pass
+
+    def get(self, url: str | httpx.URL, **kwargs: Any) -> Coroutine[Any, Any, httpx.Response]:
+        return self.request("GET", url, **kwargs)
+
+    def post(self, url: str | httpx.URL, **kwargs: Any) -> Coroutine[Any, Any, httpx.Response]:
+        return self.request("POST", url, **kwargs)
+
+    async def request(self, method: str, url: str | httpx.URL, **kwargs: Any) -> httpx.Response:
+        target = httpx.URL(url)
+        kwargs.setdefault("timeout", self.timeout)
+        key = (asyncio.get_running_loop(), self.address, target.scheme, target.netloc, self.verify)
+        pool = _pools.get(key)
+        retired = None
+        if pool is None:
+            pool = _Pool(_new_client(self.address, self.verify))
+            if _stopping or len(_pools) >= MAX_POOLS:
+                idle = next((k for k, p in _pools.items() if not p.active), None)
+                if idle is None:  # 不能为了给新服务腾位置打断在途请求。
+                    async with pool.client as client:
+                        return await client.request(method, target, **kwargs)
+                retired = _pools.pop(idle)
+            _pools[key] = pool
+
+        # 查找和登记之间不让出执行权，网络等待期间同一个池可以并发使用。
+        pool.active += 1
+        try:
+            return await pool.client.request(method, target, **kwargs)
+        finally:
+            pool.active -= 1
+            if retired is not None:
+                await _close(retired.client)
+
+
+def client(*args: Any, **kwargs: Any) -> httpx.AsyncClient | Requests:
+    """只共享无账号状态的常用配置，显式 transport 和其他自定义选项照常独立使用。"""
+    if not args and (not kwargs or kwargs.keys() <= {"verify", "timeout"}):
+        return Requests(**kwargs)
+    address = _address.get()
+    if address is not None and "transport" not in kwargs:
+        kwargs["transport"] = httpx.AsyncHTTPTransport(local_address=address, verify=kwargs.pop("verify", True))
+    return httpx.AsyncClient(*args, **kwargs)
+
+
 class _Httpx:
-    def AsyncClient(self, *args: Any, **kwargs: Any) -> httpx.AsyncClient:
-        address = _address.get()
-        if address is not None and "transport" not in kwargs:
-            kwargs["transport"] = httpx.AsyncHTTPTransport(local_address=address, verify=kwargs.pop("verify", True))
-        return httpx.AsyncClient(*args, **kwargs)
+    AsyncClient = staticmethod(client)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(httpx, name)
 
 
 _httpx = _Httpx()
-
-
-def client(**kwargs: Any) -> httpx.AsyncClient:
-    """按当前任务的出口创建客户端。
-
-    指定 transport 后客户端的 verify 不再生效，因此绑定出口时要把 verify 交给 transport。
-    """
-    return _httpx.AsyncClient(**kwargs)
 
 
 def install() -> None:

@@ -43,8 +43,8 @@ ark_sign / endfield_sign / refresh_token、绑定列表 / 用户 id 查询，以
 网络错误：它们也会重试，之后以 RequestException 抛出，这样连不上森空岛的绑定会回答“绑定失败”，
 而不是悄无声息地结束。
 
-每晚签到在这里：00:05 一轮签完两款游戏（换掉了上游 00:15 明日方舟、00:20 终末地两个任务），每个账号一个会话，
-处理完就保存。见文件末尾的 run_daily_sign（/全体签到 也用它，plugins/skland_shortcuts）。超级用户自己的账号在 00:05 那轮
+每晚签到在这里：00:05 一轮签完两款游戏（换掉了上游 00:15 明日方舟、00:20 终末地两个任务），按批读取账号，
+每个账号刷了凭证就单独保存。见文件末尾的 run_daily_sign（/全体签到 也用它，plugins/skland_shortcuts）。超级用户自己的账号在 00:05 那轮
 说登录已过期时私聊告诉他一次，重新签上之前不再说；周检解绑了他自己登录过期的账号，报告里单独说一句。
 """
 
@@ -63,6 +63,7 @@ from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from itertools import batched, islice
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -96,21 +97,25 @@ from nonebot_plugin_skland.account import (
     exclusive_account_operation,
     reconcile_account_characters,
 )
-from nonebot_plugin_skland.db_handler import get_account_characters, select_all_accounts
+from nonebot_plugin_skland.db_handler import get_account_characters
 from nonebot_plugin_skland.exception import AccountOperationInProgress, RequestException
 from nonebot_plugin_skland.model import Character, CharacterDefault, GachaRecord, SkUser
 from nonebot_plugin_skland.player_data import ark_card_data
 from nonebot_plugin_skland.schemas import CRED, BindingAccountSnapshot, BindingApp, SignCacheEntry
 from nonebot_plugin_user.models import Bind
 from nonebot_plugin_skland.services import sign as sign_service
-from sqlalchemy import delete, func, or_, select
+from nonebot_plugin_skland.services.auth import CredentialState
+from sqlalchemy import bindparam, delete, func, or_, select, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from . import backup, inactive
 from plugins import skland_exits as exits
 from plugins.shared import block_skland, blocked_skland, tell_superusers, write_json
 from plugins.skland_away import AWAY_DAYS, away_owners, days_left, overdue, paused_owners, still_away, superuser_owners
+from plugins.skland_roles import sign_roles
 
 __plugin_meta__ = PluginMetadata(
     name="Skland health check",
@@ -120,6 +125,7 @@ __plugin_meta__ = PluginMetadata(
 )
 
 BASE = "https://zonai.skland.com/api/v1"
+HEALTH_CLIENT = exits.Requests(address=None, timeout=20)  # 体检固定走默认出口，不继承签到任务的地址。
 BINDING_URL = f"{BASE}/game/player/binding"
 ARK_ATTENDANCE_URL = f"{BASE}/game/attendance"
 EF_ATTENDANCE_URL = "https://zonai.skland.com/web/v1/game/endfield/attendance"
@@ -133,6 +139,7 @@ GAP = 0.6  # 同一个 worker 两次请求之间的秒数
 # 体检同时检查的账号数。
 WORKERS = 5
 SIGN_WORKERS = 20  # 每个出口同时签到的账号数；请求速度由下面的 API_PER_MINUTE 封顶，账号多不会更快被拦
+SIGN_READ_SIZE = 200  # 每个出口只预取一批，避免后面账号的凭证在排队时过期
 # 森空岛的防火墙按来源地址统计发往 /api/v1 的全部请求，刷新不单独计：每分钟 347 个持续一分钟未遇拦截，
 # 一分钟内的第 353 个被拦。余下的每分钟约 50 个留给成员自己的指令：最忙的一分钟也只有几条指令。
 API_PER_MINUTE = 300
@@ -184,12 +191,11 @@ def _why(e: Exception) -> str:
 # ── 区分错误类型的 HTTP 请求 ────────────────────────────────────
 
 
-async def _http(method: str, url: str, **kwargs) -> dict:
+async def _http(method: str, url: str, **kwargs: Any) -> dict:
     last = "error"
     for attempt in range(3):
         try:
-            async with httpx.AsyncClient(timeout=20) as client:
-                response = await client.request(method, url, **kwargs)
+            response = await HEALTH_CLIENT.request(method, url, **kwargs)
             payload = response.json()
             if isinstance(payload, dict):
                 return payload
@@ -1367,10 +1373,28 @@ def _install_network_retries() -> None:
 _install_network_retries()
 
 
-async def _save_tokens(session: AsyncSession, label: str = "Nightly sign-in") -> bool:
+# 解绑后 id 可能复用，核对所有者和旧凭证与写入必须是同一条语句。预刷新只更新 token。
+_SAVE_TOKEN = (
+    update(SkUser)
+    .where(
+        SkUser.id == bindparam("account_id"), SkUser.owner_id == bindparam("owner"),
+        SkUser.cred == bindparam("old_cred"), SkUser.cred_token == bindparam("old_token"),
+    )
+    .values(cred_token=bindparam("new_token"))
+    .returning(SkUser.id)
+    .execution_options(synchronize_session=False)
+)
+_SAVE_LOGIN = _SAVE_TOKEN.values(cred=bindparam("new_cred"))
+
+
+async def _save_tokens(session: AsyncSession, label: str, change: dict[str, str | int] | None = None) -> bool:
     """提交签到刷新的 token；保存不了（数据库忙、账号刚被解绑）就放弃，绝不致命：下次用到时会再刷新。
     提交失败后会话必须先回滚才能再用，所以不在这里重试。"""
     try:
+        if change is not None:
+            statement = _SAVE_LOGIN if "new_cred" in change else _SAVE_TOKEN
+            if await session.scalar(statement, change) is None:
+                raise StaleDataError
         await session.commit()
         return True
     except MatcherException:
@@ -1435,7 +1459,7 @@ class SignRound:
 async def run_daily_sign(*games: str, tell: bool = False) -> SignRound:
     """每晚签到（/全体签到 也用它），不指定游戏时两款一轮签完。
 
-    预刷新和签到都按账号 id 分配出口，每个出口最多 SIGN_WORKERS 个账号同时签，每个账号用自己的会话，
+    预刷新和签到都按账号 id 分配出口，每个出口最多 SIGN_WORKERS 个账号同时签，等网络时不占数据库连接，
     先方舟后终末地，第二款游戏用第一款签到时刚刷新的 token，同一个账号不会被两轮同时刷新；处理完一个账号就保存。
     每个出口用自己的 Pace 限制包括刷新在内的 /api/v1 请求，出错或因登录过期以外的原因失败的账号最后重签一遍。
     疑似已离开的成员不签。上游的钩子按一款游戏调用，那时只签那一款。
@@ -1452,15 +1476,20 @@ async def run_daily_sign(*games: str, tell: bool = False) -> SignRound:
         return await _sign_round(games, tell)
 
 
-
 async def _sign_accounts(tell: bool = False) -> tuple[list[int], set[int], set[int]]:
     """按签到顺序取要处理的账号，另留超级用户自己的账号和全部在绑账号给过期提醒。"""
     async with get_session() as session:
         away = await paused_owners(session)
         own = await superuser_owners(session) if tell else set()
-        accounts = [(account.id, account.owner_id) for account in await select_all_accounts(session)]
-    todo = [account_id for account_id, owner_id in accounts if owner_id not in away]
-    return todo, {key for key, owner in accounts if owner in own}, {key for key, _ in accounts}
+        accounts = await session.execute(select(SkUser.id, SkUser.owner_id).order_by(SkUser.owner_id, SkUser.id))
+        todo, mine, present = [], set(), set()
+        for key, owner in accounts:
+            present.add(key)
+            if owner not in away:
+                todo.append(key)
+            if owner in own:
+                mine.add(key)
+    return todo, mine, present
 
 
 @dataclass(frozen=True)
@@ -1488,25 +1517,97 @@ def _exit_for(account_id: int, live: list[Exit]) -> Exit:
     return live[account_id % len(live)]
 
 
-def _exit_queues(todo: list[int], live: list[Exit], indices: list[int] | None = None) -> dict[Exit, deque[int]]:
+@dataclass(slots=True, repr=False)
+class _SignRole:
+    id: int
+    app_code: str
+    uid: str
+    role_id: str
+    channel_master_id: str
+    server_name: str
+    nickname: str
+
+
+@dataclass
+class _SignAccount(CredentialState):
+    """上游签到会就地更新凭证，两款游戏共用同一份普通值。"""
+
+    id: int
+    owner_id: int
+    roles: list[_SignRole] = field(default_factory=list)
+
+    __repr__ = object.__repr__  # 父类的默认表示里有凭证。
+
+
+_AccountRead = _SignAccount | None | type[Exception]
+
+
+async def _read_accounts(
+    wanted: dict[int, set[int] | None], games: tuple[str, ...] = (),
+) -> dict[int, _AccountRead]:
+    """只在出队前读这一批，预刷新不读角色和授权用的 access_token。"""
+    accounts: dict[int, _AccountRead] = dict.fromkeys(wanted)
+    try:
+        async with get_session() as session:
+            if games:
+                rows = await session.execute(sign_roles(wanted, games))
+                for key, owner, cred, token, access, *role in rows:
+                    account = accounts[key]
+                    if not isinstance(account, _SignAccount):
+                        account = accounts[key] = _SignAccount(access, cred, token, key, owner)
+                    account.roles.append(_SignRole(*role))
+            else:
+                query = select(SkUser.id, SkUser.owner_id, SkUser.cred, SkUser.cred_token).where(SkUser.id.in_(wanted))
+                for key, owner, cred, token in await session.execute(query):
+                    accounts[key] = _SignAccount(None, cred, token, key, owner)
+    except MatcherException:
+        raise
+    except Exception as e:
+        # 单个账号读不出来时拆开重读。连接或数据库出错时拆批只会增加负担，留给补签处理。
+        if len(wanted) == 1 or isinstance(e, (DBAPIError, PoolTimeout, OSError)):
+            return dict.fromkeys(wanted, type(e))
+        for part in batched(wanted.items(), (len(wanted) + 1) // 2):
+            accounts.update(await _read_accounts(dict(part), games))
+    return accounts
+
+
+@dataclass
+class _AccountQueue:
+    """同一出口的 worker 共用一批。预读不算领取，出口停用时队列中剩下的下标还能转交。"""
+
+    indices: deque[int] = field(default_factory=deque)
+    ready: dict[int, _AccountRead] = field(default_factory=dict)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def fill(
+        self, todo: list[int], games: tuple[str, ...] = (), retry: list[set[int] | None] | None = None,
+    ) -> None:
+        async with self.lock:
+            if self.ready or not self.indices:
+                return
+            wanted = {todo[i]: retry[i] if retry is not None else None for i in islice(self.indices, SIGN_READ_SIZE)}
+            self.ready = await _read_accounts(wanted, games)
+
+
+def _exit_queues(todo: list[int], live: list[Exit], indices: list[int] | None = None) -> dict[Exit, _AccountQueue]:
     """排入下标，多个出口并行处理后仍能按原顺序写回。"""
-    queues: dict[Exit, deque[int]] = {route: deque() for route in live}
+    queues = {route: _AccountQueue() for route in live}
     for index in (range(len(todo)) if indices is None else indices):
-        queues[_exit_for(todo[index], live)].append(index)
+        queues[_exit_for(todo[index], live)].indices.append(index)
     return queues
 
 
 async def _run_workers(
-    queues: dict[Exit, deque[int]], limit: int, consume: Callable[[deque[int]], Awaitable[None]],
+    queues: dict[Exit, _AccountQueue], limit: int, consume: Callable[[_AccountQueue], Awaitable[None]],
 ) -> None:
     """只在各自的 worker 任务里同时设置限速器和请求来源。"""
-    async def worker(route: Exit, queue: deque[int]) -> None:
+    async def worker(route: Exit, queue: _AccountQueue) -> None:
         _paced_by.set(route.pace)
         exits.send_from(route.address)
         await consume(queue)
 
     await asyncio.gather(*(
-        worker(route, queue) for route, queue in queues.items() for _ in range(min(limit, len(queue)))
+        worker(route, queue) for route, queue in queues.items() for _ in range(min(limit, len(queue.indices)))
     ))
 
 
@@ -1551,18 +1652,21 @@ async def _sign_batch(
     signed: list[dict[str, list]] = [{} for _ in todo]
     work = [SignWork() for _ in todo]
 
-    async def consume(queue: deque[int]) -> None:
+    async def consume(queue: _AccountQueue) -> None:
         pace = _paced_by.get()
-        while queue and not pace.stuck:
-            index = queue.popleft()
+        while queue.indices and not pace.stuck:
+            if not queue.ready:
+                await queue.fill(todo, games, retry)
+                continue  # 等数据库期间出口可能已停用。
+            index = queue.indices.popleft()
             if retry is not None:
                 work[index] = SignWork(pending=retry[index])
             job = work[index]
-            signed[index] = await _sign_games(todo[index], games, job)
+            signed[index] = await _sign_games(queue.ready.pop(todo[index]), games, job)
             if retry is not None and job.missed and not job.attempted:
                 # 已领取但还在等首个请求的账号也可以换出口，不重复已发出的补签。
                 retry[index] = job.pending
-                queue.appendleft(index)
+                queue.indices.appendleft(index)
 
     left = list(range(len(todo)))
     sizes: list[int] = []
@@ -1572,9 +1676,9 @@ async def _sign_batch(
             break
         queues = _exit_queues(todo, live, left)
         if not sizes:
-            sizes = [len(queue) for queue in queues.values()]
+            sizes = [len(queue.indices) for queue in queues.values()]
         await _run_workers(queues, SIGN_WORKERS, consume)
-        left = [index for queue in queues.values() for index in queue]
+        left = [index for queue in queues.values() for index in queue.indices]
         if retry is None or not left:
             break
     if left:
@@ -1642,9 +1746,11 @@ async def _sign_round(games: tuple[str, ...], tell: bool) -> SignRound:
     except Exception as e:  # 重签只是补救：它自己出错时，第一遍签到的结果照样写下去
         logger.warning(f"Nightly sign-in: second pass failed ({type(e).__name__})")
 
-    for i, job in enumerate(batch.work):
-        if not signed[i]:  # 两遍都没领到：按角色记占位，好算出没签上的角色数。
-            signed[i] = await _sign_games(todo[i], games, job, cache_only=True)
+    # 两遍都没领到：按角色记占位，好算出没签上的角色数。
+    for indices in batched((i for i, result in enumerate(signed) if not result), SIGN_READ_SIZE):
+        accounts = await _read_accounts({todo[i]: batch.work[i].pending for i in indices}, games)
+        for i in indices:
+            signed[i] = await _sign_games(accounts[todo[i]], games, batch.work[i], cache_only=True)
     missed = sum(len(job.missed) for job in batch.work)
     report = SignRound(paused=paused, broken=sum(len(job.errors) for job in batch.work))
     for game in games:  # 占位不写进签到结果：成员看到的和没签过一样，这些角色记作出错
@@ -1713,7 +1819,7 @@ def _save_told(told: set[int]) -> None:
     write_json(EXPIRY_TOLD, sorted(told))
 
 
-def _unsigned_entry(account: SkUser, character: Character) -> SignCacheEntry:
+def _unsigned_entry(account: _SignAccount, character: _SignRole) -> SignCacheEntry:
     """被拦或没轮到的角色的占位，保留上游缓存要求的全部角色字段；合并两遍结果时用，最后不写进签到结果。"""
     return {
         "owner_id": account.owner_id, "character_id": character.id, "nickname": character.nickname,
@@ -1723,7 +1829,7 @@ def _unsigned_entry(account: SkUser, character: Character) -> SignCacheEntry:
 
 
 async def _sign_role(
-    account: SkUser, character: Character, job: SignWork, label: str, cache_only: bool,
+    account: _SignAccount, character: _SignRole, job: SignWork, label: str, cache_only: bool,
 ) -> SignCacheEntry | None:
     """出口停用后不再开始新角色；被停用打断的角色记成没处理，可以换出口重签（重复签到无害）。"""
     pace = _paced_by.get()
@@ -1749,38 +1855,43 @@ async def _sign_role(
     return entry
 
 
+async def _store_refresh(account: _SignAccount, before: tuple[str, str], label: str) -> bool:
+    """网络请求结束才开短会话，只有重新授权时需要同时写回 cred。"""
+    change: dict[str, str | int] = {
+        "account_id": account.id, "owner": account.owner_id, "old_cred": before[0],
+        "old_token": before[1], "new_token": account.cred_token,
+    }
+    if account.cred != before[0]:
+        change["new_cred"] = account.cred
+    async with get_session() as session:
+        return await _save_tokens(session, label, change)
+
+
 async def _sign_games(
-    account_id: int, games: tuple[str, ...], job: SignWork, label: str = "Nightly sign-in", *, cache_only: bool = False,
+    account: _AccountRead, games: tuple[str, ...], job: SignWork, label: str = "Nightly sign-in",
+    *, cache_only: bool = False,
 ) -> dict[str, list]:
-    """同一账号先方舟后终末地，共用刷新过的凭证。补签时只读仍属于该账号的待签角色。"""
+    """同一账号先方舟后终末地，共用刷新过的凭证。"""
     entries: dict[str, list] = {game: [] for game in games}
+    if isinstance(account, type):
+        job.errors.add(None)
+        logger.warning(f"{label}: one account skipped after {account.__name__}")
+        return entries
+    job.pending = set()
+    if account is None:
+        return entries
+    before = account.cred, account.cred_token
     try:
-        async with get_session(expire_on_commit=False, autoflush=False) as session:
-            account = await session.get(SkUser, account_id)
-            if account is None:
-                job.pending = set()
-                return entries
-            if job.pending is None:
-                characters = await get_account_characters(account_id, session)
-            else:
-                characters = await session.scalars(
-                    select(Character).where(Character.account_id == account_id, Character.id.in_(job.pending))
-                    .order_by(Character.app_code, Character.channel_master_id, Character.role_id)
-                )
-            job.pending = set()
-            for character in characters:
-                game = character.app_code
-                if game not in entries:
-                    continue
-                entry = await _sign_role(account, character, job, label, cache_only)
-                if entry is None:
-                    job.pending.add(character.id)
-                    continue
-                entries[game].append(entry)
-                if _retryable(entry):
-                    job.pending.add(entry["character_id"])
-            if session.dirty:
-                await _save_tokens(session, label)
+        for character in account.roles:
+            entry = await _sign_role(account, character, job, label, cache_only)
+            if entry is None:
+                job.pending.add(character.id)
+                continue
+            entries[character.app_code].append(entry)
+            if _retryable(entry):
+                job.pending.add(entry["character_id"])
+        if (account.cred, account.cred_token) != before:
+            await _store_refresh(account, before, label)
     except MatcherException:
         raise
     except Exception as e:
@@ -1792,7 +1903,8 @@ async def _sign_games(
 async def _sign_account(account_id: int, game: str, broken: list[int], label: str = "Nightly sign-in") -> list:
     """只签一款游戏的角色（绑定后的那次签到用它）。"""
     job = SignWork()
-    entries = await _sign_games(account_id, (game,), job, label)
+    accounts = await _read_accounts({account_id: None}, (game,))
+    entries = await _sign_games(accounts[account_id], (game,), job, label)
     broken[0] += len(job.errors)
     return entries[game]
 
@@ -1811,17 +1923,20 @@ def _warm_plan(now: datetime, count: int) -> tuple[float, float]:
     return max(0.0, remaining - lead), remaining
 
 
-async def _warm_account(account_id: int) -> bool | None:
+async def _warm_account(account: _AccountRead) -> bool | None:
     """只续期 token，返回是否保存成功。排队期间已解绑的账号返回 None，跳过不计。"""
-    async with get_session(expire_on_commit=False, autoflush=False) as session:
-        account = await session.get(SkUser, account_id)
-        if account is None:
-            return None
-        token = await SklandLoginAPI.refresh_token(account.cred)
-        if not isinstance(token, str) or not token:
-            return False
-        account.cred_token = token
-        return await _save_tokens(session, "Token warm-up")
+    if account is None:
+        return None
+    if isinstance(account, type):
+        return False
+    token = await SklandLoginAPI.refresh_token(account.cred)
+    if not isinstance(token, str) or not token:
+        return False
+    if token == account.cred_token:
+        return True
+    before = account.cred, account.cred_token
+    account.cred_token = token
+    return await _store_refresh(account, before, "Token warm-up")
 
 
 async def warm_tokens() -> Counter[str]:
@@ -1836,18 +1951,21 @@ async def warm_tokens() -> Counter[str]:
             for route in live:
                 route.pace.reset()
         queues = _exit_queues(todo, live)
-        sizes = [len(queue) for queue in queues.values()]
+        sizes = [len(queue.indices) for queue in queues.values()]
         wait, remaining = _warm_plan(datetime.now(BEIJING), max(sizes))
         deadline = loop.time() + remaining
         if todo and wait and not _signing.locked():
             await asyncio.sleep(wait)
 
-        async def consume(queue: deque[int]) -> None:
+        async def consume(queue: _AccountQueue) -> None:
             pace = _paced_by.get()
-            while queue and loop.time() < deadline and not _signing.locked() and not pace.stuck:
-                account_id = todo[queue.popleft()]
+            while queue.indices and loop.time() < deadline and not _signing.locked() and not pace.stuck:
+                if not queue.ready:
+                    await queue.fill(todo)
+                    continue  # 读完再检查截止时间和签到锁。
+                account_id = todo[queue.indices.popleft()]
                 try:
-                    saved = await _warm_account(account_id)
+                    saved = await _warm_account(queue.ready.pop(account_id))
                 except _ExitStopped:
                     stats["left"] += 1
                     break
@@ -1859,7 +1977,7 @@ async def warm_tokens() -> Counter[str]:
                     stats["refreshed" if saved else "failed"] += 1
 
         await _run_workers(queues, WARM_WORKERS, consume)
-        stats["left"] += sum(len(queue) for queue in queues.values())
+        stats["left"] += sum(len(queue.indices) for queue in queues.values())
         blocks = sum(route.pace.blocks for route in live)
         logger.info(
             f"Token warm-up: {stats['refreshed']} refreshed, {stats['failed']} not refreshed, "

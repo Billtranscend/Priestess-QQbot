@@ -38,11 +38,11 @@ class Unreadable(RuntimeError):
 
 async def signed_get(url: str, user: SkUser) -> dict:
     """带签名的 GET，返回回答里的 data。cred_token 过期时刷新（改在 user 上，调用方负责保存）；cred 过期时用保存的登录凭证重换。"""
+    client = exits.Requests(timeout=20, verify=SSL_CONTEXT)
 
     async def call() -> dict:
         cred = CRED(cred=user.cred, token=user.cred_token)
-        async with exits.client(timeout=20, verify=SSL_CONTEXT) as client:
-            response = await client.get(url, headers=await SklandAPI.get_sign_header(cred, url, method="get"))
+        response = await client.get(url, headers=await SklandAPI.get_sign_header(cred, url, method="get"))
         if response.status_code >= 500 or response.status_code == 429:  # 限流、服务器出错：不是对这个人的回答
             raise Unreadable(f"http {response.status_code}")
         try:

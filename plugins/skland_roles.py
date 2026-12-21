@@ -13,7 +13,7 @@ from nonebot_plugin_skland.db_handler import get_default_character, get_user_cha
 from nonebot_plugin_skland.exception import AccountOperationInProgress
 from nonebot_plugin_skland.model import Character, CharacterDefault, SkUser
 from nonebot_plugin_user.models import Bind
-from sqlalchemy import select
+from sqlalchemy import Select, false, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
 
 PLATFORM = "QQClient"
@@ -39,6 +39,26 @@ def default_roles(app_code: str = "endfield"):
         .join(Character, Character.id == CharacterDefault.character_id)
         .join(SkUser, SkUser.id == Character.account_id)
         .where(CharacterDefault.app_code == app_code, Character.app_code == app_code, SkUser.owner_id == CharacterDefault.owner_id)
+    )
+
+
+def sign_roles(accounts: dict[int, set[int] | None], games: tuple[str, ...]) -> Select:
+    """一次取一批账号的签到字段，None 表示该账号还没读过角色。"""
+    # 签到包括没有默认角色的账号。补签时同一批里可能既有没轮到的账号，也有只剩几个角色的账号。
+    whole = [key for key, pending in accounts.items() if pending is None]
+    conditions = [Character.account_id.in_(whole)] if whole else []
+    if len(whole) < len(accounts):
+        pairs = [(key, role) for key, pending in accounts.items() if pending for role in pending]
+        conditions.append(tuple_(Character.account_id, Character.id).in_(pairs))
+    return (
+        select(
+            SkUser.id, SkUser.owner_id, SkUser.cred, SkUser.cred_token, SkUser.access_token,
+            Character.id, Character.app_code, Character.uid, Character.role_id, Character.channel_master_id,
+            Character.server_name, Character.nickname,
+        )
+        .join_from(Character, SkUser, SkUser.id == Character.account_id)
+        .where(or_(false(), *conditions), Character.app_code.in_(games))
+        .order_by(Character.account_id, Character.app_code, Character.channel_master_id, Character.role_id)
     )
 
 
