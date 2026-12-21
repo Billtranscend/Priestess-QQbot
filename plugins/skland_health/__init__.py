@@ -146,10 +146,9 @@ WARM_WORKERS = 10  # 每个出口单次刷新慢到两秒也跟得上限速
 WARM_SLACK = 1.5  # 按名义用时的一倍半再加一次拦截的时长提前开始：森空岛在零点前变慢、中途被拦一次也刷得完
 SIGN_BLOCKED = "今晚的自动签到被森空岛的防火墙拦了 {blocks} 次，我已经放慢速度，并把没签上的重签了一遍。{left}"
 EXIT_DOWN = "今晚签到有 {n} 个额外出口连不上，这一轮只走了剩下的出口，签到照常，只是慢一些。"
-SIGN_NOT_RETRIED = "今晚的自动签到被森空岛的防火墙拦了 {blocks} 次，我已经放慢速度，但没能把没签上的都重签一遍。{left}"
 SIGN_ALL_DONE = "最后都签上了。"
 SIGN_LEFT = "最后还有 {n} 个角色没签上。"
-NOT_SIGNED = "森空岛拦截了今晚的自动签到，这个角色没签上"  # 被拦或没轮到的角色在签到结果里的原因
+NOT_SIGNED = "not signed"  # 内部占位：被拦或没轮到的角色，不写进签到结果，只计入出错数
 RECHECK_GAP = 8  # 被拒绝的角色隔多少秒再问第二次
 NO_ROLE = "终末地绑定下没有角色（仅移除这条空记录）"
 EXPIRED = "登录已过期"  # 当场解绑的账号状态
@@ -1534,7 +1533,6 @@ class SignBatch:
     sizes: list[int]
     down: int
     paces: set[Pace]
-    incomplete: bool = False
 
 
 async def _sign_batch(
@@ -1584,11 +1582,11 @@ async def _sign_batch(
     return SignBatch(signed, work, sizes, down, paces)
 
 
-async def _tell_blocked(report: SignRound, blocks: int, incomplete: bool) -> None:
+async def _tell_blocked(report: SignRound, blocks: int) -> None:
     """拦截只在定时签到结束后汇报一次。"""
     remaining = _other_failures(report.entries) + report.broken
     left = SIGN_LEFT.format(n=remaining) if remaining else SIGN_ALL_DONE
-    await _tell_sign_notice((SIGN_NOT_RETRIED if incomplete else SIGN_BLOCKED).format(blocks=blocks, left=left), "block")
+    await _tell_sign_notice(SIGN_BLOCKED.format(blocks=blocks, left=left), "block")
 
 
 async def _tell_sign_notice(message: str, kind: str) -> None:
@@ -1609,13 +1607,8 @@ async def _sign_again(todo: list[int], games: tuple[str, ...], batch: SignBatch)
     ]
     if not again:
         return 0
-    batch.incomplete = True
     retry = await _sign_batch(
         [todo[i] for i in again], games, paces=batch.paces, retry=[batch.work[i].pending for i in again],
-    )
-    # 没领到、有角色没发出去、出错而一个请求都没发：才算没重签完；排队期间已解绑的账号不算。
-    incomplete = any(
-        not result or job.missed or (job.errors and not job.attempted) for result, job in zip(retry.signed, retry.work)
     )
     for i, result, job in zip(again, retry.signed, retry.work):
         first = batch.work[i]
@@ -1630,7 +1623,6 @@ async def _sign_again(todo: list[int], games: tuple[str, ...], batch: SignBatch)
         if job.errors:
             job.errors.difference_update(entry["character_id"] for group in batch.signed[i].values() for entry in group)
         batch.work[i] = job
-    batch.incomplete = incomplete
     return sum(job.attempted for job in retry.work)
 
 
@@ -1651,12 +1643,16 @@ async def _sign_round(games: tuple[str, ...], tell: bool) -> SignRound:
         logger.warning(f"Nightly sign-in: second pass failed ({type(e).__name__})")
 
     for i, job in enumerate(batch.work):
-        if not signed[i]:  # 两遍都没领到，仍要把每个角色写进对应游戏的缓存。
+        if not signed[i]:  # 两遍都没领到：按角色记占位，好算出没签上的角色数。
             signed[i] = await _sign_games(todo[i], games, job, cache_only=True)
     missed = sum(len(job.missed) for job in batch.work)
     report = SignRound(paused=paused, broken=sum(len(job.errors) for job in batch.work))
+    for game in games:  # 占位不写进签到结果：成员看到的和没签过一样，这些角色记作出错
+        roles = [entry for account in signed for entry in account.get(game, [])]
+        report.entries[game] = [entry for entry in roles if entry.get("result") != NOT_SIGNED]
+        report.broken += len(roles) - len(report.entries[game])
     for game in games:
-        entries = report.entries[game] = [entry for account in signed for entry in account.get(game, [])]
+        entries = report.entries[game]
         sign_service.write_sign_cache(game, entries)
         last = game == games[-1]  # 出错的次数两款合计，只记在最后一行
         logger.info(
@@ -1673,7 +1669,7 @@ async def _sign_round(games: tuple[str, ...], tell: bool) -> SignRound:
     )
     if tell:
         if blocks:
-            await _tell_blocked(report, blocks, batch.incomplete)
+            await _tell_blocked(report, blocks)
         if batch.down:
             await _tell_sign_notice(EXIT_DOWN.format(n=batch.down), "exit")
         try:
@@ -1718,7 +1714,7 @@ def _save_told(told: set[int]) -> None:
 
 
 def _unsigned_entry(account: SkUser, character: Character) -> SignCacheEntry:
-    """被拦或没轮到的角色也写进结果，保留上游缓存要求的全部角色字段。"""
+    """被拦或没轮到的角色的占位，保留上游缓存要求的全部角色字段；合并两遍结果时用，最后不写进签到结果。"""
     return {
         "owner_id": account.owner_id, "character_id": character.id, "nickname": character.nickname,
         "role_id": character.role_id, "server_id": character.channel_master_id,
