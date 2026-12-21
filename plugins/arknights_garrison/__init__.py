@@ -77,7 +77,7 @@ from nonebot_plugin_user import UserSession, get_user
 from sqlalchemy import select
 
 from plugins import skland_exits as exits
-from plugins.arknights_roster import fill_avatars, _avatar
+from plugins.arknights_roster.tiles import AVATAR_TIMEOUT, _avatar, fill_avatars
 from plugins.skland_away import paused_owners
 from plugins.shared import write_json
 from plugins.skland_roles import default_role, member_numbers
@@ -396,11 +396,20 @@ async def answer(event: MessageEvent, user_session: UserSession, session: async_
         if menu:
             text, rows, words = _detail_menu(view, page_number or 1, favored=favored, role=role, other=about_other)
             if not rows:  # 没有可选的对局，或者列的是群友的：只是一段文字，不是菜单
-                await garrison.finish(words if about_other else text)
+                await UniMessage.text(words if about_other else text).finish(
+                    at_sender=not about_other, reply_to=about_other,
+                )
             await send_buttons(text, rows, fallback=words)
             return
-        await fill_avatars({o.char_id for r in view.records for o in r.operators})
-        avatars = {o.char_id: _avatar(o.char_id) for r in view.records for o in r.operators}
+        char_ids = {o.char_id for r in view.records for o in r.operators}
+        try:
+            # 一整页共用等待上限；没补上的头像留空，已经缓存的照常画。
+            await asyncio.wait_for(fill_avatars(char_ids), timeout=AVATAR_TIMEOUT)
+        except MatcherException:
+            raise
+        except Exception as e:
+            logger.warning(f"Arknights stronghold avatars unavailable: {type(e).__name__}")
+        avatars = {char_id: _avatar(char_id) for char_id in char_ids}
         shown, total = None, 1
         if view.is_detail:
             pages = [render.detail(view, avatars)]

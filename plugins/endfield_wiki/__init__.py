@@ -44,7 +44,7 @@ from plugins.shared import first_bot, tell_superusers, unprompted_refused, write
 from plugins.strict_command import strict
 
 from . import changes, data, render
-from .lookup import Resolver, Result, normalize
+from .lookup import MAX_NAME, Resolver, Result, normalize
 
 __plugin_meta__ = PluginMetadata(
     name="Endfield wiki",
@@ -94,7 +94,7 @@ def _index() -> dict | None:
     """磁盘上的 index.json，变化时重新读。同步和卡池表只要它：解析器建不起来（例如旧结构的索引）也照样能用。"""
     if not INDEX_FILE.exists():
         return None
-    mtime = INDEX_FILE.stat().st_mtime
+    mtime = INDEX_FILE.stat().st_mtime_ns
     if _cache["mtime"] != mtime:
         _cache.update(mtime=mtime, index=_read_json(INDEX_FILE, {}), key=None)
     return _cache["index"]
@@ -105,7 +105,7 @@ def _resolver() -> tuple[dict, Resolver] | None:
     index = _index()
     if index is None:
         return None
-    key = (_cache["mtime"], ALIASES_FILE.stat().st_mtime)
+    key = (_cache["mtime"], ALIASES_FILE.stat().st_mtime_ns)
     if _cache["key"] != key:
         _cache.update(key=key, resolver=Resolver(index, _read_json(ALIASES_FILE, {})))
     return index, _cache["resolver"]
@@ -156,12 +156,17 @@ async def _cached_image(url: str, name: str) -> str:
 
 def resolve_query(name: str, operators_only: bool = False) -> tuple[Result, str] | None:
     """同时返回原查询结果和按钮要用的正式名字。"""
+    if len(name) > MAX_NAME:
+        return None
     loaded = _resolver()
     if not loaded:
         return None
     resolver = loaded[1]
     if operators_only:
-        result = resolver._find(normalize(name), ("operator",))
+        word = normalize(name)
+        if len(word) > MAX_NAME:
+            return None
+        result = resolver._find(word, ("operator",))
     else:
         result = resolver.resolve(name)
     if result is None:
@@ -251,9 +256,9 @@ async def _handle_zmd(arg: Message = CommandArg()) -> None:
         await zmd_operator.finish(ZMD_USAGE)
     found = resolve_query(name)
     if not found:
-        if _resolver() is None:
+        if len(name) <= MAX_NAME and _resolver() is None:
             await zmd_operator.finish(ZMD_NOT_READY)
-        await zmd_operator.finish(ZMD_NOT_FOUND.format(name=re.sub(r"\d{5,}", "<id>", name)))
+        await zmd_operator.finish(ZMD_NOT_FOUND.format(name=re.sub(r"\d{5,}", "<id>", name[:MAX_NAME])))
     await send_result(found[0], zmd_operator)
 
 

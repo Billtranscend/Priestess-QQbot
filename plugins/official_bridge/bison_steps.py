@@ -69,17 +69,23 @@ class Step:
 
 
 def _platforms(text: str, common: bool) -> Step | None:
+    limit = MAX_CHOICES - int(common)
     choices: list[Button] = []
+    extra: list[str] = []
     for line in text.splitlines()[1:]:
         match = re.fullmatch(r"(\S+):\s+(.+)", line)
         if match:
+            if len(choices) >= limit:
+                extra.append(line)
+                continue
             name, description = match.groups()
             choices.append((PLATFORM_LABELS.get(name, description), name))
     if not choices and not common:
         return None
-    limit = MAX_CHOICES - int(common)
-    title = PLATFORM + (MORE_PLATFORMS if len(choices) > limit else "")
-    return Step(title, choices[:limit] + ([ALL_PLATFORMS] if common else []))
+    title = PLATFORM
+    if extra:
+        title += MORE_PLATFORMS + "\n" + "\n".join(extra)
+    return Step(title, choices + ([ALL_PLATFORMS] if common else []))
 
 
 def _subscriptions(text: str) -> Step | None:

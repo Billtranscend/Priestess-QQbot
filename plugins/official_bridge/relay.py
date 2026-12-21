@@ -17,11 +17,15 @@ from typing import Any, Callable
 from nonebot import logger
 from nonebot.adapters.onebot.v11 import Message, MessageEvent, MessageSegment
 from nonebot.adapters.onebot.v11.exception import ActionFailed
+from nonebot.adapters.qq.exception import ActionFailed as QQActionFailed
 from nonebot.exception import MatcherException
 from nonebot.matcher import current_event
 
 from . import bison_steps
-from .bridge import BOT_STATE_ASKED, Bridge, as_message, from_relay, lone_pictures, markdown_escaped
+from .bridge import (
+    BOT_STATE_ASKED, UNPROMPTED_REFUSED, Bridge, CardBuildError, as_message, from_relay, lone_pictures,
+    markdown_escaped,
+)
 
 MORE_PICTURES = "这条动态共 {n} 张图，我只发了第 1 张，其余的请看上面的详情链接"
 
@@ -77,7 +81,26 @@ def adds_subscription(event: Any) -> bool:
     return re.match(r"/?添加订阅(\s|$)", event.original_message.extract_plain_text().lstrip()) is not None
 
 
-async def _send_step(bridge: Bridge, step: bison_steps.Step, group_id: Any, user_id: Any) -> dict:
+async def _card(bridge: Bridge, **params: Any) -> dict | None:
+    """只有确定卡片未送达时才允许调用方改发一次文字。"""
+    try:
+        return await bridge.api_send_card(**params)
+    except MatcherException:
+        raise
+    except (CardBuildError, QQActionFailed, ActionFailed) as e:
+        # 直接调用 api_send_card 时，1200 是本地参数检查失败；其他 OneBot 异常不能证明未送达。
+        if isinstance(e, ActionFailed) and e.info.get("retcode") != 1200:
+            raise
+        if getattr(e, "code", None) == UNPROMPTED_REFUSED:
+            raise ActionFailed(status="failed", retcode=UNPROMPTED_REFUSED) from e
+        logger.warning(f"official bridge relay: subscription card not sent ({type(e).__name__}), using text")
+        return None
+    except Exception as e:
+        logger.warning(f"official bridge relay: subscription card delivery unknown ({type(e).__name__})")
+        raise ActionFailed(status="failed", retcode=1, msg=type(e).__name__) from e
+
+
+async def _send_step(bridge: Bridge, step: bison_steps.Step, group_id: Any, user_id: Any) -> dict | None:
     """直接走桥接的卡片接口，保留消息，不登记为待撤回菜单。"""
     allowed = None
     if group_id and step.check_delivery:
@@ -94,7 +117,7 @@ async def _send_step(bridge: Bridge, step: bison_steps.Step, group_id: Any, user
     text = step.text_for(allowed)
     if step.plain:
         text = markdown_escaped(text)
-    return await bridge.api_send_card(group_id=group_id, user_id=user_id, text=text, rows=rows)
+    return await _card(bridge, group_id=group_id, user_id=user_id, text=text, rows=rows)
 
 
 class Relay:
@@ -146,18 +169,20 @@ class Relay:
         if allowed is not False:
             self._forward(payload, event)
             return
-        logger.info(f"official bridge relay: group {event.group_id} cannot take pushes, subscription not started")
+        logger.info("official bridge relay: unprompted messages disabled, subscription not started")
         token = current_event.set(event)  # 挂在成员这条消息上回复，没开开关的群也收得到
         try:
-            await bridge.api_send_card(group_id=event.group_id, text=bison_steps.SWITCH_OFF_CARD, rows=[[bison_steps.SWITCHED_ON]])
+            card = await _card(
+                bridge, group_id=event.group_id, text=bison_steps.SWITCH_OFF_CARD, rows=[[bison_steps.SWITCHED_ON]],
+            )
+            if card is None:
+                await bridge.adapter._call_api(
+                    bridge.bot, "send_group_msg", group_id=event.group_id, message=bison_steps.SWITCH_OFF_TEXT,
+                )
         except MatcherException:
             raise
         except Exception as e:
-            logger.info(f"official bridge relay: switch hint card not sent ({type(e).__name__}), sending text")
-            try:
-                await bridge.adapter._call_api(bridge.bot, "send_group_msg", group_id=event.group_id, message=bison_steps.SWITCH_OFF_TEXT)
-            except Exception as e:
-                logger.warning(f"official bridge relay: switch hint not sent ({type(e).__name__})")
+            logger.warning(f"official bridge relay: switch hint not confirmed ({type(e).__name__})")
         finally:
             current_event.reset(token)
 
@@ -193,7 +218,7 @@ class Relay:
     async def _subscription(
         self, bridge: Bridge, action: str, params: dict[str, Any], question: MessageEvent | None
     ) -> dict | None:
-        """只替换纯文字订阅回复，其他消息和发卡失败的回复都交回原调用。"""
+        """只替换纯文字订阅回复，确定卡片未送达时才交回原调用。"""
         if action not in ("send_msg", "send_group_msg", "send_private_msg"):
             return None
         group_id, user_id = params.get("group_id"), params.get("user_id")
@@ -208,22 +233,18 @@ class Relay:
         if any(seg.type != "text" or not isinstance(seg.data.get("text"), str) for seg in message):
             return None
         previous = ""
-        if group_id and question is not None:
+        if group_id:
+            if question is None:  # 没有最近转发的成员消息时，同样的文字可能是推送。
+                return None
             previous = question.original_message.extract_plain_text()
-        elif not group_id and str(user_id).isdecimal():
+        elif str(user_id).isdecimal():
             choice = self._private_platform.get(int(user_id))
             if choice and time.monotonic() - choice[0] < ANSWER_WINDOW:
                 previous = choice[1]
         step = bison_steps.step_for(message.extract_plain_text(), previous)
         if step is None:
             return None
-        try:
-            return await _send_step(bridge, step, group_id, user_id)
-        except MatcherException:
-            raise
-        except Exception as e:
-            logger.warning(f"official bridge relay: subscription card not sent ({type(e).__name__})")
-            return None
+        return await _send_step(bridge, step, group_id, user_id)
 
     async def _answer(self, socket: Any, frame: dict[str, Any]) -> None:
         bridge = self._bridge()

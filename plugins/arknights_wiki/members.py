@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import zlib
+from collections import defaultdict
 from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
@@ -17,6 +18,7 @@ from .schemas import Owned
 TrainingRow = tuple[int, int, int, int, dict[str, int], str, dict[str, int]]
 ROSTER = TypeAdapter(dict[str, TrainingRow])
 
+_ready: set[Path] = set()
 KEEP_SECONDS = 14 * 86400
 CREATE = """CREATE TABLE IF NOT EXISTS rosters (
     role INTEGER PRIMARY KEY, seen REAL NOT NULL, roster BLOB NOT NULL
@@ -39,10 +41,18 @@ def pack(chars: list[dict]) -> bytes:
 
 
 def _connect(path: Path) -> sqlite3.Connection:
+    if path in _ready:
+        return sqlite3.connect(path)
+    # 并发首次打开时允许重复初始化，建表语句已带 IF NOT EXISTS。
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     db = sqlite3.connect(path)
-    path.chmod(0o600)
-    db.execute(CREATE)
+    try:
+        path.chmod(0o600)
+        db.execute(CREATE)
+    except Exception:
+        db.close()
+        raise
+    _ready.add(path)
     return db
 
 
@@ -65,6 +75,21 @@ def forget(path: Path, roles: set[int]) -> None:
         db.executemany("DELETE FROM rosters WHERE role = ?", ((role,) for role in roles))
 
 
+def _skill_counts() -> dict[str, int]:
+    return {"mastery": 0, "default": 0}
+
+
+def _module_counts() -> dict[str, int]:
+    return {"unlocked": 0, "third": 0}
+
+
+def _operator_counts() -> dict:
+    return {
+        "owned": 0, "elite": 0, "maxed": 0, "full": 0,
+        "skills": defaultdict(_skill_counts), "modules": defaultdict(_module_counts),
+    }
+
+
 def _count(stats: dict, row: TrainingRow, op: dict) -> None:
     phase, level, potential, _, skills, default, modules = row
     stats["owned"] += 1
@@ -73,25 +98,29 @@ def _count(stats: dict, row: TrainingRow, op: dict) -> None:
     stats["maxed"] += at_top and level >= op["maxLevel"]
     stats["full"] += op["maxPotentialLevel"] > 0 and potential >= op["maxPotentialLevel"]
     for sid, mastery in skills.items():
-        counts = stats["skills"].setdefault(sid, {"mastery": 0, "default": 0})
+        counts = stats["skills"][sid]
         counts["mastery"] += mastery == 3
         counts["default"] += sid == default
     for mid, grade in modules.items():
-        counts = stats["modules"].setdefault(mid, {"unlocked": 0, "third": 0})
+        counts = stats["modules"][mid]
         counts["unlocked"] += grade >= 1
         counts["third"] += grade == 3
 
 
 def summarize(path: Path, alive: set[int], now: float, operators: dict) -> dict:
     """先清除解绑、过期角色，再逐行解压统计，避免把所有账号同时放进内存。"""
-    result = {"total": 0, "operators": {}}
+    result = {"total": 0, "operators": defaultdict(_operator_counts)}
     skipped = 0
     with closing(_connect(path)) as db:
         with db:
             db.execute("DELETE FROM rosters WHERE seen < ?", (now - KEEP_SECONDS,))
-            stale = {role for role, in db.execute("SELECT role FROM rosters")} - alive
+            # 读绑定名单之后的新绑定不在 alive 中，留到下一轮再判断。
+            stale = {role for role, in db.execute("SELECT role FROM rosters WHERE seen <= ?", (now,))} - alive
             db.executemany("DELETE FROM rosters WHERE role = ?", ((role,) for role in stale))
-        for payload, in db.execute("SELECT roster FROM rosters"):
+        for role, payload in db.execute("SELECT role, roster FROM rosters"):
+            # 清理提交后，在途采集仍可能写回已解绑的角色。
+            if role not in alive:
+                continue
             try:
                 # 整份名单先校验，避免后面的干员损坏时前面的已计入汇总。
                 roster = ROSTER.validate_json(zlib.decompress(payload), strict=True)
@@ -102,10 +131,7 @@ def summarize(path: Path, alive: set[int], now: float, operators: dict) -> dict:
             for cid, row in roster.items():
                 if cid not in operators:
                     continue
-                stats = result["operators"].setdefault(cid, {
-                    "owned": 0, "elite": 0, "maxed": 0, "full": 0, "skills": {}, "modules": {},
-                })
-                _count(stats, row, operators[cid])
+                _count(result["operators"][cid], row, operators[cid])
     if skipped:
         logger.warning(f"Arknights wiki aggregation skipped {skipped} invalid rosters")
     return result

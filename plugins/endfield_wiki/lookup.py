@@ -26,6 +26,7 @@ MIN_PREFIX = 2
 MIN_PIECE = 2  # 套装名中间的片段至少几个字
 FUZZY_CUTOFF = 0.8
 MAX_CANDIDATES = 6
+MAX_NAME = 32  # 与共用入口一致，给英文名和专武、配装等后缀留余量。
 # 同一角色的不同版本共用数据；名字解析到下面列出的第一个 id。
 PREFERRED_IDS = ("chr_0002_endminm",)
 
@@ -162,8 +163,10 @@ class Resolver:
         return Result(kind="no_signature", id=found.id)
 
     def resolve(self, raw: str) -> Result | None:
+        if len(raw) > MAX_NAME:
+            return None
         query = normalize(raw)
-        if not query:
+        if not query or len(query) > MAX_NAME:
             return None
         if owner := _signature_owner(query):
             found = self._find(owner, ("operator",))

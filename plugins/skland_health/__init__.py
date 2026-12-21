@@ -1040,35 +1040,48 @@ async def _weekly() -> None:
     await tell_superusers(summary(result), "Skland health check")
 
 
-async def _erase_account(account_id: int, owner_id: int, done: Counter) -> None:
+async def _erase_account(account_id: int, owner_id: int, done: Counter) -> set[int]:
     """在上游的账号锁里删掉这个账号，连同角色、默认角色和抽卡记录，不留备份；删了多少计入 done。
-    账号正忙（别的操作占着锁）时计入 done["busy"]，这次不删。"""
+    只返回已提交删除的方舟角色号。账号正忙时计入 done["busy"]，这次不删。"""
     try:
         async with exclusive_account_operation(owner_id):
             async with get_session(autoflush=False, expire_on_commit=False) as session:
                 user = await session.get(SkUser, account_id)
                 if user is None:
-                    return
+                    return set()
                 roles = select(Character.id).where(Character.account_id == account_id)
+                ark_roles = set(await session.scalars(roles.where(Character.app_code == "arknights")))
                 role_count = await session.scalar(select(func.count()).select_from(roles.subquery()))
                 record_count = await session.scalar(select(func.count(GachaRecord.id)).where(GachaRecord.character_id.in_(roles)))
                 await _erase_user(user, session)
                 await session.commit()
         done.update(accounts=1, roles=role_count or 0, records=record_count or 0)
+        return ark_roles
     except AccountOperationInProgress:
         done["busy"] += 1
-        logger.warning(f"Skland health check: account {account_id} is busy, left for the next start")
+        logger.warning("Skland health check: one account is busy, left for the next start")
+        return set()
 
 
-async def _forget_on_boards(numbers: set[str]) -> int:
-    """回响榜和配装里删掉这些号的记录，返回删了几份。欧非榜、卫戍榜只显示还绑着的人，不用另外删。"""
+async def _forget_on_boards(numbers: set[str], ark_roles: set[int]) -> int:
+    """清除方舟练度快照、回响榜和配装记录，只把后两项计入榜单份数。"""
+    wiki = sys.modules.get("plugins.arknights_wiki.services")
+    if wiki is not None and ark_roles:
+        try:
+            await wiki.forget(ark_roles)
+        except MatcherException:
+            raise
+        except Exception as e:
+            logger.warning(f"Skland blocked: roster snapshots not removed ({type(e).__name__})")
     guide = sys.modules.get("plugins.endfield_guide")  # 没加载终末地攻略时没有它；这里绝不导入
     if guide is None or not numbers:
         return 0
     try:
         return await guide.forget_members({str(number) for number in numbers})
+    except MatcherException:
+        raise
     except Exception as e:
-        logger.warning(f"Skland health check: board records not removed ({_why(e)})")
+        logger.warning(f"Skland health check: board records not removed ({type(e).__name__})")
         return 0
 
 
@@ -1084,9 +1097,13 @@ async def erase_blocked() -> Counter:
         owners = set((await session.scalars(select(Bind.bind_id).where(Bind.platform == "QQClient", Bind.platform_id.in_(users)))).all())
         found = (await session.execute(select(SkUser.id, SkUser.owner_id).where(or_(SkUser.owner_id.in_(owners), SkUser.skland_user_id.in_(skland))))).all()
         numbers = set(users) | {str(n) for n in (await session.scalars(select(Bind.platform_id).where(Bind.bind_id.in_({o for _, o in found})))).all()}
-    for account_id, owner_id in found:
-        await _erase_account(account_id, owner_id, done)
-    done["boards"] += await _forget_on_boards(numbers)
+    ark_roles: set[int] = set()
+    try:
+        for account_id, owner_id in found:
+            ark_roles.update(await _erase_account(account_id, owner_id, done))
+    finally:
+        # 后一个账号提交失败时，前面已提交的快照仍须清除。
+        done["boards"] += await _forget_on_boards(numbers, ark_roles)
     if done["accounts"]:
         logger.info(f"Skland blocked: {done['accounts']} account(s) unbound and erased, {done['records']} gacha record(s), no backup")
     return done

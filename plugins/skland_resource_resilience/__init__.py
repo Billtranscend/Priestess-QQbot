@@ -2,8 +2,6 @@
 
 文件列表：上游下载图片资源时，每个资源路径都要拉一次完整的递归 GitHub 目录树（好几 MB），
 用的是 httpx 默认的 5 秒超时、没有重试，所以偶尔会报 ``获取文件列表失败: ReadTimeout``。
-这条路径只有 ``/skland sync`` 和启动时会走；而启动时的资源下载只在 check_res_update 打开时运行
-（默认 False），所以这个补丁主要对 ``/skland sync`` 起作用。
 这里给 ``GameResourceDownloader.fetch_file_list`` 套上更长的超时、最多三次尝试，
 以及按 URL 的短时目录树缓存，免得每个路径都把同一份列表重新下载一遍。
 
@@ -13,8 +11,8 @@
 缓存缺文件或读不出来（全新部署）时，这次启动照旧先等网络检查。
 每日更新和 /资源更新 用的是上游各自的引用，不受影响。
 
-图片：头像、立绘和技能图标上游只在超管发 /资源更新 时下载，没人发的话新时装在干员列表里一直显示成默认头像。
-这里在启动后的那次后台检查之后和每天清晨各查一次图片版本，版本变了只补缺的文件。
+图片：启动完成后只比版本号（一个很小的请求），版本变了才下载；每天清晨那次还按目录树补缺，
+版本没变也能补回丢失和零字节的文件。目录树约 10 MB，所以不在每次启动时取。
 
 上游挪了模块、版本或源码哈希对不上时，对应的补丁跳过并给出警告，不会卡住启动。
 """
@@ -28,11 +26,13 @@ import time
 from importlib.metadata import version
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Literal
 
 from httpx import AsyncClient, HTTPError, Timeout
 from nonebot import get_driver, logger, require
+from nonebot.exception import MatcherException
 from nonebot.plugin import PluginMetadata
+from pydantic import BaseModel, ValidationError
 
 require("nonebot_plugin_apscheduler")
 require("nonebot_plugin_skland")
@@ -59,6 +59,7 @@ __plugin_meta__ = PluginMetadata(
     type="application",
 )
 
+FILE_LIST_FAILED = "获取文件列表失败"
 _EXPECTED_VERSION = "0.7.4"
 _EXPECTED_SHA256 = {
     "nonebot_plugin_skland.download": "d80bdb4a8fe9b26259b93817296d7be7508207b2d13aa8058e7f776590e0be74",
@@ -71,12 +72,23 @@ _ATTEMPTS = 3
 _BACKOFF_SECONDS = (3, 10)
 _CACHE_TTL_SECONDS = 600
 
-_tree_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+class _TreeEntry(BaseModel):
+    type: str
+    path: str
+
+
+class _ResourceTree(BaseModel):
+    truncated: Literal[False] = False
+    tree: list[_TreeEntry]
+
+
+_tree_cache: dict[str, tuple[float, _ResourceTree]] = {}
 _tree_locks: dict[str, asyncio.Lock] = {}
 
 _CACHE_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)  # 和上游读缓存时接的一样
 _on_ready = getattr(getattr(get_driver(), "_lifespan", None), "on_ready", None)  # driver 没有公开的 on_ready
-_pending: dict[str, bool] | None = None  # 推迟到启动完成后的那次检查的参数
+_pending: dict[str, bool] | None = None  # None 表示没有任务，空字典表示只补图片
 _tasks: set[asyncio.Task] = set()
 _images = asyncio.Lock()
 
@@ -94,7 +106,7 @@ def _upstream_matches(patch: str, *modules: ModuleType) -> bool:
     return True
 
 
-async def _fetch_tree(url: str) -> dict[str, Any]:
+async def _fetch_tree(url: str) -> _ResourceTree:
     lock = _tree_locks.setdefault(url, asyncio.Lock())
     async with lock:
         cached = _tree_cache.get(url)
@@ -110,9 +122,12 @@ async def _fetch_tree(url: str) -> dict[str, Any]:
                 async with AsyncClient(timeout=_TIMEOUT) as client:
                     response = await client.get(url, headers=headers)
                     response.raise_for_status()
-                    data = response.json()
+                    data = _ResourceTree.model_validate_json(response.content)
                 _tree_cache[url] = (time.monotonic(), data)
                 return data
+            except ValidationError:
+                # 上游把空列表也当作成功，必须在缓存和写版本之前拒绝不完整的目录树。
+                raise RequestException(FILE_LIST_FAILED) from None
             except HTTPError as e:
                 last_error = e
                 if attempt < _ATTEMPTS - 1:
@@ -122,10 +137,12 @@ async def _fetch_tree(url: str) -> dict[str, Any]:
                         f"({type(e).__name__}); retrying in {delay}s"
                     )
                     await asyncio.sleep(delay)
-        raise RequestException(f"获取文件列表失败: {type(last_error).__name__}: {last_error}")
+        raise RequestException(f"{FILE_LIST_FAILED}: {type(last_error).__name__}: {last_error}")
 
 
-async def fetch_file_list(cls, url: str, dl_url: str, route: str) -> list[File]:
+async def fetch_file_list(cls: type[GameResourceDownloader], url: str, dl_url: str, route: str) -> list[File]:
+    from nonebot_plugin_skland.config import CACHE_DIR, RESOURCE_ROUTES
+
     data = await _fetch_tree(url)
     if "." in route.split("/")[-1]:
 
@@ -138,11 +155,23 @@ async def fetch_file_list(cls, url: str, dl_url: str, route: str) -> list[File]:
         def path_filter(path: str) -> bool:
             return path.startswith(dir_route)
 
-    return [
-        File(name=item["path"].split("/")[-1], download_url=f"{dl_url}{item['path']}")
-        for item in data.get("tree", [])
-        if item["type"] == "blob" and path_filter(item["path"])
+    files = [
+        File(name=item.path.split("/")[-1], download_url=f"{dl_url}{item.path}")
+        for item in data.tree
+        if item.type == "blob" and path_filter(item.path)
     ]
+    # 上游只看 exists()，只清除本次清单里确认是空文件的图片。
+    if route not in RESOURCE_ROUTES:
+        return files
+    folder = CACHE_DIR / route
+    for file in files:
+        path = folder / file.name
+        try:
+            if path.stat().st_size == 0:
+                path.unlink()
+        except FileNotFoundError:
+            continue
+    return files
 
 
 def _read_json(path: Path) -> Any:
@@ -177,6 +206,7 @@ async def _startup_update(*, force: bool = False, refresh_metadata: bool = True)
     try:
         _load_local_data()
     except _CACHE_ERRORS as e:
+        _pending = {}
         logger.info(f"Skland local data incomplete ({type(e).__name__}); checking resources before startup")
         return await skland_resources.update_data_resources(force=force, refresh_metadata=refresh_metadata)
     _pending = {"force": force, "refresh_metadata": refresh_metadata}
@@ -184,25 +214,33 @@ async def _startup_update(*, force: bool = False, refresh_metadata: bool = True)
     return skland_resources.ResourceUpdateResult(messages=(), failed=False)
 
 
+async def _defer_images(force: bool, update: bool) -> None:
+    """上游启动钩子开启图片检查时，统一交给启动完成后的任务。"""
+
+
 async def _check(**options: bool) -> None:
     try:
         await skland_resources.update_data_resources(**options)
     except ResourceUpdateInProgress:
         logger.info("Skland startup resource check skipped: an update is already running")
+    except MatcherException:
+        raise
     except Exception as e:  # 后台任务的异常没人接：记下来
-        logger.warning(f"Skland startup resource check failed: {type(e).__name__}: {e}")
+        logger.warning(f"Skland startup resource check failed: {type(e).__name__}")
     await check_images()
 
 
-async def check_images() -> None:
-    """图片版本没变时只发一个很小的请求；已有的文件不重下。"""
+async def check_images(repair: bool = False) -> None:
+    """repair：版本没变也按目录树补缺（上游的 force）；已有的图片两种情况都不重下。"""
     if _images.locked():
         return
     async with _images:
         try:
-            await skland_download.download_img_resource(force=False, update=False)
+            await skland_download.download_img_resource(force=repair, update=False)
+        except MatcherException:
+            raise
         except Exception as e:  # 后台任务和定时任务的异常没人接
-            logger.warning(f"Skland image resource check failed: {type(e).__name__}: {e}")
+            logger.warning(f"Skland image resource check failed: {type(e).__name__}")
 
 
 async def _check_after_startup() -> None:
@@ -211,7 +249,7 @@ async def _check_after_startup() -> None:
     if _pending is None:
         return
     options, _pending = _pending, None
-    task = asyncio.get_running_loop().create_task(_check(**options))
+    task = asyncio.get_running_loop().create_task(_check(**options) if options else check_images())
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
 
@@ -221,15 +259,18 @@ def _install() -> None:
     if _import_error is not None:
         logger.warning(f"Skland modules changed ({_import_error}); resource patches skipped")
         return
-    if _upstream_matches("resource list", skland_download):
+    images_supported = _upstream_matches("resource list", skland_download)
+    if images_supported:
         GameResourceDownloader.fetch_file_list = classmethod(fetch_file_list)
-        scheduler.add_job(check_images, "cron", hour=4, minute=40, timezone="Asia/Shanghai", id="skland_image_resources",
-                          misfire_grace_time=3600, replace_existing=True)
+        scheduler.add_job(check_images, "cron", kwargs={"repair": True}, hour=4, minute=40, timezone="Asia/Shanghai",
+                          id="skland_image_resources", misfire_grace_time=3600, replace_existing=True)
         logger.info("Skland resource list resilience patch active")
     if _on_ready is None:
         logger.warning("NoneBot driver has no ready hook; Skland startup resource patch skipped")
     elif _upstream_matches("startup resource", skland_hook, skland_resources, skland_data):
         skland_hook.update_data_resources = _startup_update
+        if images_supported:
+            skland_hook.download_img_resource = _defer_images
         _on_ready(_check_after_startup)
         logger.info("Skland startup resource patch active")
 

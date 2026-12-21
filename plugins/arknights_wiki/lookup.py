@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from plugins.endfield_wiki.lookup import Result
 
 MAX_CANDIDATES = 6
+MAX_NAME = 32  # 英文外号最长 26 个字符，给空格和后缀留余量。
 
 
 @dataclass(frozen=True)
@@ -62,15 +63,20 @@ class Resolver:
 
     def _add(self, key: str, choice: Choice) -> None:
         word = self.normalize(key)
-        if word:
-            self.keys.setdefault(word, set()).add(choice)
+        if not word or choice in self.keys.get(word, ()):
+            return
+        self.keys.setdefault(word, set()).add(choice)
         if len(word) >= 2:
             for sound in self.pinyin(word):
                 self.sounds.setdefault(sound, set()).add(choice)
 
     def resolve(self, name: str, named: bool = False, exact_only: bool = False) -> Matches:
         """直接发名字时只认精确键。"""
+        if len(name) > MAX_NAME:
+            return Matches()
         word = self.normalize(name)
+        if len(word) > MAX_NAME:
+            return Matches()
         if word in self.keys:
             return Matches(tuple(sorted(self.keys[word], key=lambda c: c.name)), exact=True)
         if not named or exact_only or len(word) < (3 if word.isascii() else 2):

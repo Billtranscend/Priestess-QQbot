@@ -20,6 +20,7 @@ import html as markup
 import os
 import re
 import threading
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -52,9 +53,15 @@ def settings(config: Any) -> dict[str, Any]:
 
 def page(*, name: str, bison: bool = False, group: tuple[str, str] = ("", "")) -> str:
     """只保留本部署适用部分的 help.html，并填入机器人名字、用户群和主题字体。"""
+    return _page(SOURCE, SOURCE.stat().st_mtime_ns, name, bison, group)
+
+
+@lru_cache(maxsize=1)
+def _page(source: Path, changed: int, name: str, bison: bool, group: tuple[str, str]) -> str:
+    # 用到时再取：不依赖插件的加载顺序
     from plugins import ef_theme
 
-    html = SOURCE.read_text("utf-8")
+    html = source.read_text("utf-8")
     html = re.sub(r"<!--bison-->(.*?)<!--/bison-->", r"\1" if bison else "", html, flags=re.S)
     number, title = group
     html = re.sub(r"<!--group-->(.*?)<!--/group-->", r"\1" if number else "", html, flags=re.S)

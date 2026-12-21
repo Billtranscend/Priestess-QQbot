@@ -14,18 +14,21 @@
 deploy/render_skl_help.py 可以不重启手动渲染。
 """
 
+from __future__ import annotations
+
 import asyncio
 import time
+from functools import lru_cache
 
 from nonebot import get_driver, logger, on_command
 from nonebot.adapters import Message
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
+from nonebot_plugin_alconna import UniMessage
 
 from plugins.quick_buttons import pages_of, rows_fit, send_buttons
 from plugins.shared import user_group_line
 from plugins.strict_command import strict
-from nonebot_plugin_alconna import UniMessage
 
 from . import guide as help_guide
 from . import render as help_render
@@ -86,13 +89,18 @@ async def _schedule_render() -> None:
     task.add_done_callback(_tasks.discard)
 
 
+@lru_cache(maxsize=1)
+def _guide(page: str) -> help_guide.Guide:
+    return help_guide.parse(page)
 
 
-def in_words(asked: str):
+def in_words(asked: str) -> tuple[str, list[tuple[str, str]]] | None:
     """代替图片要说的文字，以及挂在下面的按钮；该发图片（或页面读不了）时返回 None。"""
+    if asked.strip() in help_guide.PICTURE_WORDS:
+        return None
     try:
         page = help_render.page(**help_render.settings(driver.config))
-        return help_guide.answer(help_guide.parse(page), asked, user_group_line(driver.config))
+        return help_guide.answer(_guide(page), asked, user_group_line(driver.config))
     except Exception as e:  # 还有图片可以发
         logger.warning(f"Skland help in words not built, the image is sent: {type(e).__name__}: {e}")
         return None

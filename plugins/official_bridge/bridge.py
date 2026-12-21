@@ -267,6 +267,10 @@ def remember_author(message_id: str, data: Mapping[str, Any]) -> None:
         AUTHOR_EXTRAS.popitem(last=False)
 
 
+class CardBuildError(Exception):
+    """本地构造卡片失败，尚未调用平台，可以安全回退文字。"""
+
+
 class _Muted(ActionFailed):
     """对外报 OneBot 拒收码，内部也要能按平台错误码阻止改写消息后再发。"""
 
@@ -296,6 +300,19 @@ def without_trailing_space(message: Message) -> Message:
 
 class BridgeBot(OneBot):
     """另一端是官方 API 的 OneBot v11 机器人。"""
+
+
+@dataclass
+class _Proactive:
+    """同群共用一次权限查询，平台事件也能直接给出答案。"""
+
+    asked: float
+    allowed: bool | None = None
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def finish(self, allowed: bool) -> None:
+        self.allowed = allowed
+        self.ready.set()
 
 
 @dataclass
@@ -448,7 +465,7 @@ class Bridge:
         self._members_backoff = 0.0  # 上一次 429 之后的暂停秒数；成功一次就归零
         self._member_tasks: dict[str, asyncio.Task] = {}  # 群 OpenID -> 正在排队或在读的那一次（每群最多一个）
         self._info_next_at = 0.0  # 群和用户的基本信息请求共用同一个时间间隔
-        self._state_asked: dict[str, float] = {}  # 群 OpenID -> 上次排上 bot_state 查询或收到关闭事件的单调时钟读数
+        self._state_asked: dict[str, _Proactive] = {}
         self._state_next_at = 0.0  # time.monotonic() 到这个时刻之前不问 bot_state（全机器人共用）
         # 正在读成员名单的群 -> 每次读一组（读期间发言、进群的人，读期间发言、进群、退群的人，读期间进群、退群的人）
         self._reading: dict[str, list[tuple[set[str], set[str], set[str]]]] = {}
@@ -1030,8 +1047,10 @@ class Bridge:
         except Exception as e:
             if getattr(e, "code", None) == UNPROMPTED_REFUSED and not _passive_only():
                 self.idmap.set_group_muted(group_openid, True)
-                row = self.idmap.group_by_openid(group_openid)
-                logger.info(f"official bridge: group {row['gid'] if row else '?'} does not let the official bot speak unprompted; not sent")
+                # 旧许可不能解除这次拒收，也不改变下一次能查询的时间。
+                if state := self._state_asked.get(group_openid):
+                    state.finish(False)
+                logger.info("official bridge: unprompted messages refused (send)")
             raise
         if not reply and self._muted(group_openid):
             self.idmap.set_group_muted(group_openid, False)
@@ -1237,18 +1256,23 @@ class Bridge:
         每个按钮是（按钮上的字，指令），第三项为 False 时只填入输入框。最多五排，每排五个。机器人不允许发送时，
         抛出平台的应答（自定义按钮权限是逐个机器人单独开通的）。
         """
-        keyboard = MessageKeyboard(content=InlineKeyboard(rows=[
-            InlineKeyboardRow(buttons=[
-                Button(
-                    id=f"{r}-{c}",
-                    render_data=RenderData(label=label, visited_label=label, style=1),
-                    action=Action(type=2, permission=Permission(type=2), data=command,
-                                  enter=enter[0] if enter else True, unsupport_tips=f"请手动发送：{command}"),
-                )
-                for c, (label, command, *enter) in enumerate(row[:5])
-            ])
-            for r, row in enumerate(rows[:5])
-        ]))
+        try:
+            keyboard = MessageKeyboard(content=InlineKeyboard(rows=[
+                InlineKeyboardRow(buttons=[
+                    Button(
+                        id=f"{r}-{c}",
+                        render_data=RenderData(label=label, visited_label=label, style=1),
+                        action=Action(type=2, permission=Permission(type=2), data=command,
+                                      enter=enter[0] if enter else True, unsupport_tips=f"请手动发送：{command}"),
+                    )
+                    for c, (label, command, *enter) in enumerate(row[:5])
+                ])
+                for r, row in enumerate(rows[:5])
+            ]))
+        except MatcherException:
+            raise
+        except Exception as e:
+            raise CardBuildError from e
         post = self._post_group_message if kind == GROUP else self.qq.post_c2c_messages
         target = {"group_openid": openid} if kind == GROUP else {"openid": openid}
         inbound = self._pick_inbound(kind, openid)
@@ -1268,7 +1292,11 @@ class Bridge:
             if (member := self.idmap.user_openid(asker)) is not None:
                 text = f"{mention_tag(member)} {text}"
         try:
-            result = await post(**target, msg_type=2, markdown=MessageMarkdown(content=text), keyboard=keyboard, **attached)
+            try:
+                markdown = MessageMarkdown(content=text)
+            except (TypeError, ValueError) as e:
+                raise CardBuildError from e
+            result = await post(**target, msg_type=2, markdown=markdown, keyboard=keyboard, **attached)
         except Exception:
             if waiting is not None:
                 self._mention_later(openid, waiting[0])
@@ -1326,14 +1354,13 @@ class Bridge:
         return {"can_at_all": True, "remain_at_all_count_for_group": left, "remain_at_all_count_for_uin": left}
 
     def proactive_changed(self, row: sqlite3.Row, allowed: bool) -> None:
-        openid, gid = row["openid"], row["gid"]
+        openid = row["openid"]
         self.idmap.set_group_muted(openid, not allowed)
-        if allowed:
-            logger.info(f"official bridge: group {gid} lets the official bot speak unprompted again (event)")
-        else:
-            # 事件已经给了最新答案，下一条推送不必再问 bot_state。
-            self._state_asked[openid] = time.monotonic()
-            logger.info(f"official bridge: group {gid} no longer lets the official bot speak unprompted (event)")
+        now = time.monotonic()
+        state = self._state_asked.setdefault(openid, _Proactive(now))
+        state.asked = now
+        state.finish(allowed)
+        logger.info(f"official bridge: unprompted messages {'allowed' if allowed else 'disabled'} (event)")
 
     def _muted(self, group_openid: str) -> bool:
         """平台确认允许主动发言前，拒收标记一直有效，不能靠发消息试探。"""
@@ -1351,36 +1378,45 @@ class Bridge:
 
         同一个群 fresh 秒内只问一次；全机器人按 BOT_STATE_PACE 排队，要等超过 BOT_STATE_WAIT_MAX 秒就不问。"""
         now = time.monotonic()
-        asked = self._state_asked.get(group_openid)
-        if asked is not None and now - asked < fresh:
-            return None
+        state = self._state_asked.get(group_openid)
+        if state is not None:
+            if not state.ready.is_set():
+                await state.ready.wait()
+                return state.allowed
+            if now - state.asked < fresh:
+                # 已标记的群只能凭新的查询或开启事件恢复，不能复用旧许可。
+                return False if self._muted(group_openid) else state.allowed
         wait = self._state_next_at - now
         if wait > BOT_STATE_WAIT_MAX:
             return None
-        self._state_asked[group_openid] = now
+        state = self._state_asked[group_openid] = _Proactive(now)
         self._state_next_at = max(now, self._state_next_at) + BOT_STATE_PACE  # 先占下这一格
-        if wait > 0:
-            await asyncio.sleep(wait)
         try:
+            if wait > 0:
+                await asyncio.sleep(wait)
+            if state.ready.is_set():
+                return state.allowed
             url = self.qq.adapter.get_api_base().joinpath("v2", "groups", group_openid, "bot_state")
             answer = BotState.model_validate(await self.qq._request(Request("GET", url)))
+            # 开关事件或新的发送拒绝比在途查询更新，即使两者的时钟读数相同。
+            if not state.ready.is_set():
+                state.asked = time.monotonic()
+                state.finish(answer.allow_proactive_msg)
         except MatcherException:
             raise
         except Exception as e:
-            logger.info(f"official bridge: bot_state not read ({getattr(e, 'code', None) or type(e).__name__})")
-            return None
-        # 等待回复期间收到的关闭事件优先于这次查询。
-        if self._state_asked.get(group_openid) != now:
-            return False
-        return answer.allow_proactive_msg
+            logger.info(f"official bridge: bot_state not read ({type(e).__name__})")
+        finally:
+            state.ready.set()
+        return state.allowed
 
     async def _allowed_again(self, group_openid: str, fresh: float = BOT_STATE_FRESH) -> bool:
         """仅在 bot_state 明确允许主动发言时清掉标记，放行本次推送。"""
         if await self._poll_proactive(group_openid, fresh) is not True:
             return False
-        self.idmap.set_group_muted(group_openid, False)
-        row = self.idmap.group_by_openid(group_openid)
-        logger.info(f"official bridge: group {row['gid'] if row else '?'} lets the official bot speak unprompted again (bot_state)")
+        if self._muted(group_openid):
+            self.idmap.set_group_muted(group_openid, False)
+            logger.info("official bridge: unprompted messages allowed (bot_state)")
         return True
 
     def _group(self, group_id: Any) -> str:

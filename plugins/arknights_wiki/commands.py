@@ -46,6 +46,8 @@ def _endfield(name: str, named: bool) -> lookup.Matches:
 
 
 def _query(name: str, named: bool, ark_only: bool = False) -> lookup.Matches | None:
+    if len(name) > lookup.MAX_NAME:
+        return lookup.Matches()
     resolver = services.resolver()
     if not named:
         if not resolver or not (ark := resolver.resolve(name)).exact:
@@ -130,7 +132,7 @@ async def _named(matcher: type[Matcher], arg: Message, ark_only: bool) -> None:
         await matcher.finish(NOT_READY)
     if not decision.choices:
         template = ARK_NOT_FOUND if ark_only else NOT_FOUND
-        await matcher.finish(template.format(name=re.sub(r"\d{5,}", "<id>", name)))
+        await matcher.finish(template.format(name=re.sub(r"\d{5,}", "<id>", name[:lookup.MAX_NAME])))
     await _respond(matcher, name, decision)
 
 

@@ -81,8 +81,10 @@ async def fill_avatars(char_ids: set[str]) -> int:
         return 0
     folder.mkdir(parents=True, exist_ok=True)
     gate = asyncio.Semaphore(4)
+    save_error: str | None = None
 
     async def fetch(client: httpx.AsyncClient, char_id: str) -> bool:
+        nonlocal save_error
         async with gate:
             try:
                 response = await client.get(AVATAR_URL.format(char_id))
@@ -91,12 +93,19 @@ async def fill_avatars(char_ids: set[str]) -> int:
         if response.status_code != 200 or not response.content.startswith(b"\x89PNG"):
             return False
         tmp = folder / f".{char_id}.png.tmp"
-        tmp.write_bytes(response.content)
-        tmp.replace(folder / f"{char_id}.png")
+        try:
+            tmp.write_bytes(response.content)
+            tmp.replace(folder / f"{char_id}.png")
+        except OSError as e:
+            # 单张写入失败时仍等其他头像完成，否则 gather 会提前退出并关闭共用的客户端。
+            save_error = type(e).__name__
+            return False
         return True
 
     async with httpx.AsyncClient(timeout=AVATAR_TIMEOUT) as client:
         added = sum(await asyncio.gather(*(fetch(client, c) for c in missing)))
+    if save_error is not None:
+        logger.warning(f"Arknights roster avatars unavailable: {save_error}")
     logger.info(f"Arknights roster: cached {added}/{len(missing)} missing avatars")
     return added
 

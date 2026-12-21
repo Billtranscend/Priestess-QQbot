@@ -634,7 +634,10 @@ async def _import_game(app_code: str, user_id: int, heybox_id: str, session) -> 
     roles = await _roles(user_id, session, app_code)  # 每款游戏重新查：前一款回滚后旧对象已过期
     if not roles:
         return GameImport("no_role", NO_ROLE_SKIP.format(game=game))
-    wait = COOLDOWN - (time.time() - _last_run.get((user_id, app_code), 0))
+    now = time.time()
+    for key in [key for key, at in _last_run.items() if now - at >= COOLDOWN]:
+        del _last_run[key]
+    wait = COOLDOWN - (now - _last_run.get((user_id, app_code), 0))
     if wait > 0:
         logger.info(f"Heybox import ({app_code}) skipped: imported {int(COOLDOWN - wait)} s ago")
         return GameImport("cooldown", f"刚导入过，请 {int(wait // 60) + 1} 分钟后再试")
@@ -1086,7 +1089,7 @@ async def password_login() -> bool:
             for second in range(21):
                 if second:
                     await asyncio.sleep(1)
-                cookies = (await page.context.storage_state())["cookies"]
+                cookies = await page.context.cookies(LOGIN_URL)
                 if any(c.get("name") == DEVICE_COOKIE and c.get("value") for c in cookies):
                     break
             else:
@@ -1107,7 +1110,7 @@ async def password_login() -> bool:
             deadline = time.monotonic() + PASSWORD_LOGIN_WAIT
             while time.monotonic() < deadline and not _login_expires(state):
                 await asyncio.sleep(1)
-                state = await page.context.storage_state()
+                state = {"cookies": await page.context.cookies(LOGIN_URL)}
             if _login_expires(state):
                 await asyncio.sleep(2)  # 让登录后的跳转把 cookie 写完
                 state = await page.context.storage_state()
@@ -1306,7 +1309,7 @@ async def _(event: MessageEvent) -> None:
         deadline = time.monotonic() + LOGIN_WAIT
         while time.monotonic() < deadline and not _login_expires(state):
             await asyncio.sleep(2)
-            state = await page.context.storage_state()
+            state = {"cookies": await page.context.cookies(LOGIN_URL)}
         if _login_expires(state):
             await asyncio.sleep(2)  # 让登录后的跳转把 cookie 写完
             state = await page.context.storage_state()

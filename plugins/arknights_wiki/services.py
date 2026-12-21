@@ -32,6 +32,9 @@ STATS = DATA_DIR / "stats.json"
 SYNC_MINUTES = 60
 SYNC_TIMEOUT = 60
 IMAGE_TIMEOUT = 20
+IMAGE_LIMIT = 6
+_image_slots = asyncio.Semaphore(IMAGE_LIMIT)
+_image_client: httpx.AsyncClient | None = None
 STATS_ZONE = "Asia/Shanghai"
 ALERT_AFTER = 3
 WHO = "Arknights wiki"
@@ -86,6 +89,20 @@ def resolver() -> lookup.Resolver | None:
     return _last_resolver
 
 
+def _warmup() -> dict | None:
+    """预热查询缓存，解析器失败时仍用已读的索引判断是否需要同步。"""
+    current = None
+    try:
+        current = index()
+        if current is not None:
+            resolver()
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"Arknights wiki warmup failed: {type(e).__name__}")
+    return current
+
+
 def _refresh(client: httpx.Client, force: bool) -> str:
     """下载、解析和原子替换都在线程里完成。"""
     version = client.get(data.EXCEL + "data_version.txt").raise_for_status().text.strip()
@@ -97,11 +114,14 @@ def _refresh(client: httpx.Client, force: bool) -> str:
         return LATEST.format(version=data.version_label(version))
     _failures["building"] = True
     built = data.build_index(data.Tables(client))
+    if client.get(data.EXCEL + "data_version.txt").raise_for_status().text.strip() != version:
+        raise ValueError
     count = len(built["operators"])
     if not count or count < len(current.get("operators", {})) * 0.8:
         raise ValueError
     DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_json(INDEX_FILE, dict(built, version=version), separators=(",", ":"))
+    _warmup()
     return UPDATED.format(version=data.version_label(version), count=count)
 
 
@@ -148,9 +168,9 @@ async def forget(roles: set[int]) -> None:
         await aggregate()
 
 
-def _aggregate(alive: set[int]) -> None:
+def _aggregate(alive: set[int], cutoff: float) -> None:
     current = index()
-    stats = members.summarize(ROSTERS, alive, time.time(), current["operators"] if current else {})
+    stats = members.summarize(ROSTERS, alive, cutoff, current["operators"] if current else {})
     if current:
         write_json(STATS, stats, separators=(",", ":"))
 
@@ -160,8 +180,9 @@ async def aggregate() -> None:
     async with _stats_lock:
         try:
             async with get_session() as session:
+                cutoff = time.time()
                 alive = set(await session.scalars(select(Character.id).where(Character.app_code == "arknights")))
-            await asyncio.to_thread(_aggregate, alive)
+            await asyncio.to_thread(_aggregate, alive, cutoff)
         except MatcherException:
             raise
         except Exception as e:
@@ -178,7 +199,8 @@ async def scheduled_sync() -> None:
 @get_driver().on_startup
 async def startup() -> None:
     async def run() -> None:
-        if not INDEX_FILE.exists() or (index() or {}).get("schema") != data.SCHEMA:
+        current = await asyncio.to_thread(_warmup) if INDEX_FILE.exists() else None
+        if not current or current.get("schema") != data.SCHEMA:
             await scheduled_sync()
         elif not STATS.exists():
             await aggregate()
@@ -196,7 +218,8 @@ async def _cached_image(client: httpx.AsyncClient, asset: str) -> str:
         path = IMAGE_DIR / asset
         if not path.exists():
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            response = await client.get(ASSETS + asset)
+            async with _image_slots:
+                response = await client.get(ASSETS + asset)
             response.raise_for_status()
             if not response.content.startswith(b"\x89PNG"):
                 raise ValueError
@@ -212,10 +235,22 @@ async def _cached_image(client: httpx.AsyncClient, asset: str) -> str:
 
 
 async def images(op: dict) -> dict[str, str]:
+    global _image_client
     assets = {"avatar": AVATAR.format(**op), "job": PROFESSION.format(**op)}
     assets.update({s["id"]: SKILL.format(**s) for s in op["skills"]})
     # 图源的文件名一律小写，数据表里个别模组（dec-X、WAH-Y）写成了大小写混排。
     assets.update({m["id"]: MODULE.format(icon=m["icon"].lower()) for m in op["modules"]})
-    async with httpx.AsyncClient(verify=SSL_CONTEXT, timeout=IMAGE_TIMEOUT, follow_redirects=True) as client:
-        paths = await asyncio.gather(*(_cached_image(client, asset) for asset in assets.values()))
-    return dict(zip(assets, paths))
+    if _image_client is None:
+        _image_client = httpx.AsyncClient(verify=SSL_CONTEXT, timeout=IMAGE_TIMEOUT, follow_redirects=True)
+    unique = dict.fromkeys(assets.values())
+    paths = await asyncio.gather(*(_cached_image(_image_client, asset) for asset in unique))
+    sources = dict(zip(unique, paths))
+    return {key: sources[asset] for key, asset in assets.items()}
+
+
+@get_driver().on_shutdown
+async def _close_images() -> None:
+    global _image_client
+    if _image_client is not None:
+        await _image_client.aclose()
+        _image_client = None
