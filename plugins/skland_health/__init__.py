@@ -140,7 +140,7 @@ BLOCK_SECONDS = 190  # 拦截持续 180 秒
 SLOWEST = 4  # 每次被拦把间隔乘 1.5，最多放宽到原来的这么多倍
 STUCK_BLOCKS = 3  # 连着被拦这么多次、中间没有一个请求得到答复，这个出口这一轮就不再发请求
 BEIJING = timezone(timedelta(hours=8))
-WARM_AT = (23, 40)
+WARM_AT = (23, 30)
 WARM_UNTIL = (0, 4)
 WARM_WORKERS = 20  # 每个出口同时刷新的账号数，刷新慢时也跟得上限速
 WARM_SLACK = 1.5  # 按名义用时的一倍半再加一次拦截的时长提前开始：森空岛在零点前变慢、中途被拦一次也刷得完
@@ -1804,7 +1804,8 @@ def _warm_plan(now: datetime, count: int) -> tuple[float, float]:
     if until <= now:
         until += timedelta(days=1)
     remaining = (until - now).total_seconds()
-    # token 实测能用 40 分钟出头，WARM_AT 刷的到签到时约 25 分钟；账号少、用不满这段时间时晚一点再刷。
+    # token 实测能用 40 分钟出头。预刷新和签到按同样的顺序、同样的限速走，WARM_AT 刷的到签到时约 35 分钟；
+    # 账号少、用不满这段时间时晚一点再刷。
     # 各出口同时刷新，count 取账号最多的那个出口的账号数。
     lead = count * 60 / API_PER_MINUTE * WARM_SLACK + BLOCK_SECONDS
     return max(0.0, remaining - lead), remaining

@@ -8,7 +8,7 @@
 以及启动后的补统计）和森空岛体检（每周一 04:00，以及 /森空岛体检）开始了还没结束时也会等待；
 夜间森空岛签到（北京时间 00:05 一轮签完两款游戏）从 00:00 到 00:50 同样等待，除非当晚两份签到结果都已在 00:05 之后写入：定时任务不留
 matcher 日志，只看 matcher 日志会在签到中途重启；00:05 之前那几分钟也等，因为跨过 00:05 才起来的话，当晚的签到任务就错过了。
-零点前的 token 预刷新（23:40 排定，按账号数提前开始）也不留日志，中途重启当晚就不再预刷新：23:39:30 到零点一律等待。
+零点前的 token 预刷新（最早 23:30，按账号数晚一些开始）也不留日志，中途重启当晚就不再预刷新：23:29:30 到零点一律等待。
 其他定时任务（抽卡同步、战争回响、练度汇总、备份、图片补缺、小黑盒续登录、早上的活动通知、资源更新、卫戍榜统计、周一体检）
 各有一段保护时段（JOB_WINDOWS），这段时间里同样等待。
 连续两次检查空闲后重启，否则超时放弃。
@@ -27,7 +27,7 @@ from pathlib import Path
 SERVICE = "nonebot.service"
 BEIJING = timezone(timedelta(hours=8))
 SIGN_WINDOW = ((0, 0), (0, 50))  # 北京时间：这段时间里签到没完成就不重启
-WARM_FROM = (23, 39, 30)  # 重启需要约 20 秒，给 23:40 的预刷新留出半分钟
+WARM_FROM = (23, 29, 30)  # 重启需要约 20 秒，给 23:30 的预刷新留出半分钟
 SIGN_AT = (0, 5)  # 00:05 开始一轮签两款游戏（plugins/skland_health 的 run_daily_sign）：这之后写入的结果才算当晚的
 SIGN_RESULTS = [Path(__file__).resolve().parents[1] / "cache" / "nonebot_plugin_skland" / name
                 for name in ("sign_result.json", "endfield_sign_result.json")]
@@ -135,7 +135,7 @@ def window_reasons() -> list[str]:
     """各段保护时段共用同一个时间，避免几次判断恰好跨过零点。"""
     now = datetime.now(BEIJING)
     if in_warm_window(now):
-        return ["token warm-up before the nightly sign (23:40-00:00 Beijing)"]
+        return ["token warm-up before the nightly sign (23:30-00:00 Beijing)"]
     if in_sign_window(now):
         return ["nightly Skland sign (00:00-00:50 Beijing) not finished"]
     if job := job_window(now):
