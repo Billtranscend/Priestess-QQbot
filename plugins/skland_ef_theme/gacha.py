@@ -154,6 +154,11 @@ class Record(EfGroupedGachaRecord):
         return sorted(self.special_pools + self.joint_pools + self.rerun_pools, key=_newest, reverse=True)
 
     @property
+    def paid_total(self) -> int:
+        """不含免费十连的总抽数：记录页的 TOTAL 和选卡池的菜单都用它。"""
+        return sum(pool.paid_pulls for pool in self.all_pools)
+
+    @property
     def special_total_six(self) -> int:
         return sum(pool.total_six_stars for pool in self.limited_pools)
 
@@ -735,7 +740,7 @@ async def _ef_gacha_history(
         await UniMessage.text(NO_RECORDS).send(reply_to=True)
         return
     if kind is None:
-        title, rows = kind_menu(kinds, suffix, gacha_data.total_pulls, new_count if update else None, own=own)
+        title, rows = kind_menu(kinds, suffix, gacha_data.paid_total, new_count if update else None, own=own)
         # 无文字兜底：按钮被拒时下面改画第一类，其他类在图后用文字列出
         if await send_buttons(title + (f"\n{plain(hint)}" if hint else ""), rows):
             logger.info(f"Endfield gacha: kinds offered {kinds}, {gacha_data.total_pulls} pulls, {new_count} new")

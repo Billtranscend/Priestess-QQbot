@@ -238,7 +238,7 @@ img { display: block; }
             <div class="code">
                 {# 抽数一律不含免费十连，免费十连单列 #}
                 {% set free_total = record.all_pools | sum(attribute='free_pulls') %}
-                TOTAL<b>{{ record.total_pulls - free_total }}<small>抽</small></b>
+                TOTAL<b>{{ record.paid_total }}<small>抽</small></b>
                 <div class="split">
                     <span>角色池<i>{{ record.char_pools | sum(attribute='paid_pulls') }}</i></span>
                     <span>武器池<i>{{ record.weapon_pools | sum(attribute='paid_pulls') }}</i></span>
