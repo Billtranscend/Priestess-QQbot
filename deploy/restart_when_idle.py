@@ -9,6 +9,8 @@
 夜间森空岛签到（北京时间 00:05 一轮签完两款游戏）从 00:00 到 00:50 同样等待，除非当晚两份签到结果都已在 00:05 之后写入：定时任务不留
 matcher 日志，只看 matcher 日志会在签到中途重启；00:05 之前那几分钟也等，因为跨过 00:05 才起来的话，当晚的签到任务就错过了。
 零点前的 token 预刷新（23:40 排定，按账号数提前开始）也不留日志，中途重启当晚就不再预刷新：23:39:30 到零点一律等待。
+其他定时任务（抽卡同步、战争回响、练度汇总、备份、图片补缺、小黑盒续登录、早上的活动通知、资源更新、卫戍榜统计、周一体检）
+各有一段保护时段（JOB_WINDOWS），这段时间里同样等待。
 连续两次检查空闲后重启，否则超时放弃。
 """
 
@@ -29,6 +31,20 @@ WARM_FROM = (23, 39, 30)  # 重启需要约 20 秒，给 23:40 的预刷新留�
 SIGN_AT = (0, 5)  # 00:05 开始一轮签两款游戏（plugins/skland_health 的 run_daily_sign）：这之后写入的结果才算当晚的
 SIGN_RESULTS = [Path(__file__).resolve().parents[1] / "cache" / "nonebot_plugin_skland" / name
                 for name in ("sign_result.json", "endfield_sign_result.json")]
+# 北京时间 [起, 止)，按实测起止加余量；起点比任务早一分钟，因为重启要约 20 秒。第三项是星期（0 为周一），None 为每天。
+JOB_WINDOWS = (
+    ((0, 29), (0, 50), None, "nightly gacha sync (00:30)"),
+    ((1, 7), (1, 20), None, "War Echoes collection and board recount (01:08, 01:15)"),
+    ((2, 9), (2, 15), None, "Arknights operator stats (02:10)"),
+    ((3, 49), (3, 55), None, "daily backup (03:50)"),
+    ((3, 59), (4, 20), 0, "weekly Skland health check (Mon 04:00)"),
+    ((4, 39), (4, 45), None, "image refill (04:40)"),
+    ((6, 9), (6, 12), None, "Heybox login renewal (06:10)"),
+    ((7, 59), (8, 5), None, "calendar notices held over the night (08:00)"),
+    ((8, 59), (9, 2), None, "upstream resource update (09:00)"),
+    ((10, 29), (10, 40), None, "stronghold board count (10:30)"),
+    ((18, 9), (18, 12), None, "Heybox login renewal (18:10)"),
+)
 # Alconna 指令（nonebot-plugin-skland 的指令全都是）开始处理时日志记为 "AlconnaMatcherMeta(...)"，
 # 结束时却记为 "AlconnaMatcher(...)"。
 STARTED = re.compile(r"Event will be handled by (\w*Matcher)(?:Meta)?(\(.*?\))\s*$")
@@ -106,13 +122,24 @@ def in_warm_window(now: datetime | None = None) -> bool:
     return (now.hour, now.minute, now.second) >= WARM_FROM
 
 
+def job_window(now: datetime | None = None) -> str | None:
+    """现在处于哪个定时任务的保护时段；都不在时为 None。"""
+    now = (now or datetime.now(BEIJING)).astimezone(BEIJING)
+    for (h0, m0), (h1, m1), weekday, job in JOB_WINDOWS:
+        if (weekday is None or now.weekday() == weekday) and (h0, m0) <= (now.hour, now.minute) < (h1, m1):
+            return f"{job}, {h0:02d}:{m0:02d}-{h1:02d}:{m1:02d} Beijing"
+    return None
+
+
 def window_reasons() -> list[str]:
-    """两段保护时段共用同一个时间，避免两次判断恰好跨过零点。"""
+    """各段保护时段共用同一个时间，避免几次判断恰好跨过零点。"""
     now = datetime.now(BEIJING)
     if in_warm_window(now):
         return ["token warm-up before the nightly sign (23:40-00:00 Beijing)"]
     if in_sign_window(now):
         return ["nightly Skland sign (00:00-00:50 Beijing) not finished"]
+    if job := job_window(now):
+        return [job]
     return []
 
 
