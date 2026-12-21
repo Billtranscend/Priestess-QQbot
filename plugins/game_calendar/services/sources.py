@@ -16,7 +16,7 @@ from nonebot.exception import MatcherException
 from plugins.shared import tell_superusers, write_json
 
 from ..api import endfield as api
-from ..schemas.endfield import Article, Bulletin, Failure, Snapshot, Version
+from ..schemas.endfield import Article, Failure, Snapshot, Version
 from . import official
 from .merge import OFFICIAL, merge, normalize
 
@@ -24,8 +24,6 @@ FAILED = "终末地日历：{source} 已连续 24 小时刷新失败，我会继
 CONFLICTS = "终末地日历：下面这些时间解包和 ef-cal 对不上，我先按解包显示："
 NAMES = {"official": OFFICIAL, "ef-cal": "ef-cal"}
 WHO = "Endfield calendar"
-MAX_ARTICLES = 10
-REFETCH = timedelta(hours=6)  # 官网可能原地改公告而不改发布时间
 _lock = asyncio.Lock()
 
 
@@ -40,58 +38,19 @@ def load(path: Path) -> Snapshot:
 
 
 class Incomplete(Exception):
-    """有公告没取到或解析不出：取到的照常用，这次刷新仍算失败。"""
+    """公告解析不完整，这次刷新仍算失败。"""
 
 
-async def _article(client: httpx.AsyncClient, news: Bulletin, now: datetime) -> Article | None:
-    try:
-        article = await api.article(client, news.cid)
-    except MatcherException:
-        raise
-    except Exception as e:
-        logger.warning(f"Endfield calendar article: {type(e).__name__}")
-        return None
-    article.displayTime, article.fetched = news.displayTime, now
-    return article
-
-
-def _cached(old: Article | None, news: Bulletin, now: datetime) -> bool:
-    """版本说明每次都重取；别的公告发布时间没变、取回来不久就用缓存。"""
-    return bool(old and old.displayTime == news.displayTime and not news.title.endswith(api.VERSION_SUFFIX)
-                and old.fetched and now - old.fetched < REFETCH)
-
-
-def _carry(articles: dict[str, Article], previous: dict[str, Article]) -> None:
-    """挤出新闻列表、但还有用的公告留下：版本说明，和它之后发的卡池公告（改期、补充）。"""
-    release = next((a for a in articles.values() if a.title.endswith(api.VERSION_SUFFIX)), None)
+def _carry(notices: dict[str, Article], previous: dict[str, Article]) -> None:
+    """挤出列表、但还有用的公告留下：版本说明，和它之后发的卡池公告（改期、补充）。"""
+    release = next((a for a in notices.values() if a.title.endswith(api.VERSION_SUFFIX)), None)
     if not release:
         release = next((a for a in previous.values() if a.title.endswith(api.VERSION_SUFFIX)), None)
         if release:
-            articles[release.cid] = release
+            notices[release.cid] = release
     for cid, old in previous.items():
-        if cid not in articles and release and old.displayTime > release.displayTime:
-            articles[cid] = old
-
-
-async def _articles(client: httpx.AsyncClient, previous: dict[str, Article],
-                    now: datetime) -> tuple[dict[str, Article], bool]:
-    """(公告, 是否有没取到的)。一篇失败不影响别的篇；没取到的留着旧的，下次再取。"""
-    articles, count, missed = {}, 0, False
-    for news in await api.bulletins(client):
-        old = previous.get(news.cid)
-        if _cached(old, news, now):
-            articles[news.cid] = old
-            continue
-        if count < MAX_ARTICLES:
-            count += 1
-            if article := await _article(client, news, now):
-                articles[news.cid] = article
-                continue
-            missed = True
-        if old:
-            articles[news.cid] = old
-    _carry(articles, previous)
-    return articles, missed
+        if cid not in notices and release and old.displayTime > release.displayTime:
+            notices[cid] = old
 
 
 def _version(article: Article, snapshot: Snapshot, data: dict) -> Version | None:
@@ -111,11 +70,11 @@ def _version(article: Article, snapshot: Snapshot, data: dict) -> Version | None
     return version
 
 
-def _parse(articles: dict[str, Article], snapshot: Snapshot, data: dict, now: datetime) -> bool:
-    """解析公告，返回是否完整。取到的公告总是存下，免得下次重取；版本说明解析不出时保留上一次的结果。"""
-    snapshot.articles = articles
+def _parse(notices: dict[str, Article], snapshot: Snapshot, data: dict, now: datetime) -> bool:
+    """解析公告，返回是否完整。取到的公告总是存下；版本说明解析不出时保留上一次的结果。"""
+    snapshot.notices = notices
     versions = snapshot.community.versions if snapshot.community else []
-    release = next((a for a in articles.values() if a.title.endswith(api.VERSION_SUFFIX)), None)
+    release = next((a for a in notices.values() if a.title.endswith(api.VERSION_SUFFIX)), None)
     version = _version(release, snapshot, data) if release else next(
         (v for v in versions if v.startsAt <= now and (not v.endsAt or now < v.endsAt)), None
     )
@@ -123,12 +82,12 @@ def _parse(articles: dict[str, Article], snapshot: Snapshot, data: dict, now: da
     if release and not events:
         return False
     if release and release.cid == snapshot.release and _worse(events, version, snapshot):
-        # 同一篇版本说明这次解析出的比上次少：多半是官网改了写法，先用上次的
+        # 同一篇版本说明这次解析出的比上次少：多半是公告改了写法，先用上次的
         logger.warning(f"Endfield calendar release notes parsed less than before")
         return False
     # 同一卡池的单独公告和版本说明只留一份，发布得晚的为准。列表里都是近期公告，卡池名字不会重复
     unique = {(e.pool, normalize(e.title), e.start): (release.displayTime, e) for e in events}
-    for article in articles.values():
+    for article in notices.values():
         if article is release:
             continue
         for event in official.pools(article, version, versions):
@@ -186,8 +145,9 @@ async def _refresh(client: httpx.AsyncClient, snapshot: Snapshot, data: dict, no
             if source == "ef-cal":
                 snapshot.community = await api.community(client, now)
             else:
-                articles, missed = await _articles(client, snapshot.articles, now)
-                if not _parse(articles, snapshot, data, now) or missed:
+                notices = {a.cid: a for a in await api.notices(client)}
+                _carry(notices, snapshot.notices)
+                if not _parse(notices, snapshot, data, now):
                     raise Incomplete
         except MatcherException:
             raise

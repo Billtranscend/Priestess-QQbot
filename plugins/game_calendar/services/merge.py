@@ -13,7 +13,7 @@ from ..schemas.endfield import Event, Snapshot, Version
 from .official import LEVEL, UPDATE
 
 AKE_SOURCE = "AKEData 游戏解包（版本 {version}）"
-OFFICIAL = "官网公告"
+OFFICIAL = "官方公告"
 COMMUNITY = "ef-cal.mogujun.icu"
 SOURCE_SEPARATOR = " · "
 CONFLICT = "{name} 的{field}时间：解包 {a:%m/%d %H:%M}，ef-cal {b:%m/%d %H:%M}"
@@ -75,7 +75,7 @@ class Entry:
 
 
 def maintenance(versions: list[Version]) -> list[tuple[datetime, datetime]]:
-    """停服维护的时段：官网写明的为准，其余按上一版结束到下一版开服推算。"""
+    """停服维护的时段：公告写明的为准，其余按上一版结束到下一版开服推算。"""
     stated = [(v.closedAt, v.startsAt) for v in versions if v.closedAt and v.closedAt < v.startsAt]
     gaps = list(stated)
     for version in versions:
@@ -120,9 +120,9 @@ def _differ(*moments: datetime | None) -> bool:
 
 def _time(entry: Entry, field: str, row: dict, gaps: list, alerts: dict[str, str] | None,
           now: datetime | None) -> datetime | None:
-    """官网写明的时间最准；官网只给相对写法、日期靠版本推算的，排在解包后面。
+    """公告写明的时间最准；公告只给相对写法、日期靠版本推算的，排在解包后面。
     维护时段只校正不可靠的时间：解包的开始常落在停服中（07:00），ef-cal 常写到开服；
-    官网写明的时间和解包的结束时间不动。已经过去的差异不再报告：私聊只为还没到的时间。"""
+    公告写明的时间和解包的结束时间不动。已经过去的差异不再报告：私聊只为还没到的时间。"""
     official = getattr(entry.official, field, None)
     raw = (entry.raw or {}).get(field)
     raw = _fit(raw, field, gaps) if field == "start" else raw

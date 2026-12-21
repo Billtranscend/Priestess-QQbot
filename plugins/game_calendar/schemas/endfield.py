@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, model_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, StrictInt, model_validator
 
 CN = timezone(timedelta(hours=8))
 
@@ -17,20 +17,35 @@ def _beijing(value: datetime) -> datetime:
 Moment = Annotated[AwareDatetime, AfterValidator(_beijing)]
 
 
-class Bulletin(BaseModel):
+class NoticeList(BaseModel):
+    # 逐条校验，避免一条坏数据拖累整次刷新。
+    entries: list[object] = Field(alias="list")
+
+
+class Aggregate(BaseModel):
+    code: StrictInt
+    data: NoticeList
+
+
+class NoticeBody(BaseModel):
+    html: str = ""
+
+
+class Notice(BaseModel):
+    cid: str = Field(pattern=r"^\d+$")
+    tab: str
+    header: str
+    startAt: int
+    displayType: Literal["rich_text", "picture"]
+    data: NoticeBody
+
+
+class Article(BaseModel):
     cid: str = Field(pattern=r"^\d+$")
     tab: str
     title: str = Field(min_length=1)
     displayTime: int
-
-
-class Detail(Bulletin):
-    data: str = Field(min_length=1)
-
-
-class Article(Bulletin):
     lines: list[str] = Field(min_length=1)
-    fetched: Moment | None = None
 
 
 class Version(BaseModel):
@@ -38,7 +53,7 @@ class Version(BaseModel):
     title: str
     startsAt: Moment
     endsAt: Moment | None
-    closedAt: Moment | None = None  # 官网写的本版开服前的停服时间
+    closedAt: Moment | None = None  # 公告写的本版开服前的停服时间
 
 
 class Event(BaseModel):
@@ -48,7 +63,7 @@ class Event(BaseModel):
     end: Moment | None = None
     permanent: bool = False
     until_maintenance: bool = False  # 结束写的是"维护前"/"版本期间"：日期是按版本结束推算的
-    estimated_start: bool = False  # 开始写的是"版本更新后"，而开服时间不是官网写明的
+    estimated_start: bool = False  # 开始写的是"版本更新后"，而开服时间不是公告写明的
     poolId: str | None = None
     poolKind: str | None = None
     up: list[str] = Field(default_factory=list)
@@ -86,7 +101,7 @@ class Failure(BaseModel):
 
 class Snapshot(BaseModel):
     community: Community | None = None
-    articles: dict[str, Article] = Field(default_factory=dict)
+    notices: dict[str, Article] = Field(default_factory=dict)
     official: list[Event] = Field(default_factory=list)
     version: Version | None = None
     failures: dict[str, Failure] = Field(default_factory=dict)
