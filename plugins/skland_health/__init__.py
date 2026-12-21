@@ -132,7 +132,7 @@ CHECKED_APPS = ("arknights", "endfield")
 GAP = 0.6  # 同一个 worker 两次请求之间的秒数
 # 体检同时检查的账号数。
 WORKERS = 5
-SIGN_WORKERS = 10  # 每个出口同时签到的账号数
+SIGN_WORKERS = 20  # 每个出口同时签到的账号数；请求速度由下面的 API_PER_MINUTE 封顶，账号多不会更快被拦
 # 森空岛的防火墙按来源地址统计发往 /api/v1 的全部请求，刷新不单独计：每分钟 347 个持续一分钟未遇拦截，
 # 一分钟内的第 353 个被拦。余下的每分钟约 50 个留给成员自己的指令：最忙的一分钟也只有几条指令。
 API_PER_MINUTE = 300
@@ -142,7 +142,7 @@ STUCK_BLOCKS = 3  # 连着被拦这么多次、中间没有一个请求得到答
 BEIJING = timezone(timedelta(hours=8))
 WARM_AT = (23, 40)
 WARM_UNTIL = (0, 4)
-WARM_WORKERS = 10  # 每个出口单次刷新慢到两秒也跟得上限速
+WARM_WORKERS = 20  # 每个出口同时刷新的账号数，刷新慢时也跟得上限速
 WARM_SLACK = 1.5  # 按名义用时的一倍半再加一次拦截的时长提前开始：森空岛在零点前变慢、中途被拦一次也刷得完
 SIGN_BLOCKED = "今晚的自动签到被森空岛的防火墙拦了 {blocks} 次，我已经放慢速度，并把没签上的重签了一遍。{left}"
 EXIT_DOWN = "今晚签到有 {n} 个额外出口连不上，这一轮只走了剩下的出口，签到照常，只是慢一些。"
