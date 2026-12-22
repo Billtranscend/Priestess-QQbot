@@ -46,6 +46,15 @@ _PREPARE = """async () => {
 }"""
 
 
+async def _emulate(page: Page, scale: float) -> None:
+    """让截图会话模拟的窗口和页面的一致。会话记着自己上次的尺寸，页面跳到别的目录时 Chromium 会照它重排。"""
+    session = getattr(page, "_screenshot_session", None)
+    if session is not None and page.viewport_size:
+        await session.send("Emulation.setDeviceMetricsOverride", {
+            **page.viewport_size, "mobile": False, "deviceScaleFactor": scale,
+        })
+
+
 async def _capture(page: Page, scale: float) -> bytes | None:
     size = await page.evaluate(_PREPARE)
     if not size:
@@ -56,10 +65,7 @@ async def _capture(page: Page, scale: float) -> bytes | None:
         session = page._screenshot_session = await page.context.new_cdp_session(page)
     viewport = page.viewport_size
     # 仅放大 clip 会使部分字体偏移。与 Playwright 一样在会话中模拟设备，避免二次放大。
-    if viewport:
-        await session.send("Emulation.setDeviceMetricsOverride", {
-            **viewport, "mobile": False, "deviceScaleFactor": scale,
-        })
+    await _emulate(page, scale)
     metrics = await session.send("Page.getLayoutMetrics")
     content = metrics["cssContentSize"]
     if content["width"] != size["width"] or content["height"] != size["height"]:
@@ -142,6 +148,7 @@ class _LocalPage:
                 _install_screenshot(self.page, scale)
             elif self.page.viewport_size != viewport:
                 await self.page.set_viewport_size(viewport)
+                await _emulate(self.page, scale)
             page = self.page
             self.uses += 1
             yield page

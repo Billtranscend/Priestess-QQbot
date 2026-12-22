@@ -13,8 +13,7 @@ from plugins import ark_theme
 
 from .data import AMIYA, MASTERY, PHASES, STATS, TRIGGER, version_label
 
-BODY_WIDTH = 1100
-WIDTH = BODY_WIDTH + 48
+WIDTH = 1100
 KICKER = "Rhodes Island · Operator File"
 ATTRIBUTES = "属性"
 TRUST = "{phase} Lv.{level} · 含满信赖加成"
@@ -121,7 +120,7 @@ h3 + .row { border-top: 0; }
 .pc i { display: block; height: 4px; margin-top: 3px; background: var(--ak-line); }
 .pc s { display: block; height: 4px; background: var(--ak-blue); }
 .hint { padding: 9px 18px; font-size: 13px; color: var(--ak-faint); border-top: 1px solid var(--ak-line); }
-""" % BODY_WIDTH
+""" % WIDTH
 
 
 def rich(text: str, colors: dict) -> str:
