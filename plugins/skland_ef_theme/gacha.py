@@ -1,38 +1,26 @@
-"""/zmd抽卡记录 和 /zmd抽卡记录更新：本项目的终末地抽卡页面。
-
-nonebot-plugin-skland 0.7.2 把页面换成了每次查询都同步、在浏览器里切成固定高度分页的版本。
-本项目保留成员熟悉的行为：
+"""/zmd抽卡记录 和 /zmd抽卡记录更新：终末地的抽卡页面。
 
   /zmd抽卡记录        显示已保存的记录（快，不请求游戏服务器）；
   /zmd抽卡记录更新    先拉取新的官方记录（读法和每晚的同步相同，plugins/skland_auto_gacha），再显示；
-  /zmd抽卡记录 武器池  只看一类卡池（限定池、武器池、其他卡池；选项 -k）；
+  /zmd抽卡记录 武器池  只看一类卡池（限定池、武器池、其他卡池）。
 
-用本地的终末地模板绘制（抽数里程碑的赠礼、免费十连、记录开始的日期）。只有数据访问方式跟随
-上游：记录属于某个角色（`character_id`），这个角色是成员的默认角色，或者用 -r 选的角色。
+页面上还有抽数里程碑的赠礼、免费十连和记录开始的日期。记录属于某个角色（`character_id`）：
+成员的默认角色，或者用「角色2」选的角色。
 
 一张图只放一类卡池：
   限定池和武器池     放得下就一列卡池，太高了就分成两列，再到三列，
                       三列仍放不下就分页（限定池 1/2、2/2 ……）；
-  其他卡池            常驻池（一次性的新手池放在它下面）以及以后出现的其他类型，
-                      每类一列，一张图三列。
+  其他卡池            常驻池，一次性的新手池放在它下面，只有一列。
 
 限定池包含所有可能出限定干员的卡池：限定寻访、辉光庆典（联合寻访）和重构寻访，最新的在前。
-限定寻访里当期 UP 干员算 UP；辉光庆典和重构寻访里每个限定干员都算 UP（plugins/skland_limited.py），
-卡池卡片和限定池的统计数字都是这样算。
-
-重构寻访（复刻卡池，卡池 id 为 "rerun_chr_..."）分组后单独一个列表，而不是算进常驻池。
-复刻武器池（"rerun_wpn_..."）同样从常驻池挪到武器池里。
+卡池怎么分类、保底怎么累计、什么算 UP、各个平均怎么算，都在 plugins/skland/services/gacha.py。
 “放得下”是指成图的像素高度（MAX_HEIGHT_PX）。各卡池的高度先在浏览器里测量：页面排好版但不绘制。
 
 记录一次只显示一类的一页，默认第一页。点图后的按钮翻页，也可以发 /zmd抽卡记录 武器池 第2页。
 不带参数的指令什么都不画：它回答记录里每一类卡池各一个按钮，
 另有一个拉取最新记录的按钮；选中的那一类会被画出来，其他类的按钮跟在下面。看别人的记录
 （/zmd抽卡记录 @群友）也一样，只是引用指令回复、没有拉取按钮；按钮里放不了真的 @，带一个编号认人
-（plugins.strict_command.code_for）。快捷指令按整句匹配、接不住后面的 @ 和编号，
-这两种写法由下面的 others_command 另接。
-
-上游的处理函数作为模块属性被替换（上游每次调用都会重新查找它），它的 `efgacha` 子指令找回了
-0.7.2 去掉的 `-u` 选项，并支持 -k 和 -p。
+（plugins.strict_command.code_for）。
 """
 
 from __future__ import annotations
@@ -41,45 +29,38 @@ import asyncio
 import contextlib
 import functools
 import time
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from nonebot import logger, on_command
-from nonebot.adapters import Bot, Event, Message
+from nonebot.adapters import Event, Message
 from nonebot.exception import MatcherException
-from nonebot.matcher import current_matcher
 from nonebot.params import CommandArg
-from playwright.async_api import TimeoutError as PageTimeout
-from nonebot_plugin_alconna import Args, At, Match, Option, UniMessage, command_manager
-from nonebot_plugin_alconna.consts import ALCONNA_RESULT
+from nonebot_plugin_alconna import UniMessage
+from nonebot_plugin_htmlrender import data_source
 from nonebot_plugin_orm import async_scoped_session
-from nonebot_plugin_skland import render
-from nonebot_plugin_skland.api import SklandAPI
-from nonebot_plugin_skland.commands import endfield as upstream_endfield
-from nonebot_plugin_skland.commands.selection import check_user_character
-from nonebot_plugin_skland.compact import open_html_page, template_to_html
-from nonebot_plugin_skland.config import TEMPLATES_DIR, config
-from nonebot_plugin_skland.data_source import ef_gacha_pool_data
-from nonebot_plugin_skland.db_handler import get_character_gacha_records
-from nonebot_plugin_skland.exception import SklandException
-from nonebot_plugin_skland.filters import format_timestamp_md
-from nonebot_plugin_skland.matcher import skland_command
-from nonebot_plugin_skland.model import SkUser
-from nonebot_plugin_skland.schemas.endfield.gacha.pool import EfGachaPoolInfo
-from nonebot_plugin_skland.schemas.endfield.gacha.statistics import EfGroupedGachaRecord
-from nonebot_plugin_skland.schemas import CRED
-from nonebot_plugin_skland.services.auth import CredentialState, refresh_credentials
-from nonebot_plugin_skland.services.gacha import group_ef_gacha_records
 from nonebot_plugin_user import UserSession, get_user
+from playwright.async_api import TimeoutError as PageTimeout
 from sqlalchemy import update as sql_update
 
-from plugins import ef_theme, skland_limited
+from plugins import ef_theme
 from plugins.quick_buttons import PAGE_COMMANDS, PAGE_POSITION, page_row, plain, send_buttons
 from plugins.shared import heybox_hint, heybox_hints_left
-from plugins.skland_pools import POOL_CONTENT_URL
-from plugins.strict_command import AT_TO_VIEW, CODE_EXPIRED, MENTION_NOT_SEEN, about_kind, about_member, code_for, member_of, member_or_number, typed_mention
+from plugins.skland import render
+from plugins.skland.api import SklandAPI
+from plugins.skland.errors import SklandException
+from plugins.skland.model import SkUser
+from plugins.skland.replies import OTHER_RESCAN, check_user_character
+from plugins.skland.schemas.account import CRED
+from plugins.skland.services.auth import CredentialState, refresh_credentials
+from plugins.skland.services.gacha import EF_SIX, EfPool, EfRecord, Pull, group_ef_gacha_records, mark_ups, read_pulls
+from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data
+from plugins.strict_command import PullsAsked, asks_pulls, code_for, pulls_asked, role_index, with_role
 
 LOCAL_DIR = Path(__file__).with_name("templates")
 TEMPLATE = "ef_gacha.html.jinja2"
@@ -90,117 +71,84 @@ SCALE = {1: 2.5, 2: 2.0, 3: 1.5}
 # 发送的图片最大高度，按绘制后的像素算。WebP 每边上限 16383 像素；卡池很多的成员的页面
 # 几周来都差不多这么高，发到 QQ 没问题。
 MAX_HEIGHT_PX = 15000
-# 其他卡池那张图的各列，每列是叠放其中的 (类型, 标题) 列表；这里没列出的类型，以它的卡池名单独一列。
-OTHER_COLUMNS = ((("standard", "常驻池"), ("beginner", "新手池")),)
 CN = timezone(timedelta(hours=8))
-PAGE_HELP = "查看该类卡池的第几页"
 NO_RECORDS = "暂无抽卡记录，请先发送 /zmd抽卡记录更新 拉取数据"
 OTHER_NO_RECORDS = "对方还没有保存的终末地抽卡记录"
+NONE_FETCHED = "已拉取，暂时没有抽卡记录"
 NO_TOKEN = "这个角色所属的森空岛账号没有保存登录凭证，无法拉取抽卡记录。请重新发送 /skl绑定 扫码"
 FETCHED = "已拉取最新记录，新增 {} 条"
 SYNC_FAILED = "抽卡记录拉取失败，请稍后再试。如果一直失败，可能是登录凭证过期了，重新发送 /skl绑定 扫码即可"
 
 
-# ── 上游没有数据的模板值 ───────────────────────────
+# ── 卡池卡片上的各行 ─────────────────────────────────────────────
+
+FIVE = 5
 
 
-def _gift_rules() -> dict:
+def _gift_rules() -> dict[str, list[dict]]:
     """卡池 id -> 里程碑赠礼，来自 wiki 索引（plugins.endfield_wiki.data.build_gacha_gifts）。"""
     with contextlib.suppress(Exception):
-        from plugins import endfield_wiki
+        from plugins import endfield_wiki  # 用到时才导入：不依赖插件的加载顺序
 
         loaded = endfield_wiki._resolver()
         return ((loaded[0] if loaded else {}).get("calendar") or {}).get("gifts") or {}
     return {}
 
 
-def gacha_extras(record) -> dict:
-    """每个卡池的赠礼，以及记录从哪里开始。
-
-    ef_gifts：{卡池 id: {n: [赠礼]}}：该卡池第 n 次付费抽卡触发的赠礼。
-    """
-    rules = _gift_rules()
-    gifts: dict[str, dict[int, list]] = {}
-    first, imported = None, 0
-    for pool in record.all_pools:
-        for group in pool.records:
-            first = group.gacha_ts if first is None else min(first, group.gacha_ts)
-            imported += sum(1 for pull in group.pulls if pull.seq_id < 0)  # 由 heybox_import 重建的行
-        paid = pool.paid_pulls
-        for rule in rules.get(pool.pool_id, []):
-            at, n = rule["at"], 0
-            while at <= paid:
-                gifts.setdefault(pool.pool_id, {}).setdefault(at, []).append({**rule["items"][n % len(rule["items"])], "at": at})
-                if not rule["every"]:
-                    break
-                at, n = at + rule["every"], n + 1
-    return {
-        "ef_gifts": gifts,
-        "ef_since": datetime.fromtimestamp(first, CN).strftime("%Y-%m-%d") if first else "",
-        "ef_imported": imported,
-    }
+def gifts_of(rules: list[dict], paid: int) -> dict[int, list[dict]]:
+    """第几个付费抽触发了哪些赠礼。隔一段抽数就送一次的，轮流给出各项。"""
+    gifts: dict[int, list[dict]] = defaultdict(list)
+    for rule in rules:
+        step = rule["every"] or paid + 1  # 只送一次的是 0：一步就跨到最后面
+        for n, at in enumerate(range(rule["at"], paid + 1, step)):
+            gifts[at].append({**rule["items"][n % len(rule["items"])], "at": at})
+    return gifts
 
 
-# ── 记录：上游的分组，加以修正 ─────────────────────────
+@dataclass(slots=True)
+class Row:
+    """卡片上的一行：一个六星，一次没出六星的免费十连（没有 pull），或者一件赠礼。"""
+
+    ts: int
+    pull: Pull | None = None
+    gift: dict | None = None
+    free: bool = False
+    count: int = 0  # 这个六星用了多少抽；免费十连不算抽数
+    fives: list[tuple[str, int]] = field(default_factory=list)  # 这一段里的（五星，个数），按 id 排
+    sixes: int = 1  # 同一次十连里出了几个六星
+    last: bool = True  # 是其中最后出的：图上在最上面，“十连 N 金”标在它头上
 
 
-class Record(EfGroupedGachaRecord):
-    """上游分好组的记录（重构寻访已单独成组），限定池的统计改为三类合在一起。"""
-
-    # 限定池的统计数字：限定寻访、辉光庆典和重构寻访合在一起；共享的小保底沿用上游的（只算限定寻访）
-
-    @property
-    def limited_pools(self) -> list[EfGachaPoolInfo]:
-        return sorted(self.special_pools + self.joint_pools + self.rerun_pools, key=_newest, reverse=True)
-
-    @property
-    def paid_total(self) -> int:
-        """不含免费十连的总抽数：记录页的 TOTAL 和选卡池的菜单都用它。"""
-        return sum(pool.paid_pulls for pool in self.all_pools)
-
-    @property
-    def special_total_six(self) -> int:
-        return sum(pool.total_six_stars for pool in self.limited_pools)
-
-    @property
-    def special_total_spook(self) -> int:
-        return sum(pool.total_six_spook or 0 for pool in self.limited_pools)  # 不知道 UP 的卡池（None）不计歪
-
-    @property
-    def special_up_avg(self) -> float | None:
-        return skland_limited.up_avg(self.special_pools, self.joint_pools + self.rerun_pools)
-
-    # 武器池：沿用 0.7.2 的算法和属性名（模板在用），见 skland_limited
-
-    @property
-    def weapon_total_spook(self) -> int:
-        return sum(p.total_six_stars - skland_limited.up_count([p]) for p in self.weapon_pools)
-
-    @property
-    def weapon_up_count(self) -> int:
-        return skland_limited.up_count(self.weapon_pools)
-
-    @property
-    def weapon_up_avg(self) -> float:
-        return skland_limited.weapon_up_avg(self.weapon_pools)
-
-    @property
-    def weapon_pity(self) -> int:
-        return skland_limited.weapon_pity(self.weapon_pools)
-
-    @property
-    def rerun_pity(self) -> int:
-        """重构寻访的 80 抽保底，像限定寻访一样在它的各个卡池之间继承。"""
-        return skland_limited.pity(self.rerun_pools)
+def _free_rows(ts: int, pulls: list[Pull]) -> list[Row]:
+    """一次免费十连：有几个六星就有几行，五星都记在第一行。"""
+    fives = sorted(Counter(pull.item_id for pull in pulls if pull.rarity == FIVE).items())
+    sixes = [pull for pull in pulls if pull.rarity == EF_SIX] or [None]
+    return [
+        Row(ts, pull, free=True, fives=[] if n else fives, sixes=len(sixes), last=pull is sixes[-1])
+        for n, pull in enumerate(sixes)
+    ]
 
 
-def _newest(pool) -> int:
-    return max((group.gacha_ts for group in pool.records), default=0)
-
-
-def regroup(grouped: EfGroupedGachaRecord) -> Record:
-    """上游的分组换成 Record（同样的各组卡池）。"""
-    return Record(**{name: list(getattr(grouped, name)) for name in type(grouped).model_fields})
+def rows_of(pool: EfPool, gifts: dict[int, list[dict]]) -> list[Row]:
+    """卡片上的各行，从早到晚。抽数从上一个付费抽出的六星之后数起，只数这个卡池里的。"""
+    rows, fives, count, paid = [], Counter(), 0, 0
+    for ts, group in groupby(pool.pulls, key=lambda pull: pull.ts):
+        pulls = list(group)
+        if free := [pull for pull in pulls if pull.is_free]:
+            rows += _free_rows(ts, free)
+        sixes = [pull for pull in pulls if pull.rarity == EF_SIX and not pull.is_free]
+        for pull in pulls:
+            if pull.is_free:
+                continue
+            count, paid = count + 1, paid + 1
+            if pull.rarity == FIVE:
+                fives[pull.item_id] += 1
+            elif pull.rarity == EF_SIX:
+                last = pull is sixes[-1]
+                rows.append(Row(ts, pull, count=count, fives=sorted(fives.items()), sixes=len(sixes), last=last))
+                count, fives = 0, Counter()
+            rows += [Row(ts, gift=gift) for gift in gifts.get(paid, ())]
+    return rows
 
 
 # ── 图片 ───────────────────────────────────────────────────────
@@ -221,7 +169,7 @@ class Column:
 class Sheet:
     """一张图。"""
 
-    kind: str  # "special" | "weapon" | "other"
+    kind: str  # 明日方舟按它找统计数字（plugins/skland_ark_gacha/page.py）
     title: str
     columns: list[Column]
     tiles: tuple[str, ...] = ()
@@ -250,13 +198,6 @@ class Sheet:
         return PAGE_PADDING
 
 
-def _kind(pool) -> str:
-    """武器按实际抽到的归类，所有能出限定干员的卡池都算限定池；其余用上游的分类。"""
-    if pool.pool_type == "weapon":
-        return "weapon"
-    return "special" if skland_limited.is_limited(pool) else pool.pool_category
-
-
 def _split(heights: list[float], columns: int) -> list[list[int]]:
     """把连续的卡池分成 `columns` 段，让最高的一段尽可能矮。"""
     def runs(cap: float) -> list[list[int]]:
@@ -276,7 +217,9 @@ def _split(heights: list[float], columns: int) -> list[list[int]]:
     return runs(high)
 
 
-def arrange(heights: list[float], chrome: float, counts: tuple[int, ...] = tuple(range(1, MAX_COLUMNS + 1))) -> list[list[list[int]]]:
+def arrange(
+    heights: list[float], chrome: float, counts: tuple[int, ...] = tuple(range(1, MAX_COLUMNS + 1)),
+) -> list[list[list[int]]]:
     """一类卡池的：图片 -> 列 -> 卡池编号。
 
     `heights`：各卡池卡片的高度（CSS 像素），按显示顺序；`chrome`：页面上其他所有部分。
@@ -299,23 +242,24 @@ def arrange(heights: list[float], chrome: float, counts: tuple[int, ...] = tuple
     return [runs[i : i + MAX_COLUMNS] for i in range(0, len(runs), MAX_COLUMNS)]
 
 
-def _templates(record, sheet: Sheet, *, avatar_url: str, nickname: str, role_id: str, extras: dict) -> dict:
+def _templates(
+    record: EfRecord, sheet: Sheet, *, avatar_url: str, nickname: str, role_id: str,
+    gifts: dict[str, dict[int, list[dict]]],
+) -> dict[str, Any]:
     return {
         "avatar_url": avatar_url,
+        "nickname": nickname,
+        "role_id": role_id,
         "record": record,
-        "character": SimpleNamespace(nickname=nickname, role_id=role_id),
         "view": sheet,
+        "rows": lambda pool: rows_of(pool, gifts.get(pool.pool_id, {})),
         "ef_fonts": ef_theme.fonts_css(),
-        **extras,
     }
 
 
-# 干员和武器图片来自 AKEData：新版本上线当天它就有新图，而插件自己的来源（endfieldtools.dev）
-# 在 1.6 上线当天对祀和玉中身还返回 404。地址用资料库的拼法，和资料卡始终一致。
-
-
 def item_icon(item_id: str) -> str:
-    """干员（chr_…）或武器（wpn_…）的图片；武器的图片名取自 wiki 索引（有几个和 id 不同）。"""
+    """干员（chr_…）或武器（wpn_…）的图片，地址用资料库的拼法，和资料卡始终一致。图来自 AKEData，新版本上线当天就有。
+    武器的图片名取自 wiki 索引（有几个和 id 不同）。"""
     from plugins import endfield_wiki  # 用到时才导入：不依赖插件的加载顺序
     from plugins.endfield_wiki import data as wiki_data
 
@@ -384,13 +328,13 @@ async def weapon_banner(client, pool_id: str, up6_banner: str) -> Path:
     return cached
 
 
-async def _pool_art(pools, server_id: str) -> None:
+async def _pool_art(pools: list[EfPool], server_id: str) -> None:
     """为没有横幅图的武器池填好 POOL_ART。"""
     import base64
 
     import httpx
 
-    wanted = [p for p in pools if not p.up6_img and p.pool_type == "weapon" and p.pool_id not in POOL_ART]
+    wanted = [pool for pool in pools if not pool.banner and pool.pool_id not in POOL_ART]
     if not wanted:
         return
     folder = _art_dir()
@@ -398,14 +342,17 @@ async def _pool_art(pools, server_id: str) -> None:
         for pool in wanted:
             cached = folder / f"{pool.pool_id}.webp"
             if not cached.exists():
-                response = await client.get(POOL_CONTENT_URL, params={"pool_id": pool.pool_id, "server_id": server_id, "lang": "zh-cn"})
+                params = {"pool_id": pool.pool_id, "server_id": server_id, "lang": "zh-cn"}
+                response = await client.get(POOL_CONTENT_URL, params=params)
                 data = (response.json().get("data") or {}).get("pool") or {}
                 if data.get("up6_image"):
-                    pool.up6_img = data["up6_image"]  # 卡池表生成之后才公布的
+                    pool.banner = data["up6_image"]  # 卡池表生成之后才公布的
                     continue
-                if not data.get("up6_banner"):
+                known = ef_gacha_pool_data.get_pool(pool.pool_id)  # 卡池页不认识已经结束的卡池
+                weapon = data.get("up6_banner") or (known.up6_banner if known else "")
+                if not weapon:
                     continue
-                await weapon_banner(client, pool.pool_id, data["up6_banner"])
+                await weapon_banner(client, pool.pool_id, weapon)
             POOL_ART[pool.pool_id] = "data:image/webp;base64," + base64.b64encode(cached.read_bytes()).decode()
 
 
@@ -413,7 +360,15 @@ def pool_art(pool_id: str) -> str:
     return POOL_ART.get(pool_id, "")
 
 
-FILTERS = {"format_timestamp_md": format_timestamp_md, "ef_charId_to_avatarUrl": item_icon, "ef_pool_art": pool_art}
+def month_day(ts: int) -> str:
+    return datetime.fromtimestamp(ts, CN).strftime("%m-%d")
+
+
+def day(ts: int) -> str:
+    return datetime.fromtimestamp(ts, CN).strftime("%Y-%m-%d")
+
+
+FILTERS = {"month_day": month_day, "day": day, "item_icon": item_icon, "pool_art": pool_art}
 _MEASURE = """async () => {
   await document.fonts.ready;
   const pools = [...document.querySelectorAll('.pool')].map(e => e.getBoundingClientRect().height);
@@ -421,109 +376,82 @@ _MEASURE = """async () => {
 }"""
 
 
-async def measure(record, sheet: Sheet, **context) -> tuple[list[float], float]:
+async def measure(record: EfRecord, sheet: Sheet, **context: Any) -> tuple[list[float], float]:
     """（每个卡池卡片的高度，页面其余部分的高度），所有卡池放在同一列时测量。"""
-    html = await template_to_html(str(LOCAL_DIR), TEMPLATE, filters=FILTERS, **_templates(record, sheet, **context))
-    viewport = {"width": sheet.page_width, "height": 1}
-    async with open_html_page(html, template_path=LOCAL_DIR.as_uri(), wait_until="domcontentloaded", device_scale_factor=1, viewport=viewport, base_url=TEMPLATES_DIR.as_uri()) as page:
+    html = render.fill(LOCAL_DIR, TEMPLATE, FILTERS, **_templates(record, sheet, **context))
+    async with data_source.get_new_page(1, viewport={"width": sheet.page_width, "height": 1}) as page:
+        await page.goto(LOCAL_DIR.as_uri())
+        await page.set_content(html, wait_until="domcontentloaded")
         sizes = await page.evaluate(_MEASURE)
     heights = [float(h) for h in sizes["pools"]]
     return heights, float(sizes["total"]) - sum(heights) - COLUMN_GAP * max(0, len(heights) - 1)
 
 
-# 按高度排版的两类：(类型, 图片标题, 统计块)；其余类型都放进 OTHER_TITLE 那几张图
-MEASURED = (("special", "限定池", ("special",)), ("weapon", "武器池", ("weapon", "arsenal")))
-OTHER_TITLE = "其他卡池"
+LIMITED, WEAPONS, OTHERS = KINDS = ("限定池", "武器池", "其他卡池")  # 图片的标题，也是指令后面能写的卡池类型
+TILES = {LIMITED: ("special",), WEAPONS: ("weapon", "arsenal")}  # 按高度排版的两类，各有哪些统计块
 
 
-def _by_kind(record, begin: int | None, limit: int | None) -> dict[str, list]:
-    """类型 -> 卡池，按显示顺序。"""
-    by_kind: dict[str, list] = {}
-    for pool in record.all_pools:
-        by_kind.setdefault(_kind(pool), []).append(pool)
-    if "special" in by_kind:  # 限定寻访、辉光庆典和重构寻访来自三个列表
-        by_kind["special"].sort(key=_newest, reverse=True)
-    if begin is not None or limit is not None:  # -b / -l 仍然按每类分别数卡池
-        by_kind = {kind: pools[begin or 0 : limit] for kind, pools in by_kind.items()}
-    return by_kind
+def _by_kind(record: EfRecord) -> dict[str, list[EfPool]]:
+    """图片的标题 -> 这类卡池，按显示顺序；没抽过的种类不在里面。"""
+    kinds = {LIMITED: record.limited, WEAPONS: record.weapon, OTHERS: [*record.standard, *record.beginner]}
+    return {title: pools for title, pools in kinds.items() if pools}
 
 
-def kinds_of(record, *, begin: int | None = None, limit: int | None = None) -> list[str]:
-    """记录里有的卡池类型（图片的标题），按显示顺序；和 plan 画出的一样，但不用浏览器。"""
-    by_kind = _by_kind(record, begin, limit)
-    kinds = [title for kind, title, _ in MEASURED if by_kind.pop(kind, None)]
-    return kinds + [OTHER_TITLE] if any(by_kind.values()) else kinds
+def kinds_of(record: EfRecord) -> list[str]:
+    """记录里有哪几类卡池（图片的标题），按显示顺序。"""
+    return list(_by_kind(record))
 
 
-async def _measured_sheets(record, kind: str, title: str, tiles: tuple[str, ...], pools: list, **context) -> list[Sheet]:
-    """限定池或武器池：先在浏览器里量出各卡池的高度，再分列、分图。"""
+def _other_sheet(record: EfRecord) -> Sheet:
+    """常驻池，新手池放在它下面。"""
+    sections = {"standard": Section("常驻池", record.standard), "beginner": Section("新手池", record.beginner)}
+    sections = {tile: section for tile, section in sections.items() if section.pools}
+    return Sheet(OTHERS, OTHERS, [Column(list(sections.values()))], tuple(sections))
+
+
+async def plan(record: EfRecord, kind: str, **context: Any) -> list[Sheet]:
+    """这一类卡池的图；没抽过这一类时是空的。限定池和武器池先在浏览器里量出各卡池的高度，再分列、分图。"""
+    pools = _by_kind(record).get(kind)
+    if not pools:
+        return []
+    if kind == OTHERS:
+        return [_other_sheet(record)]
+    tiles, one_column = TILES[kind], [[list(range(len(pools)))]]
     try:
-        heights, chrome = await measure(record, Sheet(kind, title, [Column([Section(title, pools)])], tiles), **context)
-        pictures = arrange(heights, chrome) if len(heights) == len(pools) else [[list(range(len(pools)))]]
+        heights, chrome = await measure(record, Sheet(kind, kind, [Column([Section(kind, pools)])], tiles), **context)
+        pictures = arrange(heights, chrome) if len(heights) == len(pools) else one_column
     except Exception as e:  # 一列很高也仍然是一张正确的图
         logger.warning(f"Endfield gacha page: layout not measured ({type(e).__name__}: {e})")
-        pictures = [[list(range(len(pools)))]]
+        pictures = one_column
     sheets = []
     for n, runs in enumerate(pictures, 1):
-        columns = [Column([Section(title if not i else f"{title} 续", [pools[j] for j in run])]) for i, run in enumerate(runs)]
+        columns = [
+            Column([Section(kind if not i else f"{kind} 续", [pools[j] for j in run])]) for i, run in enumerate(runs)]
         several = len(pictures) > 1  # 这种情况下每张图都按三列定尺寸，最后一张也是
-        sheets.append(Sheet(kind, title, columns, tiles if n == 1 else (), f"{n}/{len(pictures)}" if several else "", SCALE[MAX_COLUMNS] if several else 0.0))
+        sheets.append(Sheet(
+            kind, kind, columns, tiles if n == 1 else (), f"{n}/{len(pictures)}" if several else "",
+            SCALE[MAX_COLUMNS] if several else 0.0))
     return sheets
 
 
-def _other_sheets(by_kind: dict[str, list]) -> list[Sheet]:
-    """其余类型：OTHER_COLUMNS 里的叠成一列，其他每类一列，一张图三列。"""
-    others: list[tuple[tuple[str, ...], Column]] = []  # (列里的类型, 列)
-    for stacked in OTHER_COLUMNS:
-        sections = [(kind, Section(title, by_kind.pop(kind))) for kind, title in stacked if by_kind.get(kind)]
-        if sections:
-            others.append((tuple(kind for kind, _ in sections), Column([section for _, section in sections])))
-    others += [((), Column([Section(pools[0].pool_name, pools)])) for pools in by_kind.values() if pools]
-    groups = [others[i : i + MAX_COLUMNS] for i in range(0, len(others), MAX_COLUMNS)]
-    return [
-        Sheet("other", OTHER_TITLE, [column for _, column in group], tuple(kind for kinds, _ in group for kind in kinds), f"{n}/{len(groups)}" if len(groups) > 1 else "")
-        for n, group in enumerate(groups, 1)
-    ]
-
-
-async def plan(record, *, begin: int | None = None, limit: int | None = None, kind: str | None = None, **context) -> list[Sheet]:
-    """这份记录的图片，按发送顺序排列；给了 `kind`（图片标题）时只排那一类，也只测量那一类。"""
-    by_kind = _by_kind(record, begin, limit)
-    sheets: list[Sheet] = []
-    for key, title, tiles in MEASURED:
-        pools = by_kind.pop(key, [])
-        if pools and kind in (None, title):
-            sheets += await _measured_sheets(record, key, title, tiles, pools, **context)
-    return sheets + _other_sheets(by_kind) if kind in (None, OTHER_TITLE) else sheets
-
-
-async def render_sheet(record, sheet: Sheet, **context) -> bytes:
-    # render.template_to_pic 在调用时才查找：skland_compact_images 会把图片转成 WebP。
+async def render_sheet(record: EfRecord, sheet: Sheet, **context: Any) -> bytes:
     return await render.template_to_pic(
-        template_path=str(LOCAL_DIR),
-        template_name=TEMPLATE,
-        templates=_templates(record, sheet, **context),
-        filters=FILTERS,
-        pages={"viewport": {"width": sheet.page_width, "height": 1}, "base_url": TEMPLATES_DIR.as_uri()},
-        device_scale_factor=sheet.scale,
-        screenshot_timeout=config.render_timeout,
-    )
+        LOCAL_DIR, TEMPLATE, width=sheet.page_width, scale=sheet.scale, filters=FILTERS, long_page=True,
+        **_templates(record, sheet, **context))
 
 
 async def render_one(
-    record: Record, *, kind: str, page: int | None, avatar_url: str, nickname: str, role_id: str,
-    begin: int | None = None, limit: int | None = None,
+    record: EfRecord, *, kind: str, page: int | None, avatar_url: str, nickname: str, role_id: str,
 ) -> tuple[Sheet, bytes, int, int] | None:
     """量完这一类卡池才能确定页数，只渲染所选页，返回排版、图片、实际页码和总页数。"""
     try:
-        extras = gacha_extras(record)
-    except MatcherException:
-        raise
-    except Exception as e:  # 页面照样渲染，只是没有那些标记
-        logger.warning(f"Endfield gacha page: extras unavailable: {type(e).__name__}")
-        extras = {"ef_gifts": {}, "ef_since": "", "ef_imported": 0}
-    context = {"avatar_url": avatar_url, "nickname": nickname, "role_id": role_id, "extras": extras}
-    sheets = await plan(record, begin=begin, limit=limit, kind=kind, **context)
+        rules = _gift_rules()
+        gifts = {pool.pool_id: gifts_of(rules.get(pool.pool_id, []), pool.paid) for pool in record.pools}
+    except Exception as e:  # 页面照样渲染，只是没有赠礼那几行
+        logger.warning(f"Endfield gacha page: gifts unavailable: {type(e).__name__}")
+        gifts = {}
+    context = {"avatar_url": avatar_url, "nickname": nickname, "role_id": role_id, "gifts": gifts}
+    sheets = await plan(record, kind, **context)
     if not sheets:
         return None
     total = len(sheets)
@@ -535,71 +463,45 @@ async def render_one(
 # ── 指令 ────────────────────────────────────────────────────────
 
 
-def _update_requested() -> bool:
-    matcher = current_matcher.get(None)
-    result = getattr(matcher.state.get(ALCONNA_RESULT), "result", None) if matcher else None
-    return bool(result and result.find("efgacha.update"))
-
-
-KINDS = (*(title for _, title, _ in MEASURED), OTHER_TITLE)  # 图片的标题，也是 -k 接受的值
-
-
-def _kind_requested() -> str | None:
-    matcher = current_matcher.get(None)
-    result = getattr(matcher.state.get(ALCONNA_RESULT), "result", None) if matcher else None
-    value = result.query("efgacha.kind.kind") if result else None
-    return str(value) if value else None
-
-
-def _page_requested() -> int | None:
-    matcher = current_matcher.get(None)
-    result = getattr(matcher.state.get(ALCONNA_RESULT), "result", None) if matcher else None
-    value = result.query("efgacha.page.page") if result else None
-    return int(value) if value is not None else None
-
-
 def kind_menu(
     kinds: list[str], suffix: str, total: int, fetched: int | None = None, *, own: bool = True
 ) -> tuple[str, list[list[tuple[str, str]]]]:
     """还没画任何东西之前给成员的选项：记录里每类卡池一个按钮，外加一个拉取最新记录的按钮，
     刚拉取过时（`fetched` 是新增的记录数）和看群友的记录时（只有本人能拉取）除外。
     `suffix`：按钮指令的结尾，自己的是角色序号，群友的是编号（见 strict_command.code_for）。"""
-    title = f"**抽卡记录** {FETCHED.format(fetched)}。选一个卡池查看" if fetched is not None else f"**抽卡记录** 共 {total} 抽，选一个卡池查看"
+    said = f"{FETCHED.format(fetched)}。" if fetched is not None else f"共 {total} 抽，"
     rows = [[(kind, f"/zmd抽卡记录 {kind}{suffix}") for kind in kinds]]
     if fetched is None and own:
         rows.append([("拉取最新记录", f"/zmd抽卡记录更新{suffix}")])
-    return title, rows
+    return f"**抽卡记录** {said}选一个卡池查看", rows
 
 
-async def _pool_marks(gacha_data, server_id: str) -> None:
-    """有 UP 的卡池的 UP 干员 / 武器：先查本地表，查不到再问游戏的 API。"""
-    pools = gacha_data.special_pools + gacha_data.joint_pools + gacha_data.weapon_pools + gacha_data.rerun_pools
-    for pool in pools:
-        local_pool = ef_gacha_pool_data.get_pool(pool.pool_id)
-        if local_pool:
-            pool.up_six_chars = local_pool.up_six_char_ids
-            pool.up6_img = local_pool.up6_image or local_pool.rotate_image
-            pool.up6_name = local_pool.up_six_display_name
-            continue
-        try:
-            content = await SklandAPI.get_ef_gacha_content(pool.pool_id, server_id)
-            pool.up_six_chars = content.pool.up_six_char_ids
-            pool.up6_img = content.pool.up6_image or content.pool.rotate_image
-            pool.up6_name = content.pool.up_six_display_name
-        except Exception as e:
-            logger.warning(f"Endfield pool metadata unavailable: {type(e).__name__}")
+async def _fill_pools(record: EfRecord, server_id: str) -> None:
+    """各卡池的横幅图和 UP。卡池表里还没有的卡池，去问游戏的卡池页。"""
+    for pool in (*record.limited, *record.weapon):
+        content = ef_gacha_pool_data.get_pool(pool.pool_id)
+        if content is None:
+            try:
+                content = (await SklandAPI.get_ef_gacha_content(pool.pool_id, server_id)).pool
+            except Exception as e:
+                logger.warning(f"Endfield pool metadata unavailable: {type(e).__name__}")
+                continue
+            pool.up_six = content.up_six_char_ids
+        pool.banner = content.up6_image or content.rotate_image
+    mark_ups(record)
     try:
-        await _pool_art(pools, server_id)
+        await _pool_art(record.weapon, server_id)
     except Exception as e:  # 卡片画出来没有横幅图
         logger.warning(f"Endfield pool art unavailable: {type(e).__name__}")
 
 
-async def ef_gacha_history_handler(user_session: UserSession, *args, **kwargs) -> None:
-    """出图或发送意外出错时，至少告诉成员没成功（不能一声不响）。森空岛的错误照旧交给上游；
-    截图超时由 skland_compact_images 说过了，这里不再重复。"""
+async def show(
+    user_session: UserSession, session: async_scoped_session, asked: PullsAsked, *, update: bool = False,
+) -> None:
+    """出图或发送意外出错时，至少告诉成员没成功（不能一声不响）。截图超时由 plugins/skland/render.py 说过了，这里不再重复。"""
     try:
-        await _ef_gacha_history(user_session, *args, **kwargs)
-    except (MatcherException, SklandException, PageTimeout):
+        await _show(user_session, session, asked, update=update)
+    except (MatcherException, PageTimeout):
         raise
     except Exception as e:
         logger.warning(f"Endfield gacha page failed: {type(e).__name__}")
@@ -627,12 +529,16 @@ async def _avatar_of(role_card, key: tuple[int, str], fresh: bool = False) -> tu
     return avatar_url, created
 
 
-async def _role_card(session, credentials: CredentialState, account: tuple[int, int], remote_user_id: str, role_id: str, server_id: str, character_id: int) -> tuple[str, float | None]:
+async def _role_card(
+    session, credentials: CredentialState, account: tuple[int, int], remote_user_id: str, role_id: str,
+    server_id: str, character_id: int,
+) -> tuple[str, float | None]:
     """（头像，建号时间），取自森空岛的角色卡，建号时间记下来；令牌刷新过就存回去。取不到时为（""，None）。"""
 
     @refresh_credentials
     async def card(state: CredentialState):
-        return await SklandAPI.endfield_card(CRED(cred=state.cred, token=state.cred_token), user_id=remote_user_id, role_id=role_id, server_id=server_id)
+        return await SklandAPI.endfield_card(
+            CRED(cred=state.cred, token=state.cred_token), user_id=remote_user_id, role_id=role_id, server_id=server_id)
 
     original = (credentials.cred, credentials.cred_token)
     avatar_url, created = "", None
@@ -659,25 +565,34 @@ async def _role_card(session, credentials: CredentialState, account: tuple[int, 
     return avatar_url, created
 
 
-async def _ef_gacha_history(
-    user_session: UserSession,
-    session: async_scoped_session,
-    begin: Match[int],
-    limit: Match[int],
-    target: Match[At | int],
-    bot: Bot,
-    *,
-    role_index: int | None = None,
-    kind: str | None = None,
-    page: int | None = None,
-) -> None:
-    update = _update_requested()
-    if target.available and not isinstance(target.result, At):  # 号码（/skland efgacha 12345）：只认 @，也不为随手写的号码建成员
-        await UniMessage.text(AT_TO_VIEW).send(reply_to=True)
-        return
+async def _pull_new(owner_id: int, role: SimpleNamespace, access_token: str | None) -> int | None:
+    """拉取并保存这个角色的新记录，返回新增的条数；拉取不了时（原因已经告诉成员）返回 None。"""
+    if not access_token:
+        await UniMessage(NO_TOKEN).send(at_sender=True)
+        return None
+    from plugins import heybox_import, skland_auto_gacha  # 用到时才导入：不依赖插件的加载顺序
+
+    try:
+        added = await skland_auto_gacha.sync_role(owner_id, role, access_token)
+    except SklandException as e:
+        logger.warning(f"Endfield gacha update failed: {type(e).__name__}")
+        await UniMessage(SYNC_FAILED).send(at_sender=True)
+        return None
+    if isinstance(added, str):  # 拉取期间解绑了，或者换了绑定
+        logger.warning(f"Endfield gacha update not saved: {added}")
+        await UniMessage(SYNC_FAILED).send(at_sender=True)
+        return None
+    if added:  # 新行不经过 ORM：导入的小黑盒行照样按新的官方行重建
+        heybox_import.official_rows_added(role.id)
+    return added
+
+
+async def _show(user_session: UserSession, session: async_scoped_session, asked: PullsAsked, *, update: bool) -> None:
+    """自己的、群友的记录都一次只显示一类卡池。没说看哪类的，先回答可选的类型：选中之前什么都不画，也用不到卡池图和头像。"""
+    own, kind = asked.at is None, asked.kind
     viewer_id = user_session.user_id  # 回滚之后成员对象就过期了，再读编号会 MissingGreenlet：开头先取成普通值
-    target_id = (await get_user(user_session.platform, str(target.result.target))).id if target.available else viewer_id
-    selected = await check_user_character(target_id, user_session, session, app_code="endfield", role_index=role_index)
+    target_id = viewer_id if own else (await get_user(user_session.platform, asked.at)).id
+    selected = await check_user_character(target_id, user_session, session, app_code="endfield", role_index=asked.role)
     if selected is None:  # 原因已经发给成员了
         return
     user, character = selected
@@ -688,163 +603,115 @@ async def _ef_gacha_history(
     role_id, server_id, nickname = character.role_id, character.channel_master_id, character.nickname
     await session.rollback()
 
-    new_count = 0
+    new_count = None
     if update:
-        if not credentials.access_token:
-            await UniMessage(NO_TOKEN).send(at_sender=True)
+        role = SimpleNamespace(id=character_id, uid=uid, channel_master_id=server_id, role_id=role_id)
+        if (new_count := await _pull_new(owner_id, role, credentials.access_token)) is None:
             return
-        from plugins import heybox_import, skland_auto_gacha  # 用到时才导入：不依赖插件的加载顺序
-
-        synced = SimpleNamespace(id=character_id, uid=uid, channel_master_id=server_id, role_id=role_id)
-        try:
-            new_count = await skland_auto_gacha.sync_role(owner_id, synced, credentials.access_token)
-        except SklandException as e:
-            logger.warning(f"Endfield gacha update failed: {type(e).__name__}")
-            await UniMessage(SYNC_FAILED).send(at_sender=True)
-            return
-        if isinstance(new_count, str):  # 拉取期间解绑了，或者换了绑定
-            logger.warning(f"Endfield gacha update not saved: {new_count}")
-            await UniMessage(SYNC_FAILED).send(at_sender=True)
-            return
-        if new_count:  # 新行不经过 ORM：导入的小黑盒行照样按新的官方行重建
-            heybox_import.official_rows_added(character_id)
-    records = await get_character_gacha_records(character_id, session)
-    earliest, imported = min((r.gacha_ts for r in records), default=None), any((r.pos or 0) < 0 for r in records)  # 会话结束前先取出来
-    gacha_data = regroup(group_ef_gacha_records(records))
+    record = group_ef_gacha_records(await read_pulls(character_id, session))
     await session.rollback()
-    if not gacha_data.total_pulls:
-        await UniMessage.text("已拉取，暂时没有抽卡记录" if update else OTHER_NO_RECORDS if target.available else NO_RECORDS).send(reply_to=True)
+    if not (kinds := kinds_of(record)):
+        await UniMessage.text(NONE_FETCHED if update else NO_RECORDS if own else OTHER_NO_RECORDS).send(reply_to=True)
         return
-    kind = kind or _kind_requested()
-    if page is None:
-        page = _page_requested()
-    # 自己的、群友的记录都一次只显示一类卡池，
-    # 不带类型的指令回答可选的类型：选中之前什么都不画，也用不到卡池图和头像。
-    own = not target.available
-    menu = kind is None
+    menu, imported = kind is None, bool(record.imported)
     # 小黑盒提醒只对看自己记录的人说，还没说满次数时要看建号时间（角色卡上，取到过就记着）
-    hinting = own and earliest is not None and not imported and heybox_hints_left(character_id)
-    role_card = functools.partial(_role_card, session, credentials, (account_id, owner_id), remote_user_id, role_id, server_id, character_id)
+    hinting = own and not imported and heybox_hints_left(character_id)
+    role_card = functools.partial(
+        _role_card, session, credentials, (account_id, owner_id), remote_user_id, role_id, server_id, character_id)
     key = (character_id, role_id)
     created = _created.get(key)
     # 菜单只为提醒的建号时间取角色卡（那时现取）；画卡池页时头像 AVATAR_TTL 秒内取过就接着用
     card = await _avatar_of(role_card, key, fresh=menu) if not menu or (hinting and created is None) else None
     avatar_url, created = card or ("", created)
-    hint = heybox_hint(earliest, imported, "endfield", created, character_id) if hinting else ""
-    role = f" 角色{role_index}" if role_index is not None else ""
+    hint = heybox_hint(record.since, imported, "endfield", created, character_id) if hinting else ""
+    role_words = f" 角色{asked.role}" if asked.role is not None else ""
     # 按钮里放不了真的 @：看群友的记录时按钮带编号，编号记着是谁、哪个角色
-    suffix = role if own else f" #{code_for('endfield', str(target.result.target), role_index)}"
-    span = dict(begin=begin.result if begin.available else None, limit=limit.result if limit.available else None)
-    kinds = kinds_of(gacha_data, **span)
-    if not kinds:
-        await UniMessage.text(NO_RECORDS).send(reply_to=True)
-        return
+    suffix = role_words if own else f" #{code_for('endfield', asked.at, asked.role)}"
+    characters, weapons = (sum(pool.total for pool in pools) for pools in (record.chars, record.weapon))
     if kind is None:
-        title, rows = kind_menu(kinds, suffix, gacha_data.paid_total, new_count if update else None, own=own)
+        title, rows = kind_menu(kinds, suffix, record.paid, new_count, own=own)
         # 无文字兜底：按钮被拒时下面改画第一类，其他类在图后用文字列出
         if await send_buttons(title + (f"\n{plain(hint)}" if hint else ""), rows):
-            logger.info(f"Endfield gacha: kinds offered {kinds}, {gacha_data.total_pulls} pulls, {new_count} new")
+            logger.info(f"Endfield gacha: kinds offered {kinds}, {characters + weapons} pulls, {new_count or 0} new")
             return
         kind = kinds[0]
         if card is None:
             avatar_url, _ = await _avatar_of(role_card, key)
-    await _pool_marks(gacha_data, server_id)
-    skland_limited.mark(gacha_data.limited_pools)
+    await _fill_pools(record, server_id)
     picture = await render_one(
-        gacha_data, kind=kind, page=page, avatar_url=avatar_url, nickname=nickname, role_id=role_id, **span
-    )
+        record, kind=kind, page=asked.page, avatar_url=avatar_url, nickname=nickname, role_id=role_id)
     if picture is None:
         await UniMessage.text(f"没有「{kind}」的抽卡记录，可以看的有：{'、'.join(kinds)}").send(reply_to=True)
         return
     sheet, image, number, total = picture
     await UniMessage.image(raw=image).send(at_sender=own, reply_to=not own)
     try:  # 图已经发出去了：后面补的一句和按钮发不出时只记一条，不再说“生成失败”
-        if target_id != viewer_id:  # 对方的记录停在登录过期之前（/skland efgacha @自己 不算对方）
-            from plugins import skland_auto_gacha  # 用到时才导入：不依赖插件的加载顺序
-            from plugins.skland_shortcuts import OTHER_RESCAN
-
-            if skland_auto_gacha.login_lost(target_id):
-                await UniMessage.text(OTHER_RESCAN).send(reply_to=True)
-        shown = sheet.title
-        title = f"**抽卡记录** 当前：{shown}"
-        rows = page_row(number, total, lambda i: f"/zmd抽卡记录 {shown} 第{i}页{suffix}")
-        said = []
-        if rows:
-            title += PAGE_POSITION.format(number, total)
-            said.append(PAGE_COMMANDS + "　".join(command for _, command in rows[0]))
-        others = [(name, f"/zmd抽卡记录 {name}{suffix}") for name in kinds if name != shown]
-        if others:
-            rows.append(others)
-            said.append("其他卡池：" + "　".join(command for _, command in others))
-        if own:
-            rows.append([("拉取最新记录", f"/zmd抽卡记录更新{role}")])
-        if hint:
-            title += f"\n{plain(hint)}"
-            said.append(hint)
-        if rows:
-            await send_buttons(title, rows, fallback="\n".join(said))
+        await _follow_picture(kinds, sheet.title, number, total, suffix, hint, None if own else target_id)
     except MatcherException:
         raise
     except Exception as e:
         logger.warning(f"Endfield gacha: what follows the picture not sent: {type(e).__name__}")
     logger.info(
-        f"Endfield gacha page sent: {gacha_data.total_pulls} pulls "
-        f"(characters {gacha_data.char_total_pulls} + weapons {gacha_data.weapon_total_pulls}), {new_count} new, "
+        f"Endfield gacha page sent: {characters + weapons} pulls "
+        f"(characters {characters} + weapons {weapons}), {new_count or 0} new, "
         f"{sheet.label} x{len(sheet.columns)}, page {number}/{total}"
     )
 
 
-others_command = on_command("zmd抽卡记录", aliases={"终末地抽卡记录", "ef抽卡记录"}, rule=member_or_number, priority=5, block=True)
+async def _follow_picture(
+    kinds: list[str], shown: str, number: int, total: int, suffix: str, hint: str, other: int | None,
+) -> None:
+    """图后面的翻页、其他卡池和拉取按钮。other：看的是哪位群友，他的登录过期了就先说一句（记录停在过期之前）。"""
+    if other is not None:
+        from plugins import skland_auto_gacha  # 用到时才导入：不依赖插件的加载顺序
+
+        if skland_auto_gacha.login_lost(other):
+            await UniMessage.text(OTHER_RESCAN).send(reply_to=True)
+    title = f"**抽卡记录** 当前：{shown}"
+    rows = page_row(number, total, lambda i: f"/zmd抽卡记录 {shown} 第{i}页{suffix}")
+    said = []
+    if rows:
+        title += PAGE_POSITION.format(number, total)
+        said.append(PAGE_COMMANDS + "　".join(command for _, command in rows[0]))
+    others = [(name, f"/zmd抽卡记录 {name}{suffix}") for name in kinds if name != shown]
+    if others:
+        rows.append(others)
+        said.append("其他卡池：" + "　".join(command for _, command in others))
+    if other is None:
+        rows.append([("拉取最新记录", f"/zmd抽卡记录更新{suffix}")])
+    if hint:
+        title += f"\n{plain(hint)}"
+        said.append(hint)
+    if rows:
+        await send_buttons(title, rows, fallback="\n".join(said))
 
 
-@others_command.handle()
-async def _(event: Event, user_session: UserSession, session: async_scoped_session, bot: Bot, arg: Message = CommandArg()) -> None:
-    """/zmd抽卡记录 @群友（可再带角色序号）；@ 自己就是看自己的。只写号码的，告诉他要 @。
-    看群友记录时按钮带编号认出是谁、哪个角色，翻页时页码在编号前面。"""
-    asked, kind, page = about_member(arg), None, None
-    if asked is None and (picked := about_kind(arg)) is not None:
-        kind, code, page = picked
-        if (asked := member_of("endfield", code)) is None:
-            await UniMessage.text(CODE_EXPIRED).send(reply_to=True)  # 查别人的：引用指令回复
-            await others_command.finish()
-    if asked is None:
-        await others_command.finish(MENTION_NOT_SEEN if typed_mention(arg) else AT_TO_VIEW)
-    at, role_index = asked
-    nothing = Match(None, False)
-    target = nothing if at == event.get_user_id() else Match(At("user", at), True)
-    await ef_gacha_history_handler(
-        user_session, session, nothing, nothing, target, bot, role_index=role_index, kind=kind, page=page
-    )
+show_command = on_command(
+    "zmd抽卡记录", aliases={"终末地抽卡记录", "ef抽卡记录"}, rule=asks_pulls("endfield", KINDS), priority=5, block=True)
+update_command = on_command("zmd抽卡记录更新", aliases={"终末地抽卡记录更新", "ef抽卡记录更新"}, rule=with_role, priority=5, block=True)
 
 
-# ── 安装 ───────────────────────────────────────────────────────
+def _still_syncing(user_session: UserSession) -> str:
+    from plugins.skland_bind_sign import still_syncing  # 在本插件之后加载
 
-_upstream_handler = upstream_endfield.ef_gacha_history_handler
-if getattr(_upstream_handler, "_local_gacha_page", False):
-    raise RuntimeError("Endfield gacha page already installed")
-ef_gacha_history_handler._local_gacha_page = True
-upstream_endfield.ef_gacha_history_handler = ef_gacha_history_handler
-
-_efgacha = next(option for option in skland_command.options if getattr(option, "name", "") == "efgacha")
-if not any("update" in getattr(option, "aliases", ()) or getattr(option, "name", "") == "--update" for option in _efgacha.options):
-    with command_manager.update(skland_command):
-        _efgacha.options.append(Option("-u|--update|update", help_text="先从官方接口拉取最新记录再展示"))
-if not any(getattr(option, "name", "") == "--kind" for option in _efgacha.options):
-    with command_manager.update(skland_command):
-        _efgacha.options.append(Option("-k|--kind|kind", Args["kind", str], help_text="只看一种卡池：限定池、武器池、其他卡池"))
-if not any(getattr(option, "name", "") == "--page" for option in _efgacha.options):
-    with command_manager.update(skland_command):
-        _efgacha.options.append(Option("-p|--page|page", Args["page", int], help_text=PAGE_HELP))
+    return still_syncing(user_session.user_id, "ef")
 
 
-def verify() -> None:
-    """启动时检查处理函数以及更新、卡池和页码选项。"""
-    if upstream_endfield.ef_gacha_history_handler is not ef_gacha_history_handler:
-        raise RuntimeError("Endfield gacha page handler was replaced")
-    prefix = next(iter(skland_command.prefixes), "")
-    if not skland_command.parse(f"{prefix}skland efgacha -u").find("efgacha.update"):
-        raise RuntimeError("Endfield gacha -u option is not active")
-    if skland_command.parse(f"{prefix}skland efgacha -k {KINDS[1]}").query("efgacha.kind.kind") != KINDS[1]:
-        logger.warning("Endfield gacha -k option is not active: a kind of pool cannot be asked for by name")
-    if skland_command.parse(f"{prefix}skland efgacha -k {KINDS[1]} -p 2").query("efgacha.page.page") != 2:
-        logger.warning("Endfield gacha -p option is not active: a page cannot be requested")
+@show_command.handle()
+async def _(
+    event: Event, user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg(),
+) -> None:
+    asked = pulls_asked(arg, "endfield", KINDS, asker=event.get_user_id())
+    if asked.refusal:
+        await UniMessage.text(asked.refusal).send(reply_to=True)
+        return
+    if asked.at is None and (wait := _still_syncing(user_session)):
+        await show_command.finish(wait, at_sender=True)
+    await show(user_session, session, asked)
+
+
+@update_command.handle()
+async def _(user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg()) -> None:
+    if wait := _still_syncing(user_session):
+        await update_command.finish(wait, at_sender=True)
+    await show(user_session, session, PullsAsked(role=role_index(arg)), update=True)

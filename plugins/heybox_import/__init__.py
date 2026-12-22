@@ -57,7 +57,7 @@ from nonebot.plugin import PluginMetadata
 require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_localstore")
 require("nonebot_plugin_orm")
-require("nonebot_plugin_skland")
+require("plugins.skland")
 require("nonebot_plugin_user")
 require("plugins.skland_auto_gacha")
 require("plugins.skland_ark_gacha")
@@ -68,17 +68,17 @@ from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_htmlrender import get_new_page
 from nonebot_plugin_orm import async_scoped_session, get_session
-from nonebot_plugin_skland.commands import gacha as ark_gacha_command
-from nonebot_plugin_skland.data_source import ef_gacha_pool_data, gacha_table_data
-from nonebot_plugin_skland.model import Character, CharacterDefault, GachaRecord, SkUser
 from nonebot_plugin_user import UserSession
-from sqlalchemy import delete, event, func, insert, select
+from sqlalchemy import delete, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from plugins import skland_ark_gacha as ark_gacha
 from plugins import skland_auto_gacha as auto_gacha
+from plugins.ark_tables import gacha_table_data
 from plugins.quick_buttons import Rows, send_buttons
 from plugins.shared import first_bot, tell_superusers, write_json
+from plugins.skland.model import Character, CharacterDefault, GachaRecord, SkUser
+from plugins.skland_pools import ef_gacha_pool_data
 from plugins.skland_roles import default_role, other_roles, switch_default
 from plugins.strict_command import strict
 
@@ -99,6 +99,9 @@ DATA_DIR = store.get_plugin_data_dir()
 COOLDOWN = 300
 FETCH_TIMEOUT = 15000  # 页面本身的毫秒数
 ANSWER_TIMEOUT = 25000  # 等数据到达的毫秒数（通常约 7 秒：脚本一个接一个加载）
+# 打开页面到读完回答的总时限，在上面几个之外再给的秒数。Playwright 的时限只管到回答开始：正文传到一半没了下文时，
+# 没有总时限就会永远等下去，导入的锁也一直占着，谁都导入不了。
+PAGE_SPARE = 30
 FETCH_ATTEMPTS = 3
 RECONCILE_DELAY = 10  # 官方行写入后等几秒；它的事务得先提交
 RECONCILE_ATTEMPTS = 3
@@ -160,7 +163,7 @@ MISMATCH = "没有导入：这个小黑盒账号绑定的{game} UID 和你在我
 IMPORT_FAILED = "导入失败"
 WRITE_FAILED = "导入时程序出错，没有写入任何数据。问题已记录，请稍后再试"
 COOLDOWN_HINT = "刚导入过，请 {minutes} 分钟后再试"
-RETRY_HINT = (  # 指令单独成句，skland_shortcuts 才会在下面挂 /skl添加账号 按钮
+RETRY_HINT = (  # 指令单独成句，发送时（plugins/skland/next_steps.py）才会在下面挂 /skl添加账号 按钮
     "如果小黑盒绑定的{games}号在你的另一个森空岛账号上，可以把那个账号也绑上来。"
     "发送 /skl添加账号 绑定，一小时内绑好的话，我会自动用这个小黑盒 ID 再导入一次{games}。"
 )
@@ -249,7 +252,6 @@ async def _cdn_candidates() -> list[str]:
 
 async def _cdn_address() -> str | None:
     """连得最快的 CDN 地址（缓存一段时间）；一个都连不上时为 None。"""
-    global _cdn_pick
     async with _cdn_lock:
         address, picked = _cdn_pick
         if address and time.monotonic() - picked < CDN_PICK_TTL:
@@ -295,6 +297,7 @@ def _via(client: httpx.AsyncClient):
 
 async def _fetch_once(heybox_id: str) -> dict:
     async with (
+        asyncio.timeout(ANSWER_TIMEOUT / 1000 + PAGE_SPARE),
         httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
         get_new_page(device_scale_factor=1, viewport={"width": 430, "height": 900}, user_agent=USER_AGENT) as page,
     ):
@@ -399,7 +402,7 @@ def _pool_windows() -> dict[str, tuple[int, int]]:
 
 
 def _game_pools() -> PoolIndex:
-    """上游会整体替换卡池表，同版本重新加载时也要失效。"""
+    """卡池表更新时整张换掉，同一个版本重新加载也一样：换了就重新整理。"""
     global _ark_cache
     table, version = gacha_table_data.gacha_table, gacha_table_data.version
     if _ark_cache is None or _ark_cache[0] is not table or _ark_cache[1] != version:
@@ -577,16 +580,10 @@ def _schedule_reconcile(character_id: int, delay: float = RECONCILE_DELAY) -> No
 
 
 def official_rows_added(character_id: int) -> None:
-    """这个角色存进了新的官方行（上游的 ORM 保存、/zmd抽卡记录更新）：稍后按快照重建导入的行。每晚同步由下面的监听者处理。"""
+    """这个角色存进了新的官方行（/zmd抽卡记录更新）：稍后按快照重建导入的行。其他同步由下面的监听者处理。"""
     if character_id not in _due:
         with contextlib.suppress(Exception):
             _schedule_reconcile(character_id)
-
-
-@event.listens_for(GachaRecord, "after_insert")
-def _official_row_added(mapper, connection, target) -> None:
-    if (target.pos or 0) >= 0 and target.character_id is not None:
-        official_rows_added(target.character_id)
 
 
 async def _after_official_sync(owner_id: int, status: str, records: int, final: bool, app_code: str = "endfield") -> None:
@@ -605,7 +602,6 @@ async def _after_official_sync(owner_id: int, status: str, records: int, final: 
 
 
 async def _after_ark_sync(owner_id: int, status: str, records: int, final: bool) -> None:
-    """明日方舟的每日同步用 SQL 直接写入，不经过 ORM 的 after_insert。"""
     await _after_official_sync(owner_id, status, records, final, "arknights")
 
 
@@ -739,8 +735,10 @@ async def _import_game(app_code: str, user_id: int, heybox_id: str, result: dict
             run_key = user_id, app_code
             _last_run[run_key] = at = time.time()
             asyncio.get_running_loop().call_later(COOLDOWN, _expire_run, run_key, at)
-            with contextlib.suppress(Exception):
+            try:
                 await asyncio.to_thread(_keep_raw, user_id, key, heybox_id, result)
+            except Exception as e:
+                logger.warning(f"Heybox import ({app_code}): the raw answer was not kept ({type(e).__name__})")
     logger.info(
         f"Heybox import ({app_code}): error={plan.error[:16] or None} pools={len(plan.imported)} rows={len(plan.rows)} "
         f"skipped={len(plan.skipped)} heybox_pulls={plan.heybox_pulls} official_pulls={plan.official_pulls}"
@@ -1128,6 +1126,19 @@ def _login_expires(state: dict) -> float:
     return max((float(c.get("expires") or 0) for c in state.get("cookies") or [] if c.get("name") == LOGIN_COOKIE), default=0.0)
 
 
+def _saved_login() -> dict:
+    """存着的登录状态。没登录过、文件读不了或坏了，都和登录失效一样处理：重新登录，不行就提醒超级用户。"""
+    try:
+        state = json.loads(LOGIN_FILE.read_text("utf-8"))
+        if isinstance(state, dict):
+            return state
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        logger.warning(f"Heybox login file unreadable: {type(e).__name__}")
+    raise HeyboxLoginExpired  # 不在 except 里抛：解析错误里带着文件的内容
+
+
 def _save_login(state: dict) -> None:
     LOGIN_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_json(LOGIN_FILE, state)
@@ -1164,6 +1175,7 @@ async def password_login() -> bool:
     state: dict = {}
     try:
         async with (
+            asyncio.timeout(RENEW_TIMEOUT / 1000 + PASSWORD_LOGIN_WAIT),
             httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
             get_new_page(**LOGIN_BROWSER) as page,
         ):
@@ -1225,11 +1237,10 @@ async def _tell_login_lost() -> None:
 
 
 async def _fetch_ark_once(heybox_id: str) -> dict:
-    if not LOGIN_FILE.exists():
-        raise HeyboxLoginExpired
     async with (
+        asyncio.timeout(ARK_TIMEOUT / 1000 + PAGE_SPARE),
         httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
-        get_new_page(**LOGIN_BROWSER, storage_state=str(LOGIN_FILE)) as page,
+        get_new_page(**LOGIN_BROWSER, storage_state=_saved_login()) as page,
     ):
         await page.route(f"https://{CDN_HOST}/**", _via(client))
         # 网页版会跳到“请在 App 中打开”，跳走会中断还没回来的请求；回 204，浏览器就留在原页面
@@ -1277,21 +1288,21 @@ async def _ark_analysis(heybox_id: str) -> dict:
 
 
 async def _tool_asks_login() -> bool:
-    """用登录账号自己的 id 读一次抽卡分析，看它是不是要求重新登录。"""
-    state = json.loads(LOGIN_FILE.read_text("utf-8"))
-    own = next((str(c.get("value")) for c in state.get("cookies") or [] if c.get("name") == OWN_ID_COOKIE), "")
-    if not own.isdigit():
-        return False
-    return (await _fetch_ark_once(own)).get("status") in LOGIN_ASKED
+    """用登录账号自己的 id 读一次抽卡分析，看它是不是要求重新登录；存着的登录读不了也算。"""
+    try:
+        cookies = _saved_login().get("cookies") or []
+        own = next((str(c.get("value")) for c in cookies if c.get("name") == OWN_ID_COOKIE), "")
+        return own.isdigit() and (await _fetch_ark_once(own)).get("status") in LOGIN_ASKED
+    except HeyboxLoginExpired:
+        return True
 
 
 async def renew_login() -> float:
     """打开一次小黑盒网页，让它换发登录凭证，再存下来；返回新的到期时间。登录已失效时抛 HeyboxLoginExpired。"""
-    if not LOGIN_FILE.exists():
-        raise HeyboxLoginExpired
     async with (
+        asyncio.timeout(RENEW_TIMEOUT / 1000 + PAGE_SPARE),
         httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
-        get_new_page(**LOGIN_BROWSER, storage_state=str(LOGIN_FILE)) as page,
+        get_new_page(**LOGIN_BROWSER, storage_state=_saved_login()) as page,
     ):
         await page.route(f"https://{CDN_HOST}/**", _via(client))
         await page.route(OPEN_IN_APP, lambda route: route.fulfill(status=204))
@@ -1379,6 +1390,7 @@ async def _(event: MessageEvent) -> None:
     state: dict = {}
     async with (
         _lock,
+        asyncio.timeout(LOGIN_WAIT + RENEW_TIMEOUT / 1000),
         httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
         get_new_page(**LOGIN_BROWSER) as page,
     ):
@@ -1406,14 +1418,3 @@ async def _(event: MessageEvent) -> None:
     logger.info("Heybox login saved")
     until = datetime.fromtimestamp(_login_expires(state), CN)
     await login_cmd.finish(f"小黑盒登录成功（凭证 {until:%m-%d %H:%M} 到期）。机器人每天早晚自动续期，一般不用再扫码；续不上时会私聊提醒你")
-
-
-# 上游按导出链接导入（skland import）：小黑盒的导出给不出链接，明日方舟按小黑盒 ID 导入。
-# 上游的指令已由 plugins.skland_shortcuts 关闭；这里以防万一还有别的路走到它。
-
-
-async def _ark_link_import(url, user_session, session, *, role_index=None) -> None:
-    await UniMessage(f"明日方舟的早期抽卡记录从小黑盒导入：{COMMAND} 小黑盒ID").finish(at_sender=True)
-
-
-ark_gacha_command.import_handler = _ark_link_import

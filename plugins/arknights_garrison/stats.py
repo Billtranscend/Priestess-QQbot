@@ -1,8 +1,10 @@
-"""卫戍榜的数字：每个成员一行，取自上游算好的 GarrisonView。不依赖 nonebot，测试可以直接加载。"""
+"""卫戍榜的数字：每个成员一行，取自他的战绩图（view.py）。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+from .view import View
 
 
 @dataclass
@@ -21,15 +23,13 @@ class Standing:
         return round(100 * self.wins / self.total) if self.total else 0
 
 
-def standing(owner: int, view) -> Standing:
-    """GarrisonView -> 榜上的一行。"""
-    trophies = next((m.value for m in view.metrics if m.label == "奖杯数量"), "0")
+def standing(owner: int, view: View) -> Standing:
     return Standing(
         owner=owner,
         name=view.nickname,
-        trophies=int(trophies) if str(trophies).isdigit() else 0,
-        total=sum(m.total for m in view.modes),
-        wins=sum(m.wins for m in view.modes),
+        trophies=max(view.trophies or 0, 0),
+        total=view.total,
+        wins=view.wins,
         band=view.strategies[0].name if view.strategies else "",
     )
 

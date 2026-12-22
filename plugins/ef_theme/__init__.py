@@ -132,7 +132,7 @@ _READY = """async () => {
 async def wait_ready(page: Any, timeout: float | None = SHOT_TIMEOUT) -> bool:
     """等字体和每张图片加载完，返回是否没有坏图（timeout 为毫秒）。
 
-    即上游 readiness="resources" 那段脚本去掉 image.decode()：调了它，个别图片的像素会和 networkidle 截出的不同。
+    不调 image.decode()：调了它，个别图片截出的像素会变。
     """
     waiter = page.evaluate(_READY)
     return await (waiter if timeout is None else asyncio.wait_for(waiter, timeout / 1000))
@@ -140,14 +140,19 @@ async def wait_ready(page: Any, timeout: float | None = SHOT_TIMEOUT) -> bool:
 
 async def screenshot(
     html: str, width: int, *, height: int = 800, scale: float = PAGE_SCALE, template_path: str | None = None,
+    timeout: float = SHOT_TIMEOUT,
 ) -> bytes:
-    """等字体和图片就绪后整页截图（PNG），省去 networkidle 的半秒空等。"""
-    image, _ = await _screenshot(html, width, height, scale, template_path)
+    """等字体和图片就绪后整页截图（PNG），省去 networkidle 的半秒空等。
+
+    timeout 是毫秒，等字体和图片、截图各自的上限。页面本身 30 秒没加载完（外站图片一直不来）也算超时；
+    页面超时抛 Playwright 的 TimeoutError，等字体和图片超时抛内置的 TimeoutError。
+    """
+    image, _ = await _screenshot(html, width, height, scale, template_path, timeout)
     return image
 
 
 async def _screenshot(
-    html: str, width: int, height: int, scale: float, template_path: str | None,
+    html: str, width: int, height: int, scale: float, template_path: str | None, timeout: float = SHOT_TIMEOUT,
 ) -> tuple[bytes, bool]:
     """截图时一并带回图片是否加载成功，缺图时仍发送本次截图。"""
     from nonebot_plugin_htmlrender import data_source  # 和 html_to_pic 同一个开页函数，render_image_cache 总会换上带缓存的
@@ -167,8 +172,8 @@ async def _screenshot(
         if local:
             html = page._render_html
         await page.set_content(html, wait_until="load")
-        complete = await wait_ready(page)
-        image = await page.screenshot(full_page=True, type="png", timeout=SHOT_TIMEOUT)
+        complete = await wait_ready(page, timeout)
+        image = await page.screenshot(full_page=True, type="png", timeout=timeout)
         return image, complete
 
 

@@ -10,12 +10,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from nonebot_plugin_skland.schemas.arknights.garrison import GarrisonCareer, GarrisonMode, GarrisonRecord, GarrisonView
+from plugins.skland.schemas.garrison import GarrisonRecord
 
 BEIJING = timezone(timedelta(hours=8))
 REFRESH_HOUR = 10  # 官方每天几点刷新
 DAY = 86400
-MODES = {"独立": "SINGLE", "联合": "MULTI"}
 
 
 def _games(records: list[GarrisonRecord], activity: str) -> list[GarrisonRecord]:
@@ -36,18 +35,10 @@ def official_cutoff(games: list[GarrisonRecord], trophies: int | None, now: floa
     return None
 
 
-def catch_up(view: GarrisonView, records: list[GarrisonRecord], career: GarrisonCareer, activity: str, now: float) -> GarrisonView:
-    """奖杯、总场次、独立/联合的场次和完成局数补上官方截止之后结束的对局。"""
+def after_official(
+    records: list[GarrisonRecord], trophies: int | None, activity: str, now: float,
+) -> list[GarrisonRecord]:
+    """官方数字还没算进去的对局，按结束时间排好；对不上官方截止时间时为空，照用官方数字。"""
     games = _games(records, activity)
-    cutoff = official_cutoff(games, career.totalTrophyCnt, now)
-    later = [game for game in games if cutoff is not None and game.gameEndTs >= cutoff]
-    if not later:
-        return view
-    modes = []
-    for mode in view.modes:
-        added = [game for game in later if game.modeType == MODES.get(mode.label)]
-        total, wins = mode.total + len(added), mode.wins + sum(game.completeState == 1 for game in added)
-        modes.append(GarrisonMode(label=mode.label, total=total, wins=wins, losses=total - wins, win_percent=100 * wins / total if total else None))
-    updates = {"奖杯数量": str(later[-1].trophyAfter), "总模拟数": str(sum(mode.total for mode in modes))}
-    metrics = [metric.model_copy(update={"value": updates[metric.label]}) if metric.label in updates else metric for metric in view.metrics]
-    return view.model_copy(update={"modes": modes, "metrics": metrics})
+    cutoff = official_cutoff(games, trophies, now)
+    return [game for game in games if cutoff is not None and game.gameEndTs >= cutoff]

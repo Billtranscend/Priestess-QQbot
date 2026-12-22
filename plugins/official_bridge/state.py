@@ -38,6 +38,10 @@ BLOCKED_FILE = DATA_DIR / "blocked.json"  # 封禁的用户编号（JSON 列表�
 _blocked: tuple[float, frozenset[str]] = (-1.0, frozenset())
 
 
+def _blocked_on_disk() -> frozenset[str]:
+    return frozenset(map(str, json.loads(BLOCKED_FILE.read_text("utf-8"))))
+
+
 def blocked_users() -> frozenset[str]:
     """封禁的用户编号。没有文件是空名单；按修改时间重读，读坏了沿用上一次读到的（同一份坏文件只记一次警告）。"""
     global _blocked
@@ -47,7 +51,7 @@ def blocked_users() -> frozenset[str]:
         return frozenset()
     if mtime != _blocked[0]:
         try:
-            _blocked = (mtime, frozenset(map(str, json.loads(BLOCKED_FILE.read_text("utf-8")))))
+            _blocked = (mtime, _blocked_on_disk())
         except (OSError, ValueError, TypeError) as e:
             logger.warning(f"official bridge: blocked list unreadable ({type(e).__name__}): the last good one stays in use")
             _blocked = (mtime, _blocked[1])
@@ -55,8 +59,13 @@ def blocked_users() -> frozenset[str]:
 
 
 def block_user(user_id: int | str) -> None:
-    """把一个用户编号加进封禁名单（先写临时文件再整个替换，600）。"""
-    users = blocked_users()
+    """把一个用户编号加进封禁名单（先写临时文件再整个替换，600）。名单读坏了抛出，不覆盖：
+    沿用着的上一份在重启后是空的，写回去等于把原来封的人都放出来。"""
+    try:
+        users = _blocked_on_disk() if BLOCKED_FILE.exists() else frozenset()
+    except (OSError, ValueError, TypeError) as e:
+        logger.error(f"official bridge: blocked list unreadable ({type(e).__name__}): nobody was added to it")
+        raise
     if str(user_id) in users:
         return
     tmp = BLOCKED_FILE.with_name(f".{BLOCKED_FILE.name}.tmp")

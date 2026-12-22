@@ -15,8 +15,13 @@ from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
 
+from playwright.async_api import TimeoutError as FetchTimeout
+
 # 这些域名的图片按游戏内 id（角色、武器、物品、卡池横幅）固定不变；超过 MAX_AGE 后重新拉取
-HOSTS = ("web.hycdn.cn", "bbs.hycdn.cn", "endfieldtools.dev", "torappu.prts.wiki", "media.prts.wiki", "data.akedata.wiki")
+HOSTS = (
+    "web.hycdn.cn", "bbs.hycdn.cn", "endfieldtools.dev", "torappu.prts.wiki", "media.prts.wiki", "data.akedata.wiki",
+    "raw.githubusercontent.com",  # 网页里只有卫戍协议的 Boss 图从这里取
+)
 URL_RE = re.compile(r"^https?://(?:" + "|".join(re.escape(h) for h in HOSTS) + r")/")
 # 只匹配模板里的图片属性和背景，不动正文、链接和脚本里的普通 URL。
 _IMAGE_URL = re.compile(
@@ -32,7 +37,7 @@ FETCH_TIMEOUT_MS = 20000
 class PageStats:
     hits: int = 0
     misses: int = 0
-    passed: int = 0  # 不可缓存（错误状态码、不是图片）：原样交给浏览器
+    passed: int = 0  # 不可缓存（错误状态码、不是图片）：原样交给浏览器，有过期的副本就用副本
     failed: int = 0
     started: float = field(default_factory=time.monotonic)
 
@@ -106,6 +111,8 @@ class ImageCache:
             return None
 
     def put(self, url: str, body: bytes, ctype: str) -> None:
+        if not body:  # 存下来就要空着一个月，还会顶掉原来好的那张
+            raise ValueError("empty picture")
         key, ext = self.key(url), TYPES[ctype]
         target = self.folder / f"{key}{ext}"
         tmp = self.folder / f"{key}.{os.getpid()}.{time.monotonic_ns()}.tmp"
@@ -125,20 +132,27 @@ class ImageCache:
                 await route.fallback()
                 return
             url = request.url
-            cached = self.get(url)
-            if cached is not None:
+
+            async def from_disk(stale_ok: bool = False) -> bool:
+                kept = self.get(url, stale_ok)
+                if kept is not None:
+                    await route.fulfill(status=200, body=kept[0], headers={
+                        "content-type": kept[1], "access-control-allow-origin": "*"})
+                return kept is not None
+
+            if await from_disk():
                 stats.hits += 1
-                await route.fulfill(status=200, body=cached[0], headers={"content-type": cached[1], "access-control-allow-origin": "*"})
                 return
             try:
                 response = await route.fetch(timeout=FETCH_TIMEOUT_MS)
-            except Exception:
+            except Exception as e:
                 stats.failed += 1
-                stale = self.get(url, stale_ok=True)
-                if stale is not None:  # 过期的副本：拉不到新的就先用它（不再让浏览器重试，免得超过截图期限）
-                    await route.fulfill(status=200, body=stale[0], headers={"content-type": stale[1], "access-control-allow-origin": "*"})
+                if await from_disk(stale_ok=True):  # 拉不到新的就先用过期的副本
                     return
-                await route.fallback()  # 交给浏览器自己去取，和不用缓存时一样
+                if isinstance(e, FetchTimeout):  # 等满了：再让浏览器自己去取会超过截图的期限，这一张就空着
+                    await route.abort()
+                else:
+                    await route.fallback()  # 交给浏览器自己去取，和不用缓存时一样
                 return
             ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
             if response.status == 200 and ctype in TYPES:
@@ -151,6 +165,8 @@ class ImageCache:
                     stats.misses += 1
             else:
                 stats.passed += 1
+                if response.status != 200 and await from_disk(stale_ok=True):
+                    return
             await route.fulfill(response=response)
 
         return serve

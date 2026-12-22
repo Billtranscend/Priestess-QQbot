@@ -1,8 +1,6 @@
 """终末地欧非榜：限定角色池和武器池两个榜，终末地的图样式（ef_theme）。
 
-统计沿用 Skland 自己的分组（group_ef_gacha_records）和 /zmd抽卡记录 的 UP 计算
-（plugins/skland_limited.py：限定寻访按当期 UP，辉光庆典和重构寻访按每个限定干员），所以数字和
-/zmd抽卡记录 一致。
+卡池的归类、什么算 UP、平均怎么算，都和 /zmd抽卡记录 用同一份（plugins/skland/services/gacha.py），所以数字一致。
 """
 
 from __future__ import annotations
@@ -11,11 +9,9 @@ import hashlib
 import json
 from dataclasses import dataclass
 
-from nonebot_plugin_skland.data_source import ef_gacha_pool_data
-from nonebot_plugin_skland.model import GachaRecord
-from nonebot_plugin_skland.services.gacha import group_ef_gacha_records
-
-from plugins import ef_theme, skland_limited
+from plugins import ef_theme
+from plugins.skland.services.gacha import Pull, group_ef_gacha_records, mark_ups
+from plugins.skland_pools import ef_gacha_pool_data
 
 from .pictures import FULL_COLUMNS, Look
 from .ranking import MIN_UP, Board, Shown
@@ -74,20 +70,15 @@ def pools_key() -> str:
     return hashlib.sha256(json.dumps(said, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
-def stat_of(records: list[GachaRecord]) -> Stat:
-    stats = group_ef_gacha_records(records)
-    # 与 /zmd抽卡记录 用同样的 UP 查法；本地表里没有的武器池，每个 6★ 都算歪。
-    for pool in stats.weapon_pools:
-        if local_pool := ef_gacha_pool_data.get_pool(pool.pool_id):
-            pool.up_six_chars = local_pool.up_six_char_ids
-    special, others = skland_limited.split(stats)
-    skland_limited.mark(special + others)
+def stat_of(pulls: list[Pull]) -> Stat:
+    record = group_ef_gacha_records(pulls)
+    mark_ups(record)  # 卡池表里还没有的卡池，记录页会去问游戏它的 UP；这里一次算所有人，不问
     return Stat(
-        up_avg=skland_limited.up_avg(special, others) or 0.0,  # 没有付费 UP 时不上榜（付费 UP 少于 MIN_UP）
-        up_count=skland_limited.paid_up_count(special + others),
-        special_pulls=sum(p.paid_pulls for p in special + others),
-        weapon_avg=skland_limited.weapon_up_avg(stats.weapon_pools),
-        weapon_up=skland_limited.up_count(stats.weapon_pools),
+        up_avg=record.limited_up_average or 0.0,  # 没有付费 UP 时不上榜（付费 UP 少于 MIN_UP）
+        up_count=record.limited_ups,
+        special_pulls=sum(pool.paid for pool in record.limited),
+        weapon_avg=record.weapon_up_average or 0.0,
+        weapon_up=record.weapon_ups,
     )
 
 

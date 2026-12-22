@@ -1,0 +1,217 @@
+{#-
+  角色列表：/skl角色，以及绑定、解绑时请成员核对的那几张。
+
+  改自 nonebot-plugin-skland 的 bound_roles.html.jinja2（MIT，见 THIRD_PARTY_NOTICES）；样式是从它的 Tailwind 样式表里
+  挑出来的这一页用到的部分：tailwindcss v4.2.2 | MIT License | https://tailwindcss.com
+-#}
+{% set title, subtitle = {
+  'overview': ('角色档案', '当前使用角色与绑定信息'),
+  'bind_confirmation': ('确认绑定角色', '请核对待绑定或更新的账号与角色'),
+  'unbind_selection': ('选择解绑账号', '根据角色信息选择要解绑的账号'),
+  'unbind_confirmation': ('解绑确认', '请核对待移除的账号与游戏角色'),
+}[props.mode] %}
+{% set states = {'bound': '已绑定', 'pending_bind': '待绑定', 'pending_unbind': '待解绑'} %}
+{% set games = {'arknights': '明日方舟', 'endfield': '明日方舟：终末地'} %}
+{% autoescape true %}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>{{ title }}</title>
+<style>
+/* 前一个字体文件不能公开分发，只有本机放着；没有它就用后一个 */
+@font-face { font-family: Akrobat;
+  src: url("Akrobat-Bold.otf"), url("../../ef_theme/fonts/BarlowCondensed-Medium.ttf"); }
+@font-face { font-family: Bender;
+  src: url("Bender.otf"), url("../../ef_theme/fonts/BarlowCondensed-Medium.ttf"); }
+.num { font-family: Akrobat; }
+.id { font-family: Bender; }
+
+*, ::before { box-sizing: border-box; margin: 0; padding: 0; }
+html { line-height: 1.5; }
+body { background: #111; }
+h1, h2, h3, b, em, i, small { font: inherit; }
+img { display: block; }
+.dot { width: 6px; height: 6px; background: #23BAFC; }
+.dot.endfield { background: #B4AC00; }
+
+main { width: 706px; overflow: hidden; font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: #080808;
+  background: linear-gradient(rgb(221 223 221 / 40%), rgb(221 223 221 / 18%)), url("paper.png") #c7c9c8;
+  background-size: 100% 100%;
+  --faint: color-mix(in oklab, #fff 65%, transparent); } /* 白字写成 rgb(255 255 255 / 65%) 时边缘会细一点 */
+
+.top { position: relative; display: flex; justify-content: space-between; align-items: flex-start;
+  padding: 28px 30px 24px; overflow: hidden; color: var(--faint);
+  background: linear-gradient(115deg, rgb(24 29 32 / 97%), rgb(33 40 44 / 86%)), url("head.png");
+  background-size: cover; }
+.top::before { content: ""; position: absolute; top: -32px; right: -35px; width: 170px; height: 200px;
+  rotate: -14deg; opacity: .25;
+  background: repeating-linear-gradient(120deg, transparent 0 9px, rgb(255 255 255 / 14%) 9px 11px); }
+.top > div { position: relative; }
+.site { display: flex; align-items: center; gap: 8px; font-size: 11px; letter-spacing: .1em; }
+.top h1 { margin: 10px 0 8px; font-size: 32px; line-height: 40px; font-weight: 700; letter-spacing: .1em; color: #fff; }
+.top p { font-size: 12px; letter-spacing: .025em; }
+.totals { display: flex; gap: 16px; margin-top: 4px; padding-left: 20px; text-align: right;
+  font-size: 11px; letter-spacing: .1em; border-left: 1px solid color-mix(in oklab, #fff 15%, transparent); }
+.totals b { display: block; margin-bottom: 4px; font-size: 40px; line-height: 40px; letter-spacing: 0;
+  color: color-mix(in oklab, #fff 90%, transparent); }
+.stripe { display: flex; height: 6px; }
+.stripe i { flex: 1; background: #23BAFC; }
+.stripe i:first-child { flex: none; width: 32px; background: #92999C; }
+.stripe i:last-child { background: #E3D600; }
+
+.accounts { padding: 24px 30px 0; }
+article { overflow: hidden; border: 1px solid color-mix(in oklab, #fff 35%, transparent); border-radius: 4px;
+  box-shadow: 0 2px 2px rgb(0 0 0 / 4%), 0 7px 18px rgb(0 0 0 / 10%); }
+article + article { margin-top: 20px; }
+article > header { position: relative; display: flex; align-items: center; gap: 12px; min-height: 48px;
+  padding: 8px 16px; font-size: 11px; color: #fff; background: rgb(39 46 50 / 95%); }
+article > header span { letter-spacing: .1em; color: var(--faint); }
+article > header b { font-size: 26px; line-height: 28px; }
+article > header em { display: flex; align-items: center; gap: 8px; margin-left: auto; font-weight: 700; }
+article > header em::before { content: ""; width: 2px; height: 12px; }
+.bound > header em { font-size: 10px; font-weight: 400; letter-spacing: .05em;
+  color: color-mix(in oklab, #fff 60%, transparent); }
+.bound > header em::before { width: 4px; height: 4px; background: color-mix(in oklab, #fff 40%, transparent); }
+.pending_bind > header em { color: #67D0FF; }
+.pending_bind > header em::before { background: #23BAFC; }
+.pending_unbind { border-color: rgb(208 104 94 / 85%); }
+.pending_unbind > header { background: #423437; }
+.pending_unbind > header em { color: #FFAFA3; }
+.pending_unbind > header em::before { background: #E48274; }
+
+.games { padding: 0 16px; background: rgb(244 245 239 / 75%); }
+.games > :not(:last-child), .role:not(:last-child) { border-bottom: 1px solid rgb(8 8 8 / 10%); }
+.none { display: flex; justify-content: space-between; padding: 12px 0; font-size: 11px; letter-spacing: .025em;
+  color: rgb(8 8 8 / 60%); }
+.game { padding-top: 14px; }
+.game h2 { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 700; letter-spacing: .05em;
+  color: rgb(8 8 8 / 65%); }
+.game h2::before { content: ""; width: 3px; height: 12px; background: #23BAFC; }
+.game h2 img { height: 16px; margin-left: auto; filter: brightness(0); opacity: .55; }
+.endfield h2::before { background: #B4AC00; }
+.endfield h2 img { height: 11px; }
+
+.role { display: flex; gap: 16px; padding: 16px 0; }
+.role > b { flex: none; width: 44px; padding-right: 12px; border-right: 1px solid rgb(8 8 8 / 10%);
+  font-size: 30px; line-height: 32px; text-align: center; color: rgb(8 8 8 / 75%); }
+.role > div { flex: 1; min-width: 0; }
+.role h3, .role span { min-width: 0; word-break: break-all; }
+.name { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; }
+.name h3 { font-size: 22px; line-height: 28px; font-weight: 700; letter-spacing: .025em; color: rgb(8 8 8 / 90%); }
+.name em { padding: 2px 8px; border-left: 2px solid #23BAFC; font-size: 11px; font-weight: 700; color: #16445B;
+  background: rgb(35 186 252 / 15%); }
+.endfield .name em { border-color: #9A9400; color: #4D4B12; background: rgb(227 214 0 / 25%); }
+.gone > b { color: rgb(8 8 8 / 35%); }
+.gone h3 { color: rgb(8 8 8 / 55%); }
+.game .gone em { border-color: #D0685E; color: #944940; background: rgb(208 104 94 / 10%); }
+.server { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 8px; font-size: 12px;
+  color: rgb(8 8 8 / 65%); }
+.server small { font-size: 10px; color: rgb(8 8 8 / 50%); }
+.server i { display: flex; align-items: center; gap: 6px; margin-left: auto; font-size: 11px; }
+.server i::before { content: ""; width: 4px; height: 4px; rotate: 45deg; border: 1px solid rgb(8 8 8 / 50%); }
+.uid { display: flex; gap: 12px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgb(8 8 8 / 10%);
+  font-size: 13px; line-height: 16px; letter-spacing: .04em; color: rgb(8 8 8 / 80%); }
+.uid small { flex: none; width: 28px; font-size: 11px; letter-spacing: .05em; color: rgb(8 8 8 / 50%); }
+
+.next { margin: 20px 30px 0; padding-top: 14px; border-top: 1px solid rgb(8 8 8 / 20%); }
+.next > div { display: flex; justify-content: space-between; font-size: 12px; color: rgb(8 8 8 / 75%); }
+.next .confirm { padding-left: 12px; border-left: 2px solid #23BAFC; }
+.next .warning { padding-left: 12px; border-left: 2px solid #BD665B; color: #793F38; }
+.next .warning p { margin-top: 6px; font-size: 11px; color: rgb(8 8 8 / 65%); }
+.next .switch { justify-content: flex-start; gap: 16px; color: rgb(8 8 8 / 85%); }
+.next .switch b { margin-top: 2px; }
+.next .switch p { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 16px; }
+.next .switch p + p { margin-top: 6px; }
+.next b { font-weight: 700; }
+.empty { margin: 24px 30px 0; padding: 56px 20px; border-radius: 4px; text-align: center;
+  background: rgb(244 245 239 / 75%); }
+.empty h2 { font-size: 20px; font-weight: 700; color: rgb(8 8 8 / 75%); }
+.empty p { margin-top: 12px; font-size: 12px; color: rgb(8 8 8 / 65%); }
+footer { padding: 24px 30px 20px; text-align: center; font-size: 11px; letter-spacing: .05em; color: rgb(8 8 8 / 70%); }
+</style>
+</head>
+<body>
+<main>
+<header class="top">
+  <div>
+    <div class="site"><i class="dot"></i>森空岛</div>
+    <h1>{{ title }}</h1>
+    <p>{{ subtitle }}</p>
+  </div>
+  <div class="totals">
+    <div><b class="num">{{ '%02d' | format(props.accounts | length) }}</b>账号</div>
+    <div><b class="num">{{ '%02d' | format(props.accounts | map(attribute='roles') | map('length') | sum) }}</b>角色</div>
+  </div>
+</header>
+<div class="stripe"><i></i><i></i><i></i></div>
+
+{% if props.accounts %}
+<div class="accounts">
+{% for account in props.accounts %}
+<article class="{{ account.state }}">
+  <header>
+    <span>账号</span><b class="num">{{ '%02d' | format(account.index) }}</b><em>{{ states[account.state] }}</em>
+  </header>
+  <div class="games">
+  {% for code, name in games.items() %}
+  {% set roles = account.roles | selectattr('app_code', 'equalto', code) | list %}
+  {% if roles %}
+  <section class="game {{ code }}">
+    <h2>{{ name }}<img src="{{ code }}.png" alt=""></h2>
+    {% for role in roles %}
+    <div class="role{% if not role.is_available %} gone{% endif %}">
+      <b class="num">{{ '%02d' | format(role.index) if role.is_available else '—' }}</b>
+      <div>
+        <div class="name">
+          <h3>{{ role.nickname }}</h3>
+          {% if role.is_local_default %}<em>插件默认</em>{% endif %}
+          {% if not role.is_available %}<em>{{ role.unavailable_reason }}</em>{% endif %}
+        </div>
+        <div class="server">
+          <small>区服</small><span>{{ role.server_label }}</span>{% if role.is_skland_default %}<i>森空岛默认</i>{% endif %}
+        </div>
+        <div class="uid id"><small>UID</small><span>{{ role.player_uid }}</span></div>
+      </div>
+    </div>
+    {% endfor %}
+  </section>
+  {% else %}
+  <section class="none"><span>{{ name }}</span><span>暂无角色</span></section>
+  {% endif %}
+  {% endfor %}
+  </div>
+</article>
+{% endfor %}
+</div>
+
+<section class="next">
+{% if props.mode == 'unbind_confirmation' %}
+  <div class="warning">
+    <div><b>确认后将删除所选账号的角色与抽卡记录</b><p>回复「确认」继续，其他回复将取消本次操作</p></div>30 秒
+  </div>
+{% elif props.mode == 'unbind_selection' %}
+  <div><span>请回复账号序号，或回复「全部」「取消」</span>60 秒</div>
+{% elif props.mode == 'bind_confirmation' %}
+  <div class="confirm"><span>核对角色信息后，回复「确认」保存，或「取消」放弃</span>60 秒</div>
+{% else %}
+  <div class="switch">
+    <b>切换默认角色</b>
+    <div>
+      <p><i class="dot"></i><span class="id">/skl切换方舟角色</span>序号</p>
+      <p><i class="dot endfield"></i><span class="id">/skl切换终末地角色</span>序号</p>
+    </div>
+  </div>
+{% endif %}
+</section>
+{% else %}
+<section class="empty">
+  <h2>尚未绑定森空岛账号</h2>
+  <p>发送 <span class="id">/skl绑定</span> 扫码绑定账号</p>
+</section>
+{% endif %}
+<footer class="id">Generated by nonebot-plugin-skland</footer>
+</main>
+</body>
+</html>
+{% endautoescape %}

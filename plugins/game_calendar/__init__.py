@@ -42,15 +42,13 @@ require("nonebot_plugin_alconna")
 require("nonebot_plugin_apscheduler")
 require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_localstore")
-require("nonebot_plugin_skland")
+require("plugins.skland")
 require("plugins.endfield_wiki")
 require("plugins.skland_ef_theme")
 
 import nonebot_plugin_localstore as store
 from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
-from nonebot_plugin_skland.config import GACHA_DATA_PATH
-from nonebot_plugin_skland.data_source import ef_gacha_pool_data
 
 from plugins import ef_theme
 from plugins.skland_ef_theme.gacha import weapon_banner
@@ -58,7 +56,8 @@ from plugins import endfield_wiki as wiki
 from plugins.endfield_wiki import data as wiki_data
 from plugins.quick_buttons import send_buttons
 from plugins.shared import first_bot, unprompted_refused, write_json
-from plugins.skland_pools import POOL_CONTENT_URL
+from plugins.skland.config import GACHA_DATA_PATH
+from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data
 
 from . import arknights, themes
 from .services import merge, sources
@@ -88,6 +87,7 @@ POOL_ART_FILE = store.get_plugin_data_file("endfield_pools.json")  # 卡池 id -
 POOL_ART_AGE = 6 * 3600  # 一次结果（包括“还没有横幅”）保留多久
 ART_DIR = store.get_plugin_data_dir() / "img"  # 已下载的活动和卡池横幅
 ART_ATTEMPTS = 3
+ART_SECONDS = 60  # 一次横幅请求从头到尾的上限：对方一点一点地发时 httpx 不算超时，出图和开放通知会一直等下去
 ART_LIMIT = 4 * 1024 * 1024  # 字节；比这更大的不会是横幅
 COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 SPRITE_NAME = re.compile(r"[A-Za-z0-9_]+")
@@ -425,24 +425,32 @@ async def _banner(url: str) -> str:
     """横幅的 file:// URI，第一次用时下载；拿不到时为 ""（那一行就不显示横幅）。"""
     suffix = ".png" if url.lower().split("?")[0].endswith(".png") else ".jpg"
     path = ART_DIR / (hashlib.sha1(url.encode()).hexdigest()[:20] + suffix)
-    if not path.exists():
-        ART_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not path.exists() or not path.stat().st_size:
         for _ in range(ART_ATTEMPTS):  # 每次都新建连接：图鉴站有一个 CDN 节点有时不响应
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=8), follow_redirects=True, headers={"User-Agent": arknights.USER_AGENT}) as client:
+                async with asyncio.timeout(ART_SECONDS), httpx.AsyncClient(
+                        timeout=httpx.Timeout(30, connect=8), follow_redirects=True,
+                        headers={"User-Agent": arknights.USER_AGENT}) as client:
                     response = await client.get(url)
                 if response.status_code == 404 and (name := url.rpartition("/")[2]) != name.lower():
                     url = url[: -len(name)] + name.lower()  # 图鉴站有的图只存了全小写的文件名，表里却写着大写（幸运萝卜的 cardGame）
                     continue
                 response.raise_for_status()
-                if not response.headers.get("content-type", "").startswith("image/") or len(response.content) > ART_LIMIT:
+                kind = response.headers.get("content-type", "")
+                if not kind.startswith("image/") or not 0 < len(response.content) <= ART_LIMIT:
                     return ""
+                ART_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
                 tmp = path.with_suffix(".part")
                 tmp.write_bytes(response.content)
                 tmp.replace(path)
                 break
-            except httpx.HTTPError:
+            except (httpx.HTTPError, TimeoutError):
                 continue
+            except MatcherException:
+                raise
+            except Exception as e:  # 网址写坏、磁盘写不进：只少这一张横幅，日历和开放通知照常发
+                logger.warning(f"Activity banner not stored: {type(e).__name__}")
+                return ""
         else:
             logger.info("Activity banner unavailable; the row is drawn without it")
             return ""
@@ -464,9 +472,9 @@ def _pool_cache() -> dict:
 
 
 async def _endfield_pool_url(pool_id: str, render: bool = False) -> str:
-    """终末地卡池的横幅：先查 nonebot-plugin-skland 保存的表，没有再查游戏自己的卡池页（仅限当前卡池）。
+    """终末地卡池的横幅：先查本地的卡池表，没有再查游戏自己的卡池页（仅限当前卡池）。
     render：改取武器自身的图片（卡池页的 up6_banner，透明底），用于复刻合并的那一行。"""
-    known = ef_gacha_pool_data.get_pool(pool_id) if getattr(ef_gacha_pool_data, "pool_table", None) else None
+    known = ef_gacha_pool_data.get_pool(pool_id)
     if not render and known and (known.up6_image or known.rotate_image):
         return known.up6_image or known.rotate_image
     cache = _pool_cache()
@@ -475,16 +483,21 @@ async def _endfield_pool_url(pool_id: str, render: bool = False) -> str:
         return answer.get("render" if render else "url", "")
     url = render_url = ""
     try:
-        async with httpx.AsyncClient(timeout=20) as client:
+        async with asyncio.timeout(ART_SECONDS), httpx.AsyncClient(timeout=20) as client:
             response = await client.get(POOL_CONTENT_URL, params={"lang": "zh-cn", "pool_id": pool_id, "server_id": "1"})
         pool = (response.json().get("data") or {}).get("pool") or {}
         url = pool.get("up6_image") or pool.get("rotate_image") or ""
         render_url = pool.get("up6_banner") or ""
-    except (httpx.HTTPError, ValueError):
-        return ""  # 不记下来：下次再问
-    cache[pool_id] = {"url": url, "render": render_url, "ts": time.time()}
-    POOL_ART_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    write_json(POOL_ART_FILE, cache, ensure_ascii=False)
+        cache[pool_id] = {"url": url, "render": render_url, "ts": time.time()}
+        POOL_ART_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_json(POOL_ART_FILE, cache, ensure_ascii=False)
+    except OSError as e:  # 已经问到了，只是记不下来：这次照用，下次再问
+        logger.warning(f"Pool banner address not stored: {type(e).__name__}")
+    except MatcherException:
+        raise
+    except Exception as e:  # 不记下来：下次再问
+        logger.info(f"Pool banner address unavailable: {type(e).__name__}")
+        return ""
     return render_url if render else url
 
 
@@ -514,9 +527,13 @@ async def _pool_banners(game: Game, pool_rows: list[dict]) -> dict[str, str]:
 async def _weapon_banner(pool_id: str, cutout: str) -> str:
     """卡池页没有横幅（月映申领）：和抽卡记录页一样，官方的武器横幅底图叠上武器图。拿不到时为 ""。"""
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=8), follow_redirects=True, headers={"User-Agent": arknights.USER_AGENT}) as client:
+        async with asyncio.timeout(ART_SECONDS), httpx.AsyncClient(
+                timeout=httpx.Timeout(30, connect=8), follow_redirects=True,
+                headers={"User-Agent": arknights.USER_AGENT}) as client:
             return (await weapon_banner(client, pool_id, cutout)).as_uri()
-    except (httpx.HTTPError, OSError, ValueError):
+    except MatcherException:
+        raise
+    except Exception:
         logger.info("Weapon pool banner unavailable; the row is drawn without it")
         return ""
 
@@ -537,8 +554,13 @@ async def notice_picture(game: Game, opened: list[dict], now: datetime) -> bytes
 # ── 开放通知 ────────────────────────────────────────────────────────────
 
 
+_unsaved: dict[str, dict] | None = None  # 没能写进磁盘的状态：下一轮检查接着用它，发过的群不会再收到一遍
+
+
 def _load_state() -> dict[str, dict]:
     """announced：每个游戏已经通知过的 key；sending：正在群发的通知（它的 key 和已经发过的群），重启后接着发。"""
+    if _unsaved is not None:
+        return _unsaved
     try:
         saved = json.loads(STATE_FILE.read_text("utf-8"))
     except (OSError, ValueError):
@@ -550,6 +572,17 @@ def _save_state(state: dict[str, dict]) -> None:
     STATE_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     announced = {game: sorted(keys) for game, keys in state["announced"].items()}
     write_json(STATE_FILE, {"announced": announced, "sending": state["sending"]}, ensure_ascii=False)
+
+
+def _save_progress(state: dict[str, dict]) -> None:
+    """群发途中用这个：磁盘写不进去也要接着发，记在内存里，之后每轮检查再写。"""
+    global _unsaved
+    try:
+        _save_state(state)
+        _unsaved = None
+    except OSError as e:
+        _unsaved = state
+        logger.warning(f"Activity notice progress not written: {type(e).__name__}")
 
 
 def due(items: list[dict], announced: set[str], now: datetime) -> tuple[list[dict], set[str]]:
@@ -644,7 +677,7 @@ async def _check_game(game: Game, state: dict[str, dict], now: datetime) -> None
     started = time.time()
     image = await notice_picture(game, fresh, now)
     logger.info(f"Activity notice started for {len(fresh)} {game.key} activities, {len(record['done'])} groups already done")
-    stats = await _broadcast(image, record["done"], lambda: _save_state(state), record["sent"])
+    stats = await _broadcast(image, record["done"], lambda: _save_progress(state), record["sent"])
     # 一条都没发出去（机器人离线、出错）：下次检查时再试；全被拒收的再试也一样，重启前发过的群按拒收算
     if stats["ok"] or ((stats["refused"] or stats["skipped"]) and not stats["fail"]):
         state["announced"][game.key] = sorted(announced | set(record["keys"]))
@@ -659,6 +692,8 @@ async def _check() -> None:
         return
     async with _check_lock:
         state = _load_state()
+        if _unsaved is not None:
+            _save_progress(state)
         for game in GAMES:
             try:
                 await _check_game(game, state, datetime.now(CN))

@@ -2,21 +2,20 @@
 
 计入哪些卡池：只算 6★ UP 合计占 6★ 70% 的卡池（两个各 35%）：gachaRuleType 1 的限定寻访，外加 2020 年春节的
 地生五金（它在表里记成 0）。UP 名单和比例取自卡池详情（gacha_details 的 upCharInfo 里 rarityRank 5 那一组，各自的
-percent 相加；上游 _get_up_chars 在没有 upCharInfo 时拿 availCharInfo 充数，这里不用）。
+percent 相加）。
 其余卡池都不算：标准寻访（存下来的记录太少，凑够 4 个 UP 的没几个人）、中坚寻访、联动寻访、联合行动、常驻、
 跨年欢庆、定向甄选、归航寻访、新人特惠寻访。
 算进来的卡池里，不在这个卡池 UP 名单里的 6★ 都算歪，所以五倍权重的往期限定也是歪。
 
-平均每个 UP 的抽数，和终末地一样（plugins/skland_limited.py 的 up_avg、weapon_up_avg）：
+平均每个 UP 的抽数，和终末地一样（plugins/skland/services/gacha.py 的 EfRecord）：
 限定寻访的抽数，减去最后一个 UP 之后的抽数（当前垫抽，还没出 UP），除以 UP 个数。没出 UP 就结束的旧卡池，
 抽数照算（已经花掉了）。限定寻访每期单独保底、不继承，和终末地的武器池一样，只扣所有限定寻访里最后一个 UP
 之后的抽（这些抽若落在已经结束的一期，其实已经作废，也一并不算）。
 免费的抽不算：只能去掉标了 is_free 的行，而森空岛的明日方舟记录不标免费寻访（限定寻访每天的免费单抽
-和普通的抽分不开）。小黑盒导入的行（pos < 0；3、4 星是占位行）是真实的抽，照算；它们的 pos 随时间
-递增，所以全部按（时间，pos）排先后。
+和普通的抽分不开）。小黑盒导入的行（pos < 0；3、4 星是占位行）是真实的抽，照算。
 
-卡池表或卡池详情没加载时什么都不算（NotReady）。上游的模型丢掉了 percent，所以 UP 名单和比例从上游
-缓存的原始文件（gacha_details.json）读，文件变了才重读。
+卡池表或卡池详情没加载时什么都不算（NotReady）。读进内存的卡池详情里没有 percent，所以 UP 名单和比例从
+存着的原始文件（gacha_details.json）读，文件变了才重读。
 """
 
 from __future__ import annotations
@@ -27,11 +26,10 @@ import re
 from dataclasses import dataclass
 
 from nonebot import logger
-from nonebot_plugin_skland.data_source import gacha_table_data
-from nonebot_plugin_skland.model import GachaRecord
-from nonebot_plugin_skland.services.gacha import group_gacha_records
 
 from plugins import ark_theme
+from plugins.ark_tables import gacha_table_data
+from plugins.skland.services.gacha import ARK_SIX, Pull
 
 from .pictures import FULL_COLUMNS, Look
 from .ranking import MIN_UP, Board, Shown
@@ -39,7 +37,6 @@ from .ranking import MIN_UP, Board, Shown
 WIDTH = 1000
 SCALE, QUALITY = 1.5, 80  # 和 /卫戍榜 一样：深色底上的小字，1.25x q65 发虚
 SNAPSHOT_VERSION = 2  # 计算方法变了就加一，这样之前保存的数字都不会再用
-SIX = 5  # 上游的稀有度从 0 算起
 LIMITED_SHARE = 0.7  # 限定寻访：6★ UP 合计占 6★ 的比例
 BASIS = (
     f"数据来自已保存的抽卡记录（00:30–01:30 自动更新，不常玩的人隔几天）；平均抽数 = 抽数 ÷ UP 数，没出 UP 就结束的卡池抽数照算，"
@@ -91,7 +88,7 @@ def up_lists(raw: dict) -> dict[str, tuple[tuple[str, ...], float]]:
     found = {}
     for pool in raw.get("gachaPoolClient") or []:
         detail = ((pool.get("gachaPoolDetail") or {}).get("detailInfo") or {}).get("upCharInfo") or {}
-        six = [group for group in detail.get("perCharList") or [] if group.get("rarityRank") == SIX]
+        six = [group for group in detail.get("perCharList") or [] if group.get("rarityRank") == ARK_SIX]
         ups = tuple(char for group in six for char in group.get("charIdList") or [])
         if ups:
             found[pool["gachaPoolId"]] = (ups, sum(float(group.get("percent") or 0) * len(group.get("charIdList") or []) for group in six))
@@ -133,27 +130,12 @@ def pools_key() -> str:
 # ---------------------------------------------------------------- 一个成员的数字
 
 
-def numbers(pools: list) -> tuple[float, int, int]:
-    """一组卡池的（平均每个 UP 的抽数，UP 个数，抽数）；平均不含最后一个 UP 之后的抽，没有 UP 时为 0。"""
-    pulls = sorted(
-        ((group.gacha_ts, pull.pos, pull.rarity == SIX and pull.char_id in pool.up_six_chars) for pool in pools for group in pool.records for pull in group.pulls),
-        key=lambda pull: pull[:2],
-    )
-    ups = sum(up for *_, up in pulls)
-    if not ups:
-        return 0.0, 0, len(pulls)
-    tail = next(i for i, (*_, up) in enumerate(reversed(pulls)) if up)
-    return (len(pulls) - tail) / ups, ups, len(pulls)
-
-
-def stat_of(records: list[GachaRecord]) -> Stat:
+def stat_of(pulls: list[Pull]) -> Stat:
+    """最后一个 UP 是所有限定寻访里的第几抽，除以 UP 个数，就是平均；没有 UP 时为 0。"""
     pools = counted()
-    limited = []
-    for pool in group_gacha_records([r for r in records if not r.is_free]).pools:
-        if (ups := pools.get(pool.gachaPoolId)) is not None:
-            pool.up_six_chars = list(ups)  # 上游在没有 upCharInfo 时用 availCharInfo，这里只认真正的 UP
-            limited.append(pool)
-    return Stat(*numbers(limited))
+    limited = sorted(pull for pull in pulls if pull.pool_id in pools and not pull.is_free)
+    ups = [n for n, pull in enumerate(limited, 1) if pull.rarity == ARK_SIX and pull.item_id in pools[pull.pool_id]]
+    return Stat(ups[-1] / len(ups) if ups else 0.0, len(ups), len(limited))
 
 
 # ---------------------------------------------------------------- 图的样式：/卫戍榜 的部件，同样的排版

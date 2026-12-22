@@ -8,6 +8,9 @@ from __future__ import annotations
 import re
 
 LIST_LIMIT = 12  # 群通知里每行最多列出的名字数
+# 游戏里不会一条都没有的类别。基质不算：它读不懂时本来就留空，不能因此拦下整份索引
+FILLED = ("weapons", "equip_sets", "equip_items", "leaders", "gacha_pools", "calendar.activities", "calendar.pools",
+          "endgame.tower", "endgame.monument")
 
 
 def _monument(series: dict) -> str:
@@ -37,6 +40,16 @@ def added(old: dict, new: dict) -> dict[str, list[str]]:
     """新索引有而旧索引没有的名字。丰碑多了关卡就算新增，并列出它的全部关卡。"""
     before, after = names(old), names(new)
     return {kind: [name for name in after[kind] if name and name not in set(before.get(kind, ()))] for kind in after}
+
+
+def emptied(old: dict, new: dict) -> list[str]:
+    """旧索引里有内容、新索引里一条都没有的类别：是游戏数据换了字段名，不是真的没了。"""
+    def rows(index: dict, category: str) -> dict | list:
+        for key in category.split("."):
+            index = index.get(key) or {}
+        return index
+
+    return [category for category in FILLED if rows(old, category) and not rows(new, category)]
 
 
 def _joined(items: list[str]) -> str:

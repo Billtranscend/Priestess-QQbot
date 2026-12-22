@@ -27,7 +27,7 @@ bot.py 总是加载本插件。各文件分工：
 - 合并转发卡片（多页的回复）没有对应物：各页依次发送，每条消息最多带一张图。设置了
   OFFICIAL_BRIDGE_FORWARD_STITCH_HEIGHT 时，只含图片的卡片改为拼成不超过该像素高度的长图
   （默认关闭）。
-- 占位编号不会重复分配。
+- 占位编号不会重复分配：映射表用过之后不见了或是空的，机器人不启动，要先从备份恢复（见 idmap.py）。
 - 回复只挂在被回复成员自己的消息上（作为“被动”消息）；平台不会替插件 @ 这位成员，
   插件写的 @ 照样发。推送不挂在任何消息上。
 
@@ -49,7 +49,9 @@ from nonebot.adapters import Bot as AnyBot
 from nonebot.adapters.qq import Adapter as QQAdapter
 from nonebot.adapters.qq import Bot as QQBot
 from nonebot.adapters.qq import event as qe
-from nonebot.adapters.qq.models import Dispatch
+from nonebot.adapters.qq.models import Dispatch, InvalidSession, Payload, ShardUrlGetReturn
+from nonebot.drivers import WebSocket
+from nonebot.exception import WebSocketClosed
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
 from pydantic import ValidationError
@@ -302,6 +304,57 @@ async def _handle_event(self: QQBot, event: qe.Event | GroupChange | None) -> No
 # 这里没有插件是针对官方适配器写的：它的所有事件都经过桥接。
 QQBot.handle_event = _handle_event  # type: ignore[method-assign]
 
+GATEWAY_RETRY = 30.0  # 秒：两次问网关地址、两次重新鉴权之间至少隔这么久（每天能开的会话有限）
+GATEWAY_SILENCE = 180.0  # 秒：心跳约 41 秒一次，每次都有应答；这么久什么都没收到，连接其实已经断了
+SESSION_LOST = (4006, 4007)  # 平台的关闭码：旧会话不能恢复，只能重新鉴权
+
+_shard_url_get, _receive_payload = QQBot.shard_url_get, QQAdapter.receive_payload
+_identify_at: dict[str, float] = {}  # AppID -> 最近一次获准重新鉴权的时刻
+
+
+async def _gateway(self: QQBot) -> ShardUrlGetReturn:
+    """适配器只在启动时问一次网关地址，问不到就一直离线；会话次数剩 0 时又照样去连。所以在这里等到能连为止。"""
+    while True:
+        wait = GATEWAY_RETRY
+        try:
+            found = await _shard_url_get(self)
+        except Exception as e:
+            logger.error(f"official bridge: gateway address not read ({type(e).__name__}); next try in {wait:.0f}s")
+        else:
+            limit = found.session_start_limit
+            if limit.remaining > 0:
+                return found
+            wait = max(wait, limit.reset_after / 1000)  # 平台给的是毫秒
+            logger.error(f"official bridge: no session starts left today; next try in {wait:.0f}s")
+        await asyncio.sleep(wait)
+
+
+async def _pace_identify(bot: QQBot) -> None:
+    """马上又要重新鉴权时先等够间隔；适配器自己 3 秒就重来，会把当天的会话次数用光。隔得够久的不等。"""
+    now = time.monotonic()
+    at = max(now, _identify_at.get(bot.self_id, now - GATEWAY_RETRY) + GATEWAY_RETRY)
+    _identify_at[bot.self_id] = at
+    await asyncio.sleep(at - now)
+
+
+async def _receive(self: QQAdapter, bot: QQBot, ws: WebSocket) -> Payload:
+    """适配器不管的两种情形：连接还开着却再也收不到东西；旧会话已作废，它仍一直拿来恢复。"""
+    try:
+        payload = await asyncio.wait_for(_receive_payload(self, bot, ws), GATEWAY_SILENCE)
+    except WebSocketClosed as e:
+        if e.code in SESSION_LOST:
+            bot.reset()
+        if not bot.ready:
+            await _pace_identify(bot)
+        raise
+    if isinstance(payload, InvalidSession):
+        await _pace_identify(bot)
+    return payload
+
+
+QQBot.shard_url_get = _gateway  # type: ignore[method-assign]
+QQAdapter.receive_payload = _receive  # type: ignore[method-assign]
+
 _payload_to_event = QQAdapter.payload_to_event
 _dispatch_repr = Dispatch.__repr__
 
@@ -334,13 +387,14 @@ def _keep_author_extras(payload: Dispatch) -> qe.Event | GroupChange | None:
                 if isinstance(item, dict) and (item.get("scope") == "all" or item.get("member_openid"))
             ]
             payload = payload.model_copy(update={"data": {**data, "mentions": mentions}})
-    if isinstance(data, dict) and isinstance(data.get("msg_elements"), list):
-        # 被引用的聊天记录作为元素传来时缺少适配器要求引用消息必须有的两个字段，整条消息会因此
-        # 被丢弃。
-        for element in data["msg_elements"]:
-            if isinstance(element, dict):
-                element.setdefault("msg_idx", "")
-                element.setdefault("message_type", 0)
+    if isinstance(data, dict):
+        # 适配器要求、桥接用不着的几项：平台不给时补上，否则整条消息会被丢弃。
+        for part, key, blank in (
+            (data.get("author"), "bot", False), (data.get("message_scene"), "source", ""),
+            *((item, "content_type", "") for item in data.get("attachments") or []),
+        ):
+            if isinstance(part, dict) and part.get(key) is None:
+                part[key] = blank
     return _payload_to_event(payload)
 
 

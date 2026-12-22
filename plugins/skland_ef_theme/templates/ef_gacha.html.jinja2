@@ -1,5 +1,17 @@
 {#- Restyled from ef_gacha.html.jinja2 of nonebot-plugin-skland 0.7.1 (https://github.com/FrostN0v0/nonebot-plugin-skland), MIT License, Copyright (c) 2025 FrostN0v0. See THIRD_PARTY_NOTICES.md. -#}
 {% from "ef_gacha_macros.html.jinja2" import ef_pool_card %}
+{# 抽数：不含免费十连，免费十连单列 #}
+{% macro counted(pools, unit='<small>抽</small>') %}{{ pools | sum(attribute='paid') }}{{ unit }}{% if pools | sum(attribute='free') %}<em>另 免费{{ pools | sum(attribute='free') }}</em>{% endif %}{% endmacro %}
+{# 保底进度条：抽满 limit 必出六星 #}
+{% macro meter(label, pity, limit=80) %}
+                    <div class="pity-meter">
+                        <div class="pl">
+                            <span>{{ label }}</span>
+                            <span>{{ pity }}/{{ limit }}</span>
+                        </div>
+                        <div class="meter"><u style="width: {{ [(pity / limit * 100) | int, 100] | min }}%;"></u></div>
+                    </div>
+{% endmacro %}
 
 <!DOCTYPE html>
 <html>
@@ -145,7 +157,7 @@ img { display: block; }
 .pool .ps b i { font-style: normal; color: var(--ef-faint); margin: 0 2px; }
 .pool .ps small { display: block; font-size: 11px; color: var(--ef-sub); }
 
-/* record list (newest on top, like upstream) */
+/* record list, newest on top */
 .recs { display: flex; flex-direction: column-reverse; }
 .rec { padding: 4px 8px 5px; border-top: 1px solid var(--ef-line-2); }
 .recs > .rec:last-child { border-top: 0; }
@@ -222,7 +234,7 @@ img { display: block; }
 </head>
 
 <body class="ef">
-    {# 一张图只放一种卡池：view.kind 是 "special"、"weapon" 或 "other"（由 plugins/skland_ef_theme/gacha.py 排版） #}
+    {# 一张图只放一类卡池，排版见 plugins/skland_ef_theme/gacha.py 的 Sheet，数字见 plugins/skland/services/gacha.py 的 EfRecord #}
     <div class="page{% if view.columns | length == 1 %} narrow{% endif %}" style="width: {{ view.page_width }}px; padding: {{ view.padding }}px;">
 
         {# 账号信息横条 #}
@@ -231,34 +243,30 @@ img { display: block; }
             <div class="who">
                 <div class="avatar"><img src="{{ avatar_url }}" alt="avatar"></div>
                 <div>
-                    <h1>{{ character.nickname }}</h1>
-                    <p>UID: {{ character.role_id }}</p>
+                    <h1>{{ nickname | e }}</h1>
+                    <p>UID: {{ role_id }}</p>
                 </div>
             </div>
             <div class="code">
-                {# 抽数一律不含免费十连，免费十连单列 #}
-                {% set free_total = record.all_pools | sum(attribute='free_pulls') %}
-                TOTAL<b>{{ record.paid_total }}<small>抽</small></b>
+                TOTAL<b>{{ record.paid }}<small>抽</small></b>
                 <div class="split">
-                    <span>角色池<i>{{ record.char_pools | sum(attribute='paid_pulls') }}</i></span>
-                    <span>武器池<i>{{ record.weapon_pools | sum(attribute='paid_pulls') }}</i></span>
-                    {% if free_total %}<span>另 免费十连<i>{{ free_total }}</i></span>{% endif %}
+                    <span>角色池<i>{{ record.chars | sum(attribute='paid') }}</i></span>
+                    <span>武器池<i>{{ record.weapon | sum(attribute='paid') }}</i></span>
+                    {% if record.pools | sum(attribute='free') %}<span>另 免费十连<i>{{ record.pools | sum(attribute='free') }}</i></span>{% endif %}
                 </div>
             </div>
         </div>
 
         {# 记录范围说明：官方接口不提供更早的抽数 #}
-        {% if ef_since %}
         <div class="note">
-            <b>记录自 {{ ef_since }} 起</b>
-            {% if ef_imported %}
-            <span>含小黑盒导入 {{ ef_imported }} 抽（只记六星、五星与抽数）</span>
+            <b>记录自 {{ record.since | day }} 起</b>
+            {% if record.imported %}
+            <span>含小黑盒导入 {{ record.imported }} 抽（只记六星、五星与抽数）</span>
             {% else %}
             <span>官方接口不提供更早的记录，此前的抽数未计入，各池第一个六星的抽数可能偏少；发送 /导入小黑盒 可补全</span>
             {% endif %}
             <span><i class="g">赠送</i>为满抽数自动赠送，不是抽出来的；免费十连不计入抽数与保底</span>
         </div>
-        {% endif %}
 
         {# 统计卡片：只放这张图里的卡池类型 #}
         {% if view.tiles %}
@@ -267,165 +275,100 @@ img { display: block; }
                 {# 限定池统计 #}
                 <div class="stat">
                     <h4>限定池</h4>
-                    <div class="big">{{ record.limited_pools | sum(attribute='paid_pulls') }}<small>抽</small>{% if record.limited_pools | sum(attribute='free_pulls') %}<em>另 免费{{ record.limited_pools | sum(attribute='free_pulls') }}</em>{% endif %}</div>
+                    <div class="big">{{ counted(record.limited) }}</div>
                     <div class="kv">
                         <div>
-                            <b><span class="six">{{ record.special_total_six }}</span><i>/</i><span class="spook">{{ record.special_total_spook }}</span></b>
+                            <b><span class="six">{{ record.limited | sum(attribute='sixes') }}</span><i>/</i><span class="spook">{{ record.limited_spooks }}</span></b>
                             <small>6★/歪</small>
                         </div>
                         <div>
-                            <b>{{ "%.1f"|format(record.special_up_avg) if record.special_up_avg is not none else "-" }}</b>
+                            {% set average = record.limited_up_average %}
+                            <b>{{ "%.1f"|format(average) if average is not none else "-" }}</b>
                             <small>UP平均</small>
                         </div>
                     </div>
-                    {# 限定池跨池小保底进度条 #}
-                    <div class="pity-meter">
-                        <div class="pl">
-                            <span>{{ "限定寻访小保底" if record.rerun_pools else "小保底" }}</span>
-                            <span>{{ record.special_pity }}/80</span>
-                        </div>
-                        <div class="meter"><u style="width: {{ (record.special_pity / 80 * 100) | int }}%;"></u></div>
-                    </div>
-                    {# 重构寻访的小保底在各期重构寻访之间继承，和限定寻访互不影响 #}
-                    {% if record.rerun_pools %}
-                    <div class="pity-meter">
-                        <div class="pl">
-                            <span>重构寻访小保底</span>
-                            <span>{{ record.rerun_pity }}/80</span>
-                        </div>
-                        <div class="meter"><u style="width: {{ (record.rerun_pity / 80 * 100) | int }}%;"></u></div>
-                    </div>
+                    {{ meter("限定寻访小保底" if record.rerun else "小保底", record.special_pity) }}
+                    {% if record.rerun %}
+                    {{ meter("重构寻访小保底", record.rerun_pity) }}
                     {% endif %}
-
                 </div>
 {% endif %}
 {% if 'weapon' in view.tiles %}
                 {# 武器池统计 #}
                 <div class="stat">
+                    {% set average = record.weapon_up_average %}
                     <h4>武器池</h4>
-                    <div class="big">{{ record.weapon_pools | sum(attribute='paid_pulls') }}<small>抽</small>{% if record.weapon_pools | sum(attribute='free_pulls') %}<em>另 免费{{ record.weapon_pools | sum(attribute='free_pulls') }}</em>{% endif %}</div>
+                    <div class="big">{{ counted(record.weapon) }}</div>
                     <div class="kv">
                         <div>
-                            <b><span class="six">{{ record.weapon_total_six }}</span><i>/</i><span class="spook">{{ record.weapon_total_spook }}</span></b>
+                            <b><span class="six">{{ record.weapon | sum(attribute='sixes') }}</span><i>/</i><span class="spook">{{ record.weapon_spooks }}</span></b>
                             <small>6★/歪</small>
                         </div>
                         <div>
-                            <b>{{ "%.1f"|format(record.weapon_up_avg) if record.weapon_up_count > 0 else "-" }}</b>
+                            <b>{{ "%.1f"|format(average) if average is not none else "-" }}</b>
                             <small>UP平均</small>
                         </div>
                     </div>
                     {# 口径说明：旧池抽了没出 UP 的抽数也算成本，小黑盒不算 #}
-                    {% if record.weapon_up_count > 0 %}<div class="upnote">UP平均含旧池未出 UP 的抽数，与小黑盒口径不同</div>{% endif %}
-                    {# 武器池保底进度条 #}
-                    <div class="pity-meter">
-                        <div class="pl">
-                            <span>保底</span>
-                            <span>{{ record.weapon_pity }}/80</span>
-                        </div>
-                        <div class="meter"><u style="width: {{ (record.weapon_pity / 80 * 100) | int }}%;"></u></div>
-                    </div>
+                    {% if average is not none %}<div class="upnote">UP平均含旧池未出 UP 的抽数，与小黑盒口径不同</div>{% endif %}
+                    {{ meter("保底", record.weapon_pity, record.weapon[0].limit) }}
                 </div>
 {% endif %}
 {% if 'standard' in view.tiles %}
                 {# 常驻池统计 #}
                 <div class="stat">
                     <h4>常驻池</h4>
-                    <div class="big">{{ record.standard_pools | sum(attribute='paid_pulls') }}<small>抽</small>{% if record.standard_pools | sum(attribute='free_pulls') %}<em>另 免费{{ record.standard_pools | sum(attribute='free_pulls') }}</em>{% endif %}</div>
+                    <div class="big">{{ counted(record.standard) }}</div>
                     <div class="kv">
                         <div>
-                            <b><span class="six">{{ record.standard_total_six }}</span></b>
+                            <b><span class="six">{{ record.standard | sum(attribute='sixes') }}</span></b>
                             <small>6★</small>
                         </div>
                         <div>
-                            <b>{{ "%.1f"|format(record.standard_six_avg) if record.standard_six_avg is not none else "-" }}</b>
+                            {% set average = record.standard_average %}
+                            <b>{{ "%.1f"|format(average) if average is not none else "-" }}</b>
                             <small>6★平均</small>
                         </div>
                     </div>
-                    {# 常驻池保底进度条 #}
-                    <div class="pity-meter">
-                        <div class="pl">
-                            <span>保底</span>
-                            <span>{{ record.standard_pity }}/80</span>
-                        </div>
-                        <div class="meter"><u style="width: {{ (record.standard_pity / 80 * 100) | int }}%;"></u></div>
-                    </div>
+                    {{ meter("保底", record.standard_pity) }}
                 </div>
-{% endif %}
-{% if 'joint' in view.tiles %}
-                {# 联合寻访统计 #}
-                {% if record.joint_pools %}
-                <div class="stat">
-                    <h4>联合寻访</h4>
-                    <div class="big">{{ record.joint_pools | sum(attribute='paid_pulls') }}<small>抽</small>{% if record.joint_pools | sum(attribute='free_pulls') %}<em>另 免费{{ record.joint_pools | sum(attribute='free_pulls') }}</em>{% endif %}</div>
-                    <div class="kv">
-                        <div>
-                            <b><span class="six">{{ record.joint_total_six }}</span></b>
-                            <small>6★</small>
-                        </div>
-                        <div>
-                            <b>{{ "%.1f"|format(record.joint_six_avg) if record.joint_six_avg is not none else "-" }}</b>
-                            <small>6★平均</small>
-                        </div>
-                    </div>
-                </div>
-                {% endif %}
 {% endif %}
 {% if 'beginner' in view.tiles %}
                 {# 新手池统计 #}
-                {% if record.beginner_pools %}
                 <div class="stat">
                     <h4>新手池</h4>
-                    <div class="big">{{ record.beginner_total_pulls }}<small>抽</small></div>
+                    <div class="big">{{ record.beginner | sum(attribute='total') }}<small>抽</small></div>
                     <div class="kv">
                         <div>
-                            <b><span class="six">{{ record.beginner_pools | sum(attribute='total_six_stars') }}</span></b>
+                            <b><span class="six">{{ record.beginner | sum(attribute='sixes') }}</span></b>
                             <small>6★</small>
                         </div>
                         <div>
-                            <b>{{ record.beginner_total_pulls }}/40</b>
+                            <b>{{ record.beginner | sum(attribute='total') }}/40</b>
                             <small>进度</small>
-                        </div>
-                    </div>
-                </div>
-                {% endif %}
-{% endif %}
-{% if 'rerun' in view.tiles %}
-                {# 重构寻访统计（上游没有这一类，数值在这里直接算） #}
-                {% set rerun_paid = record.rerun_pools | sum(attribute='paid_pulls') %}
-                {% set rerun_six = record.rerun_pools | sum(attribute='total_six_stars') %}
-                <div class="stat">
-                    <h4>重构寻访</h4>
-                    <div class="big">{{ rerun_paid }}<small>抽</small>{% if record.rerun_pools | sum(attribute='free_pulls') %}<em>另 免费{{ record.rerun_pools | sum(attribute='free_pulls') }}</em>{% endif %}</div>
-                    <div class="kv">
-                        <div>
-                            <b><span class="six">{{ rerun_six }}</span></b>
-                            <small>6★</small>
-                        </div>
-                        <div>
-                            <b>{{ record.rerun_pools[0].pity_count if record.rerun_pools else "-" }}</b>
-                            <small>已垫</small>
                         </div>
                     </div>
                 </div>
 {% endif %}
 {% if 'arsenal' in view.tiles %}
             {# 武库配额 #}
+            {% set net = record.quota_earned - record.quota_spent %}
             <div class="stat arsenal">
                 <h4>武库配额</h4>
                 <div class="kv">
                     <div>
-                        <b>{{ record.char_arsenal_quota_earned }}</b>
+                        <b>{{ record.quota_earned }}</b>
                         <small>产出</small>
                     </div>
                     <div>
-                        <b>{{ record.weapon_arsenal_quota_consumed }}</b>
+                        <b>{{ record.quota_spent }}</b>
                         <small>消耗</small>
                     </div>
                 </div>
                 <div class="kv net">
                     <div>
-                        <b class="{% if record.arsenal_quota_net >= 0 %}pos{% else %}neg{% endif %}">
-                            {{ record.arsenal_quota_net }}
+                        <b class="{% if net >= 0 %}pos{% else %}neg{% endif %}">
+                            {{ net }}
                         </b>
                         <small>净值</small>
                     </div>
@@ -435,16 +378,16 @@ img { display: block; }
         </div>
         {% endif %}
 
-        {# 卡池：每列一个面板；限定池、武器池按高度分列，其余卡池每种一列 #}
+        {# 卡池：每列一个面板；限定池、武器池按高度分列，其余卡池一列 #}
         <div class="cols">
             {% for column in view.columns %}
             <div class="col">
                 {% for section in column.sections %}
                 <div class="ef-sec">
-                    <h3>{{ section.title }}<small>{{ section.pools | sum(attribute='paid_pulls') }}<i>抽</i>{% if section.pools | sum(attribute='free_pulls') %}<em>另 免费{{ section.pools | sum(attribute='free_pulls') }}</em>{% endif %}</small></h3>
+                    <h3>{{ section.title }}<small>{{ counted(section.pools, '<i>抽</i>') }}</small></h3>
                     <div class="pools">
                         {% for pool in section.pools %}
-                        {{ ef_pool_card(pool, section.title, "", gacha_data=record, gifts=ef_gifts) }}
+                        {{ ef_pool_card(pool, rows(pool)) }}
                         {% endfor %}
                     </div>
                 </div>

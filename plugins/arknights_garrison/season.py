@@ -5,7 +5,7 @@
 只存这几样，不存阵容和名字。对局长期保存，换了赛季也留着（图上只统计当前赛季）；不再绑定的角色的对局由 prune 删掉
 （每天统计卫戍榜之后）。
 
-赛季按森空岛的 activityId 分（和官方生涯、上游 GarrisonView 相同）：规程序列I（2026-11 至 2027-05）是一个 activityId，
+赛季按森空岛的 activityId 分（和官方生涯相同）：规程序列I（2026-11 至 2027-05）是一个 activityId，
 其间 2027-01 的协议更新换的是版本（versionId），所以每局记下版本，以后要按版本分开也还能分。
 官方生涯里有本赛季用得最多的三个策略和场数（每天 10:00 刷新），这三个取官方场数和记录到的场数中较大的。
 """
@@ -20,18 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nonebot import logger
-from nonebot.compat import model_dump
-from nonebot_plugin_skland.schemas.arknights.garrison import (
-    GarrisonBondStat,
-    GarrisonCareer,
-    GarrisonRecord,
-    GarrisonResource,
-    GarrisonResources,
-    GarrisonStrategyStat,
-    GarrisonView,
-    _band_item,
-    _bond_item,
-)
+
+from plugins.skland.schemas.garrison import GarrisonCareer, GarrisonRecord
 
 MAX_RECORDS = 5000  # 每个角色每赛季最多存的局数，多了丢最早的（序列I约半年，打得多的人一天十几局）
 SCHEMA = """
@@ -50,7 +40,7 @@ def role_key(uid: str) -> str:
 
 
 def brief(record: GarrisonRecord) -> list:
-    """一局的摘要。盟约只记激活了的，同一盟约记这一局里最高的层数（和上游 GarrisonView 的算法相同）。"""
+    """一局的摘要。盟约只记激活了的，同一盟约记这一局里最高的层数。"""
     layers: dict[str, int] = {}
     for bond in record.bondInfo:
         if bond.activate and bond.bondId.strip():
@@ -62,13 +52,13 @@ def brief(record: GarrisonRecord) -> list:
     ]
 
 
-def _well_formed(entry) -> bool:
+def well_formed(entry) -> bool:
     """形状对的摘要（库被手改坏了的条目跳过）。"""
     return (isinstance(entry, list) and len(entry) == 8 and all(isinstance(entry[i], int) for i in (0, 1, 3, 4, 5))
             and isinstance(entry[2], str) and isinstance(entry[6], list) and isinstance(entry[7], str))
 
 
-def _layers(entry: list) -> list[tuple[str, int]]:
+def bond_layers(entry: list) -> list[tuple[str, int]]:
     return [(pair[0], pair[1]) for pair in entry[6] if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str) and isinstance(pair[1], int)]
 
 
@@ -169,16 +159,16 @@ def summarize(records: dict[str, list], official: dict[str, int] | None = None) 
     bands: dict[str, list[int]] = {}  # 策略 -> [场数, 完成, 最近一局的开始时间]
     bonds: dict[str, list[int]] = {}  # 盟约 -> [场数, 完成, 最高层数]
     boss = hidden = seconds = timed = 0
-    entries = [entry for entry in records.values() if _well_formed(entry)]
+    entries = [entry for entry in records.values() if well_formed(entry)]
     for entry in entries:
         start, end, band, done, killed, hidden_killed = entry[:6]
-        done = int(done == 1)  # 和上游一样，只有 1 算完成
+        done = int(done == 1)  # 只有 1 是完成
         if band:
             row = bands.setdefault(band, [0, 0, 0])
             row[0] += 1
             row[1] += done
             row[2] = max(row[2], start)
-        for bond, layer in _layers(entry):
+        for bond, layer in bond_layers(entry):
             row = bonds.setdefault(bond, [0, 0, layer])
             row[0] += 1
             row[1] += done
@@ -199,42 +189,3 @@ def official_bands(career: GarrisonCareer) -> dict[str, int]:
     """官方生涯里本赛季用得最多的三个策略 -> 场数。"""
     pairs = [(career.top1BandUseId, career.top1BandUseCnt), (career.top2BandUseId, career.top2BandUseCnt), (career.top3BandUseId, career.top3BandUseCnt)]
     return {band.strip(): count for band, count in pairs if band.strip() and count}
-
-
-def _duration(seconds: int) -> str:
-    hours, minutes = divmod(seconds // 60, 60)
-    return f"{hours}时{minutes}分" if hours else f"{minutes}分"
-
-
-def _listing(resources: GarrisonResources, activity: str, table: str, key: str) -> GarrisonResource:
-    """写名字和图标用的资源表：当前版本的；协议更新后换下的策略、盟约当前版本里没有，用还有它的旧版本的。"""
-    current = resources.current_resource(activity)
-    if key in getattr(current, table):
-        return current
-    return next((resource for resource in resources.resources if key in getattr(resource, table)), current)
-
-
-def season_view(view: GarrisonView, records: dict[str, list], career: GarrisonCareer, resources: GarrisonResources, activity: str) -> GarrisonView:
-    """把上游按最近 100 局算的偏好、Boss 击杀和游戏时长换成按本赛季记录到的对局算的。"""
-    season = summarize(records, official_bands(career))
-    if not season.games and not season.bands:
-        return view
-    badges = {badge.id: badge for badge in career.bandBadges}
-    strategies = [
-        GarrisonStrategyStat(**{**model_dump(_band_item(_listing(resources, activity, "bandInfo", band), band, badge=badges.get(band))), "count": count},
-                             recent_count=seen, recent_wins=wins)
-        for band, count, seen, wins in season.bands
-    ]
-    bonds = [
-        GarrisonBondStat(**{**model_dump(_bond_item(_listing(resources, activity, "bondInfo", bond), bond)), "count": count}, recent_count=count, max_layer=top)
-        for bond, count, _, top in season.bonds
-    ]
-    scope = f"本赛季记录到 {season.games} 局" if season.games else "暂无战绩记录"
-    metrics = []
-    for metric in view.metrics:
-        if metric.label == "Boss 击杀" and season.games:
-            metric = metric.model_copy(update={"value": str(season.boss), "secondary_value": str(season.hidden), "detail": scope})
-        elif metric.label == "游戏时长" and season.games:
-            metric = metric.model_copy(update={"value": _duration(season.seconds) if season.seconds is not None else "未知", "detail": scope})
-        metrics.append(metric)
-    return view.model_copy(update={"strategies": strategies, "bonds": bonds, "metrics": metrics, "recent_count": season.games, "recent_scope": scope})

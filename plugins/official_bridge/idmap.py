@@ -18,6 +18,8 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from nonebot import logger
+
 # QQ 号和群号都是 32 位的；比这更大的数不会和真实号码冲突。
 USER_BASE = 9 * 10**9
 GROUP_BASE = 8 * 10**9
@@ -81,12 +83,21 @@ CREATE INDEX IF NOT EXISTS members_by_openid ON members (openid);
 class IdMap:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        used = path.with_name(f"{path.name}.used")  # 发过编号的记号：库没了的话，从头再发就会把别人的编号发给新来的
+        if used.exists() and not (path.is_file() and path.stat().st_size):
+            raise RuntimeError(f"official bridge: {path.name} is missing or empty, but numbers were given out from it before. "
+                               "Not starting: they would be given out a second time. "
+                               f"Restore it from a backup; delete {used.name} only to start over")
         self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(_SCHEMA)
         if "muted_at" not in {row["name"] for row in self._db.execute("PRAGMA table_info(groups)")}:
             self._db.execute("ALTER TABLE groups ADD COLUMN muted_at REAL NOT NULL DEFAULT 0")
+        try:
+            used.touch()
+        except OSError as e:
+            logger.warning(f"official bridge: {used.name} not written ({type(e).__name__})")
 
     def close(self) -> None:
         self._db.close()

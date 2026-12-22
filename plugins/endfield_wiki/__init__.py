@@ -40,7 +40,7 @@ from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
 
 from plugins import ef_theme
-from plugins.shared import first_bot, tell_superusers, unprompted_refused, write_json
+from plugins.shared import first_bot, prepare_text, tell_superusers, unprompted_refused, write_json
 from plugins.strict_command import strict
 
 from . import changes, data, render
@@ -59,6 +59,8 @@ STATE_FILE = DATA_DIR / "state.json"
 IMAGE_DIR = DATA_DIR / "img"
 ALIASES_FILE = Path(__file__).with_name("aliases.json")
 GOAL_RETRY_SECONDS = 6 * 3600
+IMAGE_LIMIT = 60  # 秒：一张小图从头到尾的上限；取不到时资料卡照发，只少这张图
+SYNC_LIMIT = 30 * 60  # 秒：一次收录的上限，平时几分钟。一直不结束的话，之后每一轮和手动更新都排在它后面
 SYNC_MINUTES = 10  # 只是一个小请求；游戏更新日新数据通常在北京时间 06:00-07:00 左右出现
 NOTICE_HOURS = 24  # 更新通知记下后最多补发这么久；之后还没发成的群不再发
 WHO = "Endfield wiki"  # 私聊超级用户失败时写日志用
@@ -87,16 +89,22 @@ _background: set[asyncio.Task] = set()
 
 
 def _read_json(path: Path, default):
-    return json.loads(path.read_text("utf-8")) if path.exists() else default
+    """文件不在或读不懂时返回 default：每轮同步都要先读，抛错的话坏掉的文件就再也没有机会重写了。"""
+    try:
+        return json.loads(path.read_text("utf-8")) if path.exists() else default
+    except ValueError as e:
+        logger.warning(f"Endfield wiki: {path.name} is unreadable: {type(e).__name__}")
+        return default
 
 
 def _index() -> dict | None:
-    """磁盘上的 index.json，变化时重新读。同步和卡池表只要它：解析器建不起来（例如旧结构的索引）也照样能用。"""
+    """磁盘上的 index.json，变化时重新读；没有或读不懂时为 None，下一轮同步会重建。
+    同步和卡池表只要它：解析器建不起来（例如旧结构的索引）也照样能用。"""
     if not INDEX_FILE.exists():
         return None
     mtime = INDEX_FILE.stat().st_mtime_ns
     if _cache["mtime"] != mtime:
-        _cache.update(mtime=mtime, index=_read_json(INDEX_FILE, {}), key=None)
+        _cache.update(mtime=mtime, index=_read_json(INDEX_FILE, None), key=None)
     return _cache["index"]
 
 
@@ -135,11 +143,14 @@ async def rich_css(index: dict) -> str:
 async def _cached_image(url: str, name: str) -> str:
     try:
         path = IMAGE_DIR / name
-        if not path.exists():
+        if not path.exists() or not path.stat().st_size:
             IMAGE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-            async with data.http_client() as client:
+            async with asyncio.timeout(IMAGE_LIMIT), data.http_client() as client:
                 response = await client.get(url, timeout=20)
                 response.raise_for_status()
+            # 存下的图不会再下载：图源出故障时用 200 回的网页或空内容不能存
+            if not response.content or not response.headers.get("content-type", "").startswith("image/"):
+                raise ValueError("not a picture")
             tmp = path.with_name(f"{path.name}.{os.getpid()}.{time.monotonic_ns()}.part")  # 两个请求同时下载同一张也不会互相删掉
             tmp.write_bytes(response.content)
             tmp.replace(path)
@@ -434,12 +445,20 @@ def _same_notice(stored: dict | None, pending: dict) -> bool:
             == {k: v for k, v in pending.items() if k not in ("done", "since")})
 
 
+_unwritten: dict = {}  # notice：发送进度没能写进 state 的那条通知，下一轮以它为准，发过的群不会再收到一遍
+
+
 def _save_done(pending: dict) -> None:
-    """把已经发过的群写进 state 里的这条通知；那里已经换成新版本的通知时不写。"""
+    """把已经发过的群写进 state 里的这条通知；那里已经换成新版本的通知时不写。磁盘写不进去时不能停下群发。"""
     state = _read_json(STATE_FILE, {})
     if _same_notice(state.get("pending_notice"), pending):
         state["pending_notice"] = pending
-        write_json(STATE_FILE, state)
+        try:
+            write_json(STATE_FILE, state)
+            _unwritten.clear()
+        except OSError as e:
+            _unwritten["notice"] = pending
+            logger.warning(f"Endfield wiki: notice progress not written: {type(e).__name__}")
 
 
 async def _deliver_pending() -> None:
@@ -452,6 +471,8 @@ async def _deliver_pending() -> None:
         pending = state.get("pending_notice")
         if not pending:
             return
+        if _same_notice(_unwritten.get("notice"), pending):
+            pending = _unwritten["notice"]
         done = pending.setdefault("done", [])
         if "since" not in pending:
             pending["since"] = time.time()
@@ -474,7 +495,8 @@ async def sync(force: bool = False) -> str:
     """检查并收录新版本；之后把还没发出去的更新通知发掉（上一轮没发成的也在这时补发）。
     收录失败（AKEData 连不上）时也照样补发：补发的期限才是按真正跑过的轮次算的。"""
     try:
-        return await _sync(force)
+        async with asyncio.timeout(SYNC_LIMIT):  # httpx 的超时管不住一点一点发数据的服务器
+            return await _sync(force)
     finally:
         await _deliver_pending()
 
@@ -508,23 +530,32 @@ async def _sync(force: bool) -> str:
             try:
                 await data.download_tables(client, latest["tableCfgPath"], table_dir)
                 counts = await asyncio.to_thread(data.build_index, table_dir, latest, building)
-                # 先看一眼再替换：上游改了字段名时，可能建出一份几乎是空的索引，那样所有查询都会没反应
+                new_index = await asyncio.to_thread(_read_json, building, {})
+                # 先看一眼再替换：AKEData 改了字段名时，可能建出一份几乎是空的索引，那样所有查询都会没反应
                 before = len(old_index.get("operators") or {})
                 if not counts["operators"] or counts["operators"] < before * 0.8:
                     raise ValueError(f"the new index has {counts['operators']} operators (was {before}); the old one is kept")
+                if gone := changes.emptied(old_index, new_index):
+                    raise ValueError(f"the new index has nothing left in {', '.join(gone)}; the old one is kept")
+                found = changes.problems(new_index)
+                unseen = [item for item in found if item not in set(state.get("problems", []))]
+                saved = {"version": latest["id"], "published": latest.get("publishedAt", ""),
+                         "synced_at": time.time(), "problems": found}
+                if previous and previous != latest["id"]:  # 通知先记下来，发出去之后才删：发送失败也不会丢
+                    # 旧索引坏了就不知道新增了什么：当作没有，不能把全部干员都当成新增通知一遍
+                    new_names = changes.added(old_index or new_index, new_index)
+                    saved["pending_notice"] = {
+                        "version": latest, "previous": previous, "new_names": new_names, "since": time.time()}
+                elif pending := _read_json(STATE_FILE, {}).get("pending_notice"):  # 重读：重建期间群发可能又记下了几个发过的群
+                    saved["pending_notice"] = pending
+                # 两个文件一起换：索引换了而 state 没写成（磁盘满）的话，下一轮和新索引比不出新增，群通知就再也不发了
+                state_file = prepare_text(STATE_FILE, (json.dumps(saved, ensure_ascii=False),))
                 building.replace(INDEX_FILE)
+                state_file.replace(STATE_FILE)
             finally:
                 data.remove_tree(table_dir)
                 building.unlink(missing_ok=True)
-        new_index = _index()  # 顺便把新索引放进缓存，下一次查询不用再读
-        found = changes.problems(new_index)
-        unseen = [item for item in found if item not in set(state.get("problems", []))]
-        saved = {"version": latest["id"], "published": latest.get("publishedAt", ""), "synced_at": time.time(), "problems": found}
-        if previous and previous != latest["id"]:  # 通知先记下来，发出去之后才删：发送失败也不会丢
-            saved["pending_notice"] = {"version": latest, "previous": previous, "new_names": changes.added(old_index, new_index), "since": time.time()}
-        elif pending := _read_json(STATE_FILE, {}).get("pending_notice"):  # 重读：重建期间群发可能又记下了几个发过的群
-            saved["pending_notice"] = pending
-        write_json(STATE_FILE, saved)
+        _cache.update(mtime=INDEX_FILE.stat().st_mtime_ns, index=new_index, key=None)  # 下一次查询不用再读
         _failures["building"] = None  # 新版本已经收录：之后再出错（例如发通知）不是“没能重建”
         logger.info(f"Endfield wiki index built for {latest['id']}: {counts}")
     if unseen:

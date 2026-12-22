@@ -64,7 +64,7 @@ async def greet_newcomer(event: FriendAddNoticeEvent) -> None:
 @greet.handle()
 async def greet_group(bot: Bot, event: GroupIncreaseNoticeEvent) -> None:
     # 无文字兜底：按钮被拒时下面自己发同样的文字，而且发不出就算了（进群时说的话不是回答指令）
-    if await send_buttons("\n".join(GROUP_WELCOME), [GROUP_SUGGESTED], bot=bot, event=event):
+    if await send_buttons("\n".join(GROUP_WELCOME), [GROUP_SUGGESTED]):
         return
     try:
         await bot.call_api("send_group_msg", group_id=event.group_id, message="\n".join(GROUP_WELCOME))

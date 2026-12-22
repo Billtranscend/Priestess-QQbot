@@ -1,16 +1,13 @@
 """明日方舟抽卡记录，做法和终末地一样：保存记录、手动更新、每日同步。
 
-上游的 `skland gacha` 每次都先去问游戏，也没有同步。这里和终末地一样：
-
     /mrfz抽卡记录         显示已保存的记录（不请求游戏的抽卡记录 API）
     /mrfz抽卡记录更新     请求游戏、保存所选角色新增的记录，再像上面一样显示
-    /mrfz抽卡记录 限定池   只看一类卡池：限定池、常驻池、中坚池（选项 -k）
+    /mrfz抽卡记录 限定池   只看一类卡池：限定池、常驻池、中坚池
 
 图是本项目自己画的（page.py：明日方舟终端风格，版式照 /zmd抽卡记录）。和 /zmd抽卡记录 一样，
 记录一次只看一类：不带参数的指令不画图，回答记录里每类卡池一个按钮，另有一个拉取最新记录的
 按钮（刚拉取过时没有）；选中的那一类画出来，其他类的按钮跟在后面。看别人的记录（/mrfz抽卡记录 @群友）也一样，
 只是引用指令回复、没有拉取按钮，按钮带编号认人（plugins.strict_command.code_for）。
-快捷指令按整句匹配、接不住后面的 @ 和编号，这两种写法由本插件的 others_command 另接。
 一类卡池太多时分成三列，再多就分页。一次只发一页，默认第一页，点图后的按钮翻页，
 也可以发 /mrfz抽卡记录 限定池 第2页。
 
@@ -35,46 +32,43 @@ from types import SimpleNamespace
 import httpx
 from apscheduler.triggers.cron import CronTrigger
 from nonebot import get_driver, logger, on_command, require
-from nonebot.matcher import current_matcher
-from nonebot.adapters import Bot, Event, Message
+from nonebot.adapters import Event, Message
 from nonebot.exception import MatcherException
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
 from sqlalchemy import select
 
-require("nonebot_plugin_skland")
+require("plugins.skland")
 require("nonebot_plugin_apscheduler")
 require("nonebot_plugin_orm")
 require("nonebot_plugin_htmlrender")
 require("plugins.skland_ark_assets")
 require("plugins.skland_ef_theme")  # 分列排版（page.sheets 用它的 arrange）
 
-from nonebot_plugin_alconna import Args, At, Match, Option, UniMessage, command_manager
-from nonebot_plugin_alconna.consts import ALCONNA_RESULT
+from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import async_scoped_session, get_session
-from nonebot_plugin_skland.api import SklandAPI, SklandLoginAPI
-from nonebot_plugin_skland.commands import gacha as gacha_command
-from nonebot_plugin_skland.commands.selection import check_user_character
-from nonebot_plugin_skland.db_handler import get_character_gacha_records
-from nonebot_plugin_skland.exception import SklandException
-from nonebot_plugin_skland.matcher import skland_command
-from nonebot_plugin_skland.model import Character, SkUser
-from nonebot_plugin_skland.player_data import get_ark_card
-from nonebot_plugin_skland.schemas import ArkCard
-from nonebot_plugin_skland.services.gacha import get_all_gacha_records, group_gacha_records
-from nonebot_plugin_skland.utils.message import send_request_error
 from nonebot_plugin_user import UserSession, get_user
 
 import plugins.skland_activity as activity
 from plugins import ef_theme, skland_ark_assets
 from plugins import skland_exits as exits
-from plugins.skland_ef_theme.gacha import Sheet
-from plugins.skland_away import paused_owners
-from plugins.skland_auto_gacha.core import DAY_STARTS, Queue, TZ, login_expired
 from plugins.quick_buttons import PAGE_COMMANDS, PAGE_POSITION, Rows, page_row, plain, send_buttons
 from plugins.shared import begin_write, heybox_hint, heybox_hints_left, insert_new, retry_deadlock
-from plugins.strict_command import AT_TO_VIEW, CODE_EXPIRED, MENTION_NOT_SEEN, about_kind, about_member, code_for, member_of, member_or_number, strict, typed_mention
+from plugins.skland.api import SklandAPI, SklandLoginAPI
+from plugins.skland.errors import SklandException
+from plugins.skland.model import Character, SkUser
+from plugins.skland.replies import OTHER_RESCAN, check_user_character, request_failed
+from plugins.skland.schemas.account import CRED
+from plugins.skland.schemas.ark_card import ArkCard
+from plugins.skland.schemas.ark_gacha import GachaInfo
+from plugins.skland.services.auth import refresh_credentials
+from plugins.skland.services.gacha import group_gacha_records, read_pulls
+from plugins.skland_auto_gacha import PAUSE_SECONDS
+from plugins.skland_auto_gacha.core import DAY_STARTS, TZ, Queue, login_expired
+from plugins.skland_away import paused_owners
+from plugins.skland_ef_theme.gacha import Sheet
+from plugins.strict_command import PullsAsked, asks_pulls, code_for, pulls_asked, role_index, with_role
 
 from . import page as layout
 
@@ -92,14 +86,12 @@ DAILY_ID = "skland_auto_arkgacha_daily"
 WORKER_ID = "skland_auto_arkgacha_worker"
 SEEN_ID = "skland_auto_arkgacha_seen"
 SEEN_SECONDS = 60
-WORKERS = 10  # 同时同步的成员数，每个出口各这么多。10 个时森空岛没有变慢，和终末地同步、竞速榜采集三项同时开也没有限流
+WORKERS = 10  # 同时同步的成员数，每个出口各这么多；问森空岛的速度由 skland_exits 封顶
 REQUEST_GAP = 2  # 同一个 worker 两个成员之间的秒数
 NO_RECORDS = "还没有保存的抽卡记录，请发送 /mrfz抽卡记录更新 拉取数据"
 OTHER_NO_RECORDS = "对方还没有保存的明日方舟抽卡记录"
 NONE_FETCHED = "刚才没有拉取到明日方舟的抽卡记录：官方接口只提供最近几个月的记录。更早的记录可发送 /导入小黑盒 小黑盒ID 补全"
 SYNC_FAILED = "抽卡记录拉取失败，请稍后再试。如果一直失败，可能是登录凭证过期了，重新发送 /skl绑定 扫码即可"
-USAGE = "用法：/mrfz抽卡记录更新，查看另一个角色时加 角色序号（如 角色2）"
-PAGE_HELP = "查看该类卡池的第几页"
 FETCHED = "已拉取最新记录，新增 {} 条"
 NO_TOKEN = "这个角色所属的森空岛账号没有保存登录凭证，无法拉取抽卡记录。请重新发送 /skl绑定 扫码"
 
@@ -107,25 +99,15 @@ _queue: Queue | None = None
 _busy = asyncio.Lock()
 _active: asyncio.Task | None = None
 _stopping = False
+_resume_at = 0.0  # 暂停到这个时刻（time.monotonic）
 
 
 # ── 指令 ───────────────────────────────────────────────────────
 
-SERVERS = {"1": "官服"}  # 其余渠道都是 B 服（同上游的页面）
-
-
-def _kind_requested() -> str | None:
-    matcher = current_matcher.get(None)
-    result = getattr(matcher.state.get(ALCONNA_RESULT), "result", None) if matcher else None
-    value = result.query("gacha.kind.kind") if result else None
-    return str(value) if value else None
-
-
-def _page_requested() -> int | None:
-    matcher = current_matcher.get(None)
-    result = getattr(matcher.state.get(ALCONNA_RESULT), "result", None) if matcher else None
-    value = result.query("gacha.page.page") if result else None
-    return int(value) if value is not None else None
+SERVERS = {"1": "官服"}  # 其余渠道都是 B 服
+KINDS = tuple(layout.TITLES.values())  # 指令后面能写的卡池类型
+CARD_TTL = 120  # 秒：取到的角色卡这么久之内接着用（看完一类卡池接着看下一类，不再取）
+_cards: dict[tuple[int, str], tuple[ArkCard, float]] = {}  # 角色 → （角色卡，取到时的 time.monotonic()）
 
 
 def kind_menu(
@@ -163,12 +145,13 @@ def after_menu(
     return title, rows, "\n".join(said)
 
 
-async def show_saved(user_session: UserSession, *args, **kwargs) -> None:
-    """出图或发送意外出错（包括截图超时：这一页不经过 skland_compact_images）时，至少告诉成员没成功
-    （不能一声不响）。森空岛的错误照旧交给上游。"""
+async def show(
+    user_session: UserSession, session: async_scoped_session, asked: PullsAsked, *, fetched: int | None = None,
+) -> None:
+    """出图或发送意外出错（包括截图超时：这一页不经过 plugins/skland/render.py）时，至少告诉成员没成功（不能一声不响）。"""
     try:
-        await _show_saved(user_session, *args, **kwargs)
-    except (MatcherException, SklandException):
+        await _show(user_session, session, asked, fetched)
+    except MatcherException:
         raise
     except Exception as e:
         logger.warning(f"Arknights gacha page failed: {type(e).__name__}")
@@ -176,13 +159,10 @@ async def show_saved(user_session: UserSession, *args, **kwargs) -> None:
 
 
 async def _picture(
-    summary: layout.Summary, key: str, card: ArkCard | None, nickname: str, channel: str, span: slice,
-    page: int | None = None,
-) -> tuple[Sheet, bytes, int, int] | None:
-    """先按 -b / -l 截取卡池再分页，返回所选页的排版、图片、实际页码和总页数。"""
-    pools = summary.kinds[key].pools[span]
-    if not pools:
-        return None
+    summary: layout.Summary, key: str, card: ArkCard | None, nickname: str, channel: str, uid: str, page: int | None,
+) -> tuple[Sheet, bytes, int, int]:
+    """返回所选页的排版、图片、实际页码和总页数。"""
+    pools = summary.kinds[key].pools
     now = time.time()
     await skland_ark_assets.ensure_avatars(layout.avatar_ids(pools))
 
@@ -190,7 +170,7 @@ async def _picture(
         return layout.page_html(
             summary, sheet, avatar=skland_ark_assets.charId_to_avatarUrl,
             avatar_url=card.status.avatar.url if card else "", level=card.status.level if card else "",
-            nickname=nickname, server=SERVERS.get(channel, "B服"), now=now,
+            nickname=nickname, server=SERVERS.get(channel, "B服"), uid=uid, now=now,
         )
 
     sheets = await layout.sheets(summary, key, draw, pools)
@@ -201,46 +181,31 @@ async def _picture(
     return sheet, image, number, total
 
 
-async def _show_saved(
-    user_session: UserSession,
-    session: async_scoped_session,
-    begin: Match[int],
-    limit: Match[int],
-    target: Match[At | int],
-    bot: Bot,
-    *,
-    role_index: int | None = None,
-    fetched: int | None = None,
-    kind: str | None = None,
-    page: int | None = None,
+async def _show(
+    user_session: UserSession, session: async_scoped_session, asked: PullsAsked, fetched: int | None,
 ) -> None:
     """只用已保存的记录出图；头像和等级仍然来自角色卡。`fetched`：刚由 /mrfz抽卡记录更新 拉取过，新增了多少条。
 
-    一次一类：不带类型先回答每类卡池一个按钮（不画图；要提醒小黑盒时才取角色卡），
+    一次一类：没说看哪类的，先回答每类卡池一个按钮（不画图；要提醒小黑盒时才取角色卡），
     选中的那一类画出来，其他类的按钮跟在后面。看别人的记录引用指令回复，按钮带编号（见 strict_command.code_for）。"""
-    own = not target.available
-    if not own and not isinstance(target.result, At):  # 号码（/skland gacha 12345）：只认 @，也不为随手写的号码建成员
-        await UniMessage.text(AT_TO_VIEW).send(reply_to=True)
-        return
+    own, kind = asked.at is None, asked.kind
     viewer_id = user_session.user_id  # 回滚之后成员对象就过期了，再读编号会 MissingGreenlet：开头先取成普通值
-    target_id = viewer_id if own else (await get_user(user_session.platform, str(target.result.target))).id
-    selected = await check_user_character(target_id, user_session, session, app_code="arknights", role_index=role_index)
+    target_id = viewer_id if own else (await get_user(user_session.platform, asked.at)).id
+    selected = await check_user_character(target_id, user_session, session, app_code="arknights", role_index=asked.role)
     if selected is None:  # 原因已经发给成员了
         return
     user, character = selected
-    records = await get_character_gacha_records(character.id, session)
-    if not records:
+    pulls = await read_pulls(character.id, session)
+    if not pulls:
         await session.rollback()
         await UniMessage.text(OTHER_NO_RECORDS if not own else NO_RECORDS if fetched is None else NONE_FETCHED).send(reply_to=True)
         return
-    character_id, nickname, channel = character.id, character.nickname, character.channel_master_id  # 会话结束前先取出来
-    earliest, imported = min((r.gacha_ts for r in records), default=None), any((r.pos or 0) < 0 for r in records)
-    summary = layout.summarize(group_gacha_records(records), time.time())
+    # 会话结束前先取出来
+    character_id, uid, nickname, channel = character.id, character.uid, character.nickname, character.channel_master_id
+    summary = layout.summarize(group_gacha_records(pulls), time.time())
     titles = [layout.TITLES[key] for key in summary.kinds]
-    kind = kind or _kind_requested()
-    if page is None:
-        page = _page_requested()
-    hinting = own and earliest is not None and not imported and heybox_hints_left(character_id)  # 小黑盒提醒只对看自己记录的人说
+    imported = bool(summary.imported)
+    hinting = own and not imported and heybox_hints_left(character_id)  # 小黑盒提醒只对看自己记录的人说
     card = None
     if kind is not None:
         card = await _card(session, user, character, quiet=not own)  # 别人的角色卡只是头像和等级：取不到照样出图
@@ -250,10 +215,12 @@ async def _show_saved(
         card = await _card(session, user, character, quiet=True)  # 取不到就不提醒，菜单照发（同 /zmd抽卡记录）
     else:
         await session.rollback()
-    hint = heybox_hint(earliest, imported, "arknights", card.status.registerTs, character_id) if hinting and card else ""
-    role = f" 角色{role_index}" if role_index is not None else ""
+    hint = ""
+    if hinting and card:
+        hint = heybox_hint(summary.since, imported, "arknights", card.status.registerTs, character_id)
     # 按钮里放不了真的 @：看群友的记录时按钮带编号，编号记着是谁、哪个角色
-    suffix = role if own else f" #{code_for('arknights', str(target.result.target), role_index)}"
+    role_words = f" 角色{asked.role}" if asked.role is not None else ""
+    suffix = role_words if own else f" #{code_for('arknights', asked.at, asked.role)}"
     if kind is None:
         title, rows = kind_menu(titles, suffix, summary.pulls, fetched, own=own)
         # 无文字兜底：按钮被拒时下面改画第一类，其他类在图后用文字列出
@@ -271,17 +238,10 @@ async def _show_saved(
     if key is None:
         await UniMessage.text(f"没有「{kind}」的抽卡记录，可以看的有：{'、'.join(titles)}").send(reply_to=True)
         return
-    span = slice(begin.result if begin.available else None, limit.result if limit.available else None)
-    picture = await _picture(summary, key, card, nickname, channel, span, page)
-    if picture is None:
-        await UniMessage.text("这个范围里没有卡池").send(reply_to=True)
-        return
-    sheet, image, number, total = picture
+    sheet, image, number, total = await _picture(summary, key, card, nickname, channel, uid, asked.page)
     await UniMessage.image(raw=image).send(reply_to=not own)
     try:  # 图已经发出去了：后面补的一句和按钮发不出时只记一条，不再说“生成失败”
-        if target_id != viewer_id and login_lost(target_id):  # 对方的记录停在登录过期之前（/skland gacha @自己 不算对方）
-            from plugins.skland_shortcuts import OTHER_RESCAN  # 用到时再取：不依赖插件的加载顺序
-
+        if target_id != viewer_id and login_lost(target_id):  # 对方的记录停在登录过期之前
             await UniMessage.text(OTHER_RESCAN).send(reply_to=True)
         title, rows, said = after_menu(
             titles, sheet.title, suffix, fetched, hint, own=own, number=number, total=total
@@ -299,15 +259,28 @@ async def _show_saved(
     )
 
 
-async def _card(session: async_scoped_session, user, character, *, quiet: bool = False):
+@refresh_credentials
+async def _fetch_card(user: SkUser, character: Character) -> ArkCard:
+    return await SklandAPI.ark_card(CRED(cred=user.cred, token=user.cred_token), character.uid)
+
+
+async def _card(
+    session: async_scoped_session, user: SkUser, character: Character, *, quiet: bool = False,
+) -> ArkCard | None:
     """角色卡（头像、等级、建号时间）；刷新过的 token 一并存下。取不到时返回 None，原因告诉成员。
-    `quiet`：卡只是锦上添花（别人的头像、小黑盒提醒），什么错都不说、都当作取不到（接口回了不是 JSON 的页面也一样）。"""
+    `quiet`：卡只是锦上添花（别人的头像、小黑盒提醒），什么错都不说、都当作取不到。"""
+    key, now = (character.id, character.uid), time.monotonic()
+    for old in [old for old, (_, at) in _cards.items() if now - at >= CARD_TTL]:
+        del _cards[old]
+    if key in _cards:
+        await session.rollback()
+        return _cards[key][0]
     try:
-        card = await get_ark_card(user, character)
+        card = await _fetch_card(user, character)
     except SklandException as error:
         await session.commit()
         if not quiet:
-            await send_request_error(error)
+            await UniMessage.text(request_failed(error)).send(at_sender=True)
         return None
     except MatcherException:
         raise
@@ -318,55 +291,42 @@ async def _card(session: async_scoped_session, user, character, *, quiet: bool =
         await session.commit()
         return None
     await session.commit()  # 保存刷新过的 token
-    return card or None
+    _cards[key] = card, time.monotonic()
+    return card
 
 
-gacha_command.gacha_handler = show_saved  # 上游的 `skland gacha` 在运行时才导入它
-
-_gacha = next(option for option in skland_command.options if getattr(option, "name", "") == "gacha")
-if not any(getattr(option, "name", "") == "--kind" for option in _gacha.options):
-    with command_manager.update(skland_command):
-        _gacha.options.append(Option("-k|--kind|kind", Args["kind", str], help_text="只看一类卡池：限定池、常驻池、中坚池"))
-if not any(getattr(option, "name", "") == "--page" for option in _gacha.options):
-    with command_manager.update(skland_command):
-        _gacha.options.append(Option("-p|--page|page", Args["page", int], help_text=PAGE_HELP))
-
-others_command = on_command("mrfz抽卡记录", aliases={"方舟抽卡记录", "明日方舟抽卡记录"}, rule=member_or_number, priority=5, block=True)
+show_command = on_command(
+    "mrfz抽卡记录", aliases={"方舟抽卡记录", "明日方舟抽卡记录"}, rule=asks_pulls("arknights", KINDS), priority=5, block=True)
+update_command = on_command(
+    "mrfz抽卡记录更新", aliases={"方舟抽卡记录更新", "明日方舟抽卡记录更新"}, rule=with_role, priority=5, block=True)
 
 
-@others_command.handle()
-async def _(event: Event, user_session: UserSession, session: async_scoped_session, bot: Bot, arg: Message = CommandArg()) -> None:
-    """/mrfz抽卡记录 @群友（可再带角色序号）；@ 自己就是看自己的。只写号码的，告诉他要 @。
-    看群友记录时按钮带编号认出是谁、哪个角色，翻页时页码在编号前面。"""
-    asked, kind, page = about_member(arg), None, None
-    if asked is None and (picked := about_kind(arg)) is not None:
-        kind, code, page = picked
-        if (asked := member_of("arknights", code)) is None:
-            await UniMessage.text(CODE_EXPIRED).send(reply_to=True)  # 查别人的：引用指令回复
-            await others_command.finish()
-    if asked is None:
-        await others_command.finish(MENTION_NOT_SEEN if typed_mention(arg) else AT_TO_VIEW)
-    at, role_index = asked
-    nothing = Match(None, False)
-    target = nothing if at == event.get_user_id() else Match(At("user", at), True)
-    await show_saved(
-        user_session, session, nothing, nothing, target, bot, role_index=role_index, kind=kind, page=page
-    )
+def _still_syncing(user_session: UserSession) -> str:
+    from plugins.skland_bind_sign import still_syncing  # 在本插件之后加载
+
+    return still_syncing(user_session.user_id, "ark")
 
 
-update_command = on_command("mrfz抽卡记录更新", aliases={"方舟抽卡记录更新", "明日方舟抽卡记录更新"}, rule=strict, priority=5, block=True)
+@show_command.handle()
+async def _(
+    event: Event, user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg(),
+) -> None:
+    asked = pulls_asked(arg, "arknights", KINDS, asker=event.get_user_id())
+    if asked.refusal:
+        await UniMessage.text(asked.refusal).send(reply_to=True)
+        return
+    if asked.at is None and (wait := _still_syncing(user_session)):
+        await show_command.finish(wait, at_sender=True)
+    await show(user_session, session, asked)
 
 
 @update_command.handle()
-async def _(user_session: UserSession, session: async_scoped_session, bot: Bot, arg: Message = CommandArg()) -> None:
-    role = re.fullmatch(r"(?:(?:-r|--role)\s*(\d+))?", arg.extract_plain_text().strip())
-    if role is None:
-        await update_command.finish(USAGE)
-    role_index = int(role[1]) if role[1] else None
+async def _(user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg()) -> None:
+    if wait := _still_syncing(user_session):
+        await update_command.finish(wait, at_sender=True)
+    role = role_index(arg)
     try:
-        fetched = await _update(user_session, session, role_index)
-    except MatcherException:
-        raise
+        fetched = await _update(user_session, session, role)
     except (SklandException, httpx.HTTPError) as e:
         await session.rollback()
         logger.warning(f"Arknights gacha update failed: {type(e).__name__}")
@@ -374,13 +334,13 @@ async def _(user_session: UserSession, session: async_scoped_session, bot: Bot, 
         return
     if fetched is not None:
         await session.refresh(user_session.user)  # _update 回滚过：成员对象已过期，不重新读一次，出图时一读成员编号就 MissingGreenlet
-        nothing = Match(None, False)
-        await show_saved(user_session, session, nothing, nothing, nothing, bot, role_index=role_index, fetched=fetched)
+        await show(user_session, session, PullsAsked(role=role), fetched=fetched)
 
 
 async def _update(user_session: UserSession, session: async_scoped_session, role_index: int | None) -> int | None:
     """拉取并保存所选角色的新记录，返回新增的条数；拉取不了时（原因已经告诉成员）返回 None。"""
-    selected = await check_user_character(user_session.user_id, user_session, session, app_code="arknights", role_index=role_index)
+    selected = await check_user_character(
+        user_session.user_id, user_session, session, app_code="arknights", role_index=role_index)
     if selected is None:
         return None
     user, character = selected
@@ -402,13 +362,24 @@ async def _update(user_session: UserSession, session: async_scoped_session, role
 # ── the sync ───────────────────────────────────────────────────────────
 
 
+async def _history(uid: str, category: str, token: str, role_token: str, cookie: str) -> list[GachaInfo]:
+    """一类卡池的全部记录。没有下一页，或者给的位置不再往前时停。"""
+    rows, at = [], (None, None)
+    while True:
+        page = await SklandAPI.get_gacha_history(uid, role_token, token, cookie, category, *at)
+        rows += page.gacha_list
+        if not page.gacha_list or not page.hasMore or (page.next_ts, page.next_pos) == at:
+            return rows
+        at = page.next_ts, page.next_pos
+
+
 async def _pull(role, grant: str) -> dict[tuple[int, int], dict]:
     """向游戏要一个明日方舟角色的抽卡记录（官方只给最近一段时间的），按（时间，位置）去重。"""
     role_token = await SklandLoginAPI.get_role_token_by_uid(role.uid, grant)
     cookie = await SklandLoginAPI.get_ak_cookie(role_token)
     records = {}
     for category in await SklandAPI.get_gacha_categories(role.uid, role_token, role.access_token, cookie):
-        async for record in get_all_gacha_records(role, category, role.access_token, role_token, cookie):
+        for record in await _history(role.uid, category.id, role.access_token, role_token, cookie):
             records[(record.gacha_ts_sec, record.pos)] = dict(
                 character_id=role.id, pool_id=record.poolId, pool_name=record.poolName, char_id=record.charId,
                 char_name=record.charName, rarity=record.rarity, is_new=record.isNew, gacha_ts=record.gacha_ts_sec, pos=record.pos,
@@ -562,7 +533,7 @@ async def _skip(item) -> str | None:
 
 async def _work(address: str | None) -> None:
     """一个 worker：反复取下一个没人在处理的成员来同步，直到队列里没有到期的任务项。"""
-    exits.send_from(address)
+    exits.send_from(address, paced=True)  # 每晚同步前要先问每个角色的在线状态，这些请求算在森空岛的限额里
     while not _stopping and (item := _queue.next(_working)) is not None:
         _working.add(item[0])
         try:
@@ -591,8 +562,8 @@ async def _work(address: str | None) -> None:
 
 
 async def drain_queue() -> None:
-    global _active
-    if _queue is None or _busy.locked() or _stopping:
+    global _active, _resume_at
+    if _queue is None or _busy.locked() or _stopping or time.monotonic() < _resume_at:
         return
     async with _busy:
         _active = asyncio.current_task()
@@ -608,6 +579,7 @@ async def drain_queue() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            _resume_at = time.monotonic() + PAUSE_SECONDS
             logger.error("auto-arkgacha worker_failed error_type={}", type(exc).__name__)
         finally:
             _active = None
@@ -630,8 +602,13 @@ async def _unseen_tick() -> None:
 @get_driver().on_startup
 async def _start() -> None:
     global _queue, _stopping
-    _queue = Queue(STATE)
-    _queue.initialize_day(datetime.now(timezone.utc))
+    try:
+        _queue = Queue(STATE)
+        _queue.initialize_day(datetime.now(timezone.utc))
+    except sqlite3.Error as exc:  # 同步停到下次启动，别的功能照常
+        _queue = None
+        logger.error("auto-arkgacha off error_type={}", type(exc).__name__)
+        return
     _stopping = False
     scheduler.add_job(_daily_tick, TRIGGER, id=DAILY_ID, replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=86400)
     scheduler.add_job(poll_queue, "interval", seconds=10, id=WORKER_ID, replace_existing=True, max_instances=1, coalesce=True)

@@ -1,4 +1,6 @@
-"""用明日方舟终端样式画肉鸽总览和单局详情，按成员记住最近一次自己的总览。"""
+"""/树海肉鸽 等六个主题的总览和 /战绩详情、/收藏战绩详情，用明日方舟终端样式画。
+
+看过自己的总览之后，详情不写主题和角色就沿用那次的（_recent）。"""
 
 from __future__ import annotations
 
@@ -8,29 +10,37 @@ import time
 from collections.abc import Callable, Iterable
 from html import escape
 
-from nonebot import logger
+from nonebot import logger, on_command
+from nonebot.adapters import Event, Message
 from nonebot.exception import MatcherException
-from nonebot.matcher import current_matcher
-from nonebot_plugin_alconna import Arparma, At, Match, MsgId, UniMessage, command_manager
-from nonebot_plugin_alconna.builtins.extensions import ReplyRecordExtension
+from nonebot.params import CommandArg, RawCommand
+from nonebot.rule import Rule
+from nonebot.typing import T_State
+from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_orm import async_scoped_session
-from nonebot_plugin_skland.commands import rogue as upstream
-from nonebot_plugin_skland.commands.selection import check_user_character
-from nonebot_plugin_skland.exception import SklandException
-from nonebot_plugin_skland.matcher import skland_command
-from nonebot_plugin_skland.schemas.arknights.rogue import Char, Record, RogueData, Topics
-from nonebot_plugin_skland.utils.message import send_request_error
 from nonebot_plugin_user import UserSession, get_user
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from plugins import ark_theme, ef_theme
-from plugins.strict_command import AT_TO_VIEW
+from plugins.quick_buttons import Rows, rows_of, send_buttons
+from plugins.skland.api import SklandAPI
+from plugins.skland.errors import SklandException
+from plugins.skland.model import Character, SkUser
+from plugins.skland.replies import check_user_character, request_failed, rescan_text
+from plugins.skland.schemas.account import CRED
+from plugins.skland.schemas.rogue import TOPICS, Char, Record, RogueData
+from plugins.skland.services.auth import refresh_credentials
+from plugins.strict_command import (
+    AT_TO_VIEW, MENTION_NOT_SEEN, ROLE_OPTION, about_member, command_ends_cleanly, command_with_mention, typed_mention,
+    typed_number,
+)
 
 from .tiles import AVATAR_TIMEOUT, PAGE_CSS, TILE_CSS, WIDTH, _avatar, _img, _res, fill_avatars, foot, portrait
 
 ROGUE_HINT = "看单局详情：/战绩详情 编号（收藏的用 /收藏战绩详情 编号）"
 ROGUE_FAILED = "肉鸽战绩图生成失败，请稍后再试"
-NOT_SYNCED = "账号身份尚未同步,请先执行 sk char update"
+NOT_SYNCED = "账号身份尚未同步，请先发送 /skl角色更新"
+NOT_UNDERSTOOD = "「{}」无法识别，这次没有执行。请重新发送完整的指令"
 OUT_OF_RANGE = "{}编号应为 1-{}"
 NO_RECORDS = "暂无{}"
 KICKER = "Integrated Strategies"
@@ -59,12 +69,17 @@ STATS = ("通过层数", "通过步数", "普通战斗次数", "精英战斗次�
 NONE = "-"
 RECENT_SHOWN = 10  # 总览只列最近这么多局，再早的仍可用编号查详情
 
-ROGUE_PAGE = "ark_rogue_page"
+THEMES = {"树海肉鸽": "黑流树海", "界园肉鸽": "界园", "萨卡兹肉鸽": "萨卡兹", "萨米肉鸽": "萨米", "水月肉鸽": "水月", "傀影肉鸽": "傀影"}
+BUTTONS_TITLE = "**肉鸽战绩** 换个主题"
+DETAIL_BUTTONS = 3  # 总览下面给最近这么多局的详情按钮
+
 ROGUE_REMEMBER = 3600
 ROGUE_LIMIT = 1000
 _recent: dict[int, tuple[float, str, int | None]] = {}  # 成员 → 到期时间、主题 id、角色序号
-TOPIC_NAMES = {value: name for name, value in Topics._MAPPING.items()}
-TOTEM_IMAGES = {"rogue_1": "capsule/{}.png", "rogue_2": "mutation/pic_{}.png"}
+TOPIC_NAMES = {topic_id: name for name, topic_id in TOPICS.items()}
+# icons/rogue 里的图标用接口的编号起名，存成无损 WebP。浏览器缩小图片也是先逐级减半，所以宽高都是偶数的可以减半再存
+# （至少留图上尺寸的两倍），画出来和原图一样；别的缩法会变样。
+TOTEM_IMAGES = {"rogue_1": "capsule/{}.webp", "rogue_2": "mutation/pic_{}.webp"}
 
 CSS = PAGE_CSS + TILE_CSS + """
 .ak-head { padding-right: 210px; overflow-wrap: anywhere; }
@@ -155,7 +170,7 @@ def _end_time(record: Record) -> str:
 
 
 def _band(record: Record, topic_id: str) -> str:
-    icon = _res(f"rogue/band/{topic_id}/{record.band.id}.png")
+    icon = _res(f"rogue/band/{topic_id}/{record.band.id}.webp")
     return (_img(icon, "band") if icon else "") + escape(record.band.name)
 
 
@@ -184,7 +199,8 @@ def overview_html(data: RogueData, topic_id: str, name: str, own: bool = True) -
     body += _section(RECENT, recent or f'<p class="none">{NO_RECORDS.format(RECENT)}</p>')
     if own and (history.records or history.favourRecords):
         body += f'<div class="hint">{ROGUE_HINT}</div>'
-    return _page(escape(name), f"{escape(doctor.name)} · {SERVERS[doctor.isOfficial]}", BP.format(history.bpLevel), body)
+    subtitle = f"{escape(doctor.name)} · {SERVERS[doctor.isOfficial]}"
+    return _page(escape(name), subtitle, BP.format(history.bpLevel), body)
 
 
 class EndingPart(BaseModel):
@@ -272,30 +288,36 @@ def _last_view(owner: int) -> tuple[str, int | None]:
 
 
 def _topic(data: RogueData, requested: str) -> tuple[str, str]:
-    """标题用接口里的名字，按钮和查询用上游能解析的主题。"""
+    """标题用接口里的名字，按钮和查询用 THEMES 里的主题。"""
     selected = next((topic for topic in data.topics if topic.isSelected), None)
     topic_id = selected.id if selected and selected.id else requested
     name = selected.name if selected and selected.name else TOPIC_NAMES.get(requested or topic_id, "")
     return topic_id, name
 
 
+@refresh_credentials
+async def _fetch(user: SkUser, character: Character, topic_id: str) -> RogueData:
+    cred = CRED(cred=user.cred, token=user.cred_token, userId=user.skland_user_id)
+    return await SklandAPI.get_rogue(cred, str(character.uid), topic_id)
+
+
 async def _load(
     owner: int, user_session: UserSession, session: async_scoped_session, role: int | None, topic_id: str,
 ) -> RogueData | None:
+    own = owner == user_session.user_id  # 提交之后成员对象就过期了，再读编号会 MissingGreenlet
     selected = await check_user_character(owner, user_session, session, app_code="arknights", role_index=role)
     if selected is None:
         return None
-    user, character = selected
-    if not user.skland_user_id:
+    if not selected[0].skland_user_id:
         await session.rollback()
-        await UniMessage(NOT_SYNCED).send(at_sender=True)
+        await UniMessage.text(NOT_SYNCED).send(at_sender=True)
         return None
 
     try:
-        data = await upstream._get_rogue_data(user, str(character.uid), topic_id)
+        data = await _fetch(*selected, topic_id)
     except SklandException as error:
         await session.commit()
-        await send_request_error(error)
+        await UniMessage.text(rescan_text(error, own=own) or request_failed(error)).send(at_sender=True)
         return None
     await session.commit()
     return data
@@ -322,23 +344,21 @@ async def _send_page(draw: Callable[[], str], char_ids: set[str], own: bool) -> 
     return True
 
 
-async def rogue_handler(
-    user_session: UserSession,
-    session: async_scoped_session,
-    result: Arparma,
-    target: Match[At | int],
-    *,
-    role_index: int | None = None,
+def rogue_buttons(shown: str, records: int, role: int | None) -> tuple[str, Rows]:
+    """总览下面的按钮：最近几局的详情，和其他主题；带上这张图的主题和角色。"""
+    suffix = f" 角色{role}" if role is not None else ""
+    details = [(f"详情 {i}", f"/战绩详情 {i} {shown}".rstrip() + suffix) for i in range(1, min(records, DETAIL_BUTTONS) + 1)]
+    themes = [(command, f"/{command}{suffix}") for command, theme in THEMES.items() if theme != shown]
+    return BUTTONS_TITLE, rows_of(details) + rows_of(themes)
+
+
+async def show_overview(
+    user_session: UserSession, session: async_scoped_session, topic_id: str, at: str | None, role: int | None,
 ) -> None:
     owner = user_session.user_id
-    if target.available and not isinstance(target.result, At):  # 号码（/树海肉鸽 12345）：只认 @，也不为随手写的号码建成员
-        await UniMessage.text(AT_TO_VIEW).send(reply_to=True)
-        return
-    target_id = (await get_user(user_session.platform, str(target.result.target))).id if target.available else owner
+    target_id = (await get_user(user_session.platform, at)).id if at else owner
     own = target_id == owner
-    requested = result.query("rogue.topic.topic_name")
-    topic_id = Topics(str(requested)).topic_id if requested else ""
-    data = await _load(target_id, user_session, session, role_index, topic_id)
+    data = await _load(target_id, user_session, session, role, topic_id)
     if not data:
         return
 
@@ -350,52 +370,79 @@ async def rogue_handler(
     )
     sent = await _send_page(lambda: overview_html(data, topic_id, name, own), ids, own)
     if sent and own:
-        _remember(owner, topic_id, role_index)
-        if (matcher := current_matcher.get(None)) is not None:
-            matcher.state[ROGUE_PAGE] = (TOPIC_NAMES.get(topic_id, ""), len(history.records))
+        _remember(owner, topic_id, role)
+        # 无文字兜底：图上已有结果，图后再跟一条文字会刷屏。
+        await send_buttons(*rogue_buttons(TOPIC_NAMES.get(topic_id, ""), len(history.records), role))
 
 
-async def rginfo_handler(
-    id: Match[int],
-    msg_id: MsgId,
-    ext: ReplyRecordExtension,
-    result: Arparma,
-    user_session: UserSession,
-    session: async_scoped_session,
-    *,
-    role_index: int | None = None,
+async def show_detail(
+    user_session: UserSession, session: async_scoped_session, number: int, theme: str | None, role: int | None,
+    favored: bool,
 ) -> None:
-    """只取发指令者自己的最新战绩，主题和角色可分别省略。"""
+    """只看发指令的人自己的；没写主题、角色时沿用刚看过的总览。"""
     owner = user_session.user_id
-    topic_id, role = _last_view(owner)
-    if requested := result.query("rginfo.topic_name"):
-        topic_id = Topics(str(requested)).topic_id
-    if role_index is not None:
-        role = role_index
-    data = await _load(owner, user_session, session, role, topic_id)
+    topic_id, last_role = _last_view(owner)
+    if theme:
+        topic_id = TOPICS[theme]
+    data = await _load(owner, user_session, session, last_role if role is None else role, topic_id)
     if not data:
         return
 
-    favored = bool(result.find("rginfo.favored"))
-    record = data.history.select_record(id.result, favored=favored)
-    if record is None:
-        records = data.history.favourRecords if favored else data.history.records
+    records = data.history.favourRecords if favored else data.history.records
+    if not 1 <= number <= len(records):
         label = FAVORED if favored else RECENT
         message = OUT_OF_RANGE.format(label, len(records)) if records else NO_RECORDS.format(label)
         await UniMessage.text(message).send(at_sender=True)
         return
 
+    record = records[number - 1]
     topic_id, name = _topic(data, topic_id)
     ids = {char.id for char in record.initChars + record.troopChars}
-    await _send_page(lambda: detail_html(data, topic_id, name, record, id.result, favored), ids, own=True)
+    await _send_page(lambda: detail_html(data, topic_id, name, record, number, favored), ids, own=True)
 
 
-# 上游快捷指令都转到同一个子命令，编号后加可选参数就能同时覆盖最近和收藏。
-_rginfo = next(option for option in skland_command.options if option.name == "rginfo")
-if not any(arg.name == "topic_name" for arg in _rginfo.args.argument):
-    with command_manager.update(skland_command):
-        _rginfo.args.add("topic_name?", value=list(Topics._MAPPING))
+# ── 指令 ────────────────────────────────────────────────────────
 
-# 上游两个 assign 入口都在处理指令时才导入函数。
-upstream.rogue_handler = rogue_handler
-upstream.rginfo_handler = rginfo_handler
+
+async def _overview_asked(event: Event, state: T_State) -> bool:
+    return command_with_mention(event, state)
+
+
+async def _detail_asked(event: Event, state: T_State) -> bool:
+    """编号可以紧贴着指令写。"""
+    return command_ends_cleanly(event, state, digits=True)
+
+
+_first, *_others = THEMES
+overview = on_command(_first, aliases=set(_others), rule=Rule(_overview_asked), priority=5, block=True)
+detail = on_command("战绩详情", aliases={"收藏战绩详情"}, rule=Rule(_detail_asked), priority=5, block=True)
+_DETAIL = re.compile(rf"(\d+)(?:\s+({'|'.join(THEMES.values())})(?=\s|$))?\s*{ROLE_OPTION.pattern}")
+
+
+@overview.handle()
+async def _(
+    user_session: UserSession, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
+) -> None:
+    member = about_member(arg)
+    text = arg.extract_plain_text().strip()
+    own = ROLE_OPTION.fullmatch(text)
+    if member is None and own is None:
+        said = (AT_TO_VIEW if typed_number(arg) else MENTION_NOT_SEEN if typed_mention(arg)
+                else NOT_UNDERSTOOD.format(text[:20]))
+        await UniMessage.text(said).finish(reply_to=True)
+    at, role = member or (None, int(own[1]) if own[1] else None)
+    await show_overview(user_session, session, TOPICS[THEMES[raw.lstrip("/")]], at, role)
+
+
+@detail.handle()
+async def _(
+    user_session: UserSession, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
+) -> None:
+    text = arg.extract_plain_text().strip()
+    asked = _DETAIL.match(text)
+    if asked is None:
+        await UniMessage.text(ROGUE_HINT).finish(reply_to=True)
+    if rest := text[asked.end():].strip():
+        await UniMessage.text(NOT_UNDERSTOOD.format(rest[:20])).finish(reply_to=True)
+    number, theme, role = asked.groups()
+    await show_detail(user_session, session, int(number), theme, int(role) if role else None, favored="收藏" in raw)

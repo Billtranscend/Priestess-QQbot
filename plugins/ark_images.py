@@ -11,6 +11,7 @@ from typing import TypeVar
 import httpx
 
 WORKERS = 8
+FETCH_LIMIT = 120  # 秒：一张图从头到尾的上限；对方一点一点地发时 httpx 不算超时，会一直占着下面共用的名额
 # 所有入口合计至多一组在下载、一组等名额，满时各批次暂停从清单取下一项。
 _capacity = asyncio.Semaphore(2 * WORKERS)
 _slots = asyncio.Semaphore(WORKERS)
@@ -37,12 +38,12 @@ def remove_empty(path: Path) -> None:
             pass
 
 
-async def _one(path: Path, url: str, fetch: Fetch, update: bool) -> bool:
+async def _one(path: Path, url: str, fetch: Fetch) -> bool:
     while current := _pending.get(path):
         source, done = current
-        # 等待者超时不能取消别人的下载。覆盖更新仍须拿到指定来源的内容。
+        # 等待者超时不能取消别人的下载。
         success = await asyncio.shield(done)
-        if success is not None and (source == url or (success and not update)):
+        if success is not None and (source == url or success):
             return success
 
     done = asyncio.get_running_loop().create_future()
@@ -50,21 +51,15 @@ async def _one(path: Path, url: str, fetch: Fetch, update: bool) -> bool:
     success = None  # 领取者被取消时，等待者可以接手
     try:
         async with _slots:
-            if not update and cached(path):
-                success = True
-            else:
-                success = await fetch(path, url)
+            success = cached(path) or await fetch(path, url)
             return success
     finally:
         del _pending[path]
         done.set_result(success)
 
 
-async def run(
-    jobs: Iterable[tuple[Path, str]], fetch: Fetch, workers: int, *, update: bool = False,
-    completed: set[Path] | None = None,
-) -> int:
-    """各批次按需取下一张，排队时不为整份清单创建协程或占用连接。"""
+async def run(jobs: Iterable[tuple[Path, str]], fetch: Fetch, workers: int) -> int:
+    """各批次按需取下一张，排队时不为整份清单创建协程或占用连接。返回拿到了多少张。"""
     queue = iter(jobs)
     count = 0
 
@@ -76,10 +71,8 @@ async def run(
                 if job is None:
                     return
                 path, url = job
-                if await _one(path, url, fetch, update):
+                if await _one(path, url, fetch):  # 写成 count += await … 会用等待之前的数，同时进行的就少算了
                     count += 1
-                    if completed is not None:
-                        completed.add(path)
 
     try:
         async with asyncio.TaskGroup() as group:
@@ -117,8 +110,9 @@ async def file_io(func: Callable[..., T], *args: object) -> T:
 
 async def fetch_png(client: httpx.AsyncClient, path: Path, url: str, max_bytes: int | None = None) -> bool:
     try:
-        response = await client.get(url)
-    except httpx.HTTPError:
+        async with asyncio.timeout(FETCH_LIMIT):
+            response = await client.get(url)
+    except (httpx.HTTPError, TimeoutError):
         return False
     data = response.content
     if response.status_code != 200 or not data.startswith(b"\x89PNG") or (max_bytes is not None and len(data) > max_bytes):

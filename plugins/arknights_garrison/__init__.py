@@ -1,8 +1,6 @@
 """明日方舟 卫戍协议：/卫 [@用户]（战绩）和 /卫戍榜（每天 10:30 刷新的奖杯榜）。赛季名取自森空岛的资源表。
 
-数据用上游 nonebot-plugin-skland 的接口和 GarrisonView（雷达图、偏好、对局记录都由它算好）；战绩请求是上游 ark_garrison 的副本
-（_ask_garrison），没打过的角色一次请求就能认出；启动时比对，上游版本或 ark_garrison 变了、或它被别的插件包上时退回上游请求加补问。
-图由本插件按 /mrfz开盒 的明日方舟风格绘制，每个图标都写上名字和数字（render.py）。
+战绩由 plugins.skland 的接口读取，图上的内容由 view.py 一次算好，按 /mrfz开盒 的明日方舟风格绘制，每个图标都写上名字和数字（render.py）。
 资源表约 500 KB，在内存里缓存一天，战绩每次查询时现取。森空岛只给最近 100 局：每次读到的对局摘要存进 HISTORY
 （season.py，一个 SQLite 库，长期保存），常用策略、常用盟约、Boss 击杀和游戏时长按本赛季记录到的对局算；每天统计卫戍榜后
 删掉不再绑定的角色的记录。官方的奖杯和场次只算到当天 0 点，之后结束的对局由 live.py 补上，/卫 和卫戍榜都是最新的。
@@ -25,36 +23,28 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
-import inspect
 import json
 import re
 import time
 from collections import Counter, deque
 from collections.abc import Iterable
 from dataclasses import asdict
-from importlib.metadata import version
 from pathlib import Path
-from urllib.parse import urlencode
-
-import httpx
 
 from nonebot import get_driver, logger, on_command, require
 from nonebot.adapters import Message
 from nonebot.adapters.onebot.v11 import ActionFailed, Bot, GroupMessageEvent, MessageEvent
-from nonebot.compat import type_validate_python
 from nonebot.exception import MatcherException
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
 from nonebot.rule import Rule
 from nonebot.typing import T_State
-from pydantic import ValidationError
 
 from plugins import ef_theme
 from plugins.quick_buttons import Rows, page_row, rows_fit, rows_of, send_buttons
 from plugins.strict_command import MENTION_NOT_SEEN, command_with_mention, strict, typed_mention
 
-require("nonebot_plugin_skland")
+require("plugins.skland")
 require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_user")
 require("nonebot_plugin_orm")
@@ -66,29 +56,26 @@ import nonebot_plugin_localstore as store
 from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import async_scoped_session, get_session
-from nonebot_plugin_skland.api import SklandAPI
-from nonebot_plugin_skland.api import request as skland_request
-from nonebot_plugin_skland.commands.selection import check_user_character
-from nonebot_plugin_skland.exception import RequestException, SklandException
-from nonebot_plugin_skland.model import Character, CharacterDefault, SkUser
-from nonebot_plugin_skland.schemas import CRED
-from nonebot_plugin_skland.schemas.arknights.garrison import (
-    GarrisonData, GarrisonRecordView, GarrisonResources, GarrisonView, _band_item, _bond_item,
-)
-from nonebot_plugin_skland.services.auth import refresh_credentials
 from nonebot_plugin_user import UserSession, get_user
 from sqlalchemy import select
 
 from plugins import skland_exits as exits
 from plugins.arknights_roster.tiles import AVATAR_TIMEOUT, _avatar, fill_avatars
-from plugins.skland_away import paused_owners
 from plugins.shared import write_json
+from plugins.skland.api import SklandAPI
+from plugins.skland.errors import NotPlayed, SklandException, SklandUnreachable
+from plugins.skland.model import Character, CharacterDefault, SkUser
+from plugins.skland.replies import check_user_character
+from plugins.skland.schemas.account import CRED
+from plugins.skland.schemas.garrison import GarrisonData, GarrisonResources
+from plugins.skland.services.auth import refresh_credentials
+from plugins.skland_away import paused_owners
 from plugins.skland_roles import default_role, member_numbers
 
 from . import render, server
-from .live import catch_up
-from .season import History, _listing, role_key, season_view
+from .season import History, role_key
 from .stats import Standing, ranked, standing
+from .view import Record, View, build, covenant, listed, strategy
 
 __plugin_meta__ = PluginMetadata(
     name="Arknights stronghold protocol",
@@ -106,7 +93,7 @@ BOARD_VERSION = 1
 WORKERS = 5  # 每天统计时每个出口同时读取的成员数
 COLLECT_PAUSE = 1.0  # 同一个 worker 两次读取之间的秒数
 RETRY_PAUSE = 30  # 统计时网络出错的成员，全部读完后隔多少秒再读一遍
-NETWORK = "网络请求失败"  # 上游请求超时、连不上时的说法
+NETWORK = "网络请求失败"  # 战绩或刷新凭证的请求超时、连不上：最后再读一遍
 DETAIL = re.compile(r"^(?:详情|第)\s*(\d+)?\s*局?$")
 PAGE = re.compile(r"^第\s*(\d+)\s*页$")
 USAGE = "用法：/卫 [@用户]，后面可加 全部（翻页：第2页）、收藏、第几局（如 /卫 3），看别的角色加 角色序号（如 /卫 角色2）"
@@ -114,16 +101,12 @@ USAGE = "用法：/卫 [@用户]，后面可加 全部（翻页：第2页）、�
 driver = get_driver()
 
 
-# ---------------------------------------------------------------- 数据（上游的接口和模型）
+# ---------------------------------------------------------------- 数据
 
 
 @refresh_credentials
 async def _fetch_resources(user: SkUser) -> GarrisonResources:
     return await SklandAPI.ark_garrison_resources(CRED(cred=user.cred, token=user.cred_token))
-
-
-class NotPlayed(Exception):
-    """这个角色还没打过卫戍协议：森空岛照常回答，只是对局历史为空（生涯里全是 0）。"""
 
 
 def season_title(resources: GarrisonResources | None = None) -> str:
@@ -133,88 +116,9 @@ def season_title(resources: GarrisonResources | None = None) -> str:
     return f"卫戍协议·{name}" if name else "卫戍协议"
 
 
-GARRISON_URL = "https://zonai.skland.com/api/ms/game/arknights/garrison/info"
-UPSTREAM_VERSION = "0.7.4"  # _ask_garrison 照着写的上游版本
-UPSTREAM_GARRISON_SHA256 = "3d2eae0f93cbf9e822b792189036caa3fde784491ff15e5b462597f4f624af55"  # 该版 SklandAPI.ark_garrison 源码的哈希值
-ONE_REQUEST = False  # 启动时由 _check_upstream 定；False：用上游的 ark_garrison，没打过的角色由 _history_missing 再问一遍
-
-
-def _same_upstream() -> bool:
-    """上游还是 _ask_garrison 照着写的那一版，ark_garrison 也没被别的插件包上（副本会绕过包上的重试等）；不是时记一条警告。"""
-    installed = version("nonebot-plugin-skland")
-    method = SklandAPI.ark_garrison
-    try:
-        source = inspect.getsource(method)
-    except (OSError, TypeError):
-        source = ""
-    if installed != UPSTREAM_VERSION:
-        reason = f"Skland {installed} is not {UPSTREAM_VERSION}"
-    elif hasattr(method, "__wrapped__"):  # getsource 顺着 __wrapped__ 读到原函数，哈希看不出包装
-        reason = "ark_garrison is wrapped by another plugin"
-    elif hashlib.sha256(source.encode()).hexdigest() != UPSTREAM_GARRISON_SHA256:
-        reason = f"Skland {installed} ark_garrison changed"
-    else:
-        return True
-    logger.warning(f"Arknights stronghold: {reason}; single request skipped, roles that never played are asked twice")
-    return False
-
-
-@driver.on_startup
-async def _check_upstream() -> None:
-    """所有插件都装好后再比对：包 ark_garrison 的插件（如 skland_health 的网络重试）可能在本插件之后才装。"""
-    global ONE_REQUEST
-    ONE_REQUEST = _same_upstream()
-
-
 @refresh_credentials
 async def _fetch_data(user: SkUser, uid: str, activity: str) -> GarrisonData:
-    cred = CRED(cred=user.cred, token=user.cred_token)
-    if ONE_REQUEST:
-        return await _ask_garrison(cred, uid, activity)
-    try:
-        return await SklandAPI.ark_garrison(cred, uid=uid, activity_id=activity)
-    except RequestException as e:
-        if "格式异常" in str(e) and await _history_missing(cred, uid, activity):
-            raise NotPlayed from None
-        raise
-
-
-async def _ask_garrison(cred: CRED, uid: str, activity: str) -> GarrisonData:
-    """上游 SklandAPI.ark_garrison 的副本，只多一步：对局历史为空时抛 NotPlayed（上游在这里报“格式异常”）。"""
-    query = urlencode({"uid": uid, "activityId": activity})
-    url = f"{GARRISON_URL}?{query}"
-    async with exits.client() as client:
-        try:
-            headers = await SklandAPI.get_sign_header(cred, url, method="get")
-            response = await client.get(url, headers=headers)
-            payload = response.json()
-            if not isinstance(payload, dict):
-                raise RequestException("获取卫戍协议战绩失败：接口响应格式异常")
-            skland_request._raise_for_skland_code(payload, error_prefix="获取卫戍协议战绩失败")
-            response.raise_for_status()
-            data = payload.get("data")
-            if not isinstance(data, dict):
-                raise RequestException("获取卫戍协议战绩失败：接口响应格式异常")
-            if data.get("history") is None:
-                raise NotPlayed
-            return type_validate_python(GarrisonData, data)
-        except httpx.HTTPError:
-            raise RequestException("获取卫戍协议战绩失败：网络请求失败") from None
-        except (json.JSONDecodeError, UnicodeError, ValidationError):
-            raise RequestException("获取卫戍协议战绩失败：接口响应格式异常") from None
-
-
-async def _history_missing(cred: CRED, uid: str, activity: str) -> bool:
-    """上游对“对局历史为空”只说“接口响应格式异常”：再取一次原样的回答，看是不是这种情况（只在 ONE_REQUEST 为 False 时用）。"""
-    url = f"{GARRISON_URL}?" + urlencode({"uid": uid, "activityId": activity})
-    try:
-        async with exits.client() as client:
-            headers = await SklandAPI.get_sign_header(cred, url, method="get")
-            payload = (await client.get(url, headers=headers)).json()
-    except Exception:
-        return False
-    data = payload.get("data") if isinstance(payload, dict) else None
-    return isinstance(data, dict) and not payload.get("code") and data.get("history") is None
+    return await SklandAPI.ark_garrison(CRED(cred=user.cred, token=user.cred_token), uid=uid, activity_id=activity)
 
 
 _resources: tuple[float, GarrisonResources] | None = None
@@ -238,17 +142,16 @@ async def resources_for(user: SkUser) -> GarrisonResources:
         return fresh
 
 
-async def view_of(user: SkUser, character: Character, **choice) -> GarrisonView:
-    """取一个角色的战绩，交给上游的 GarrisonView 算好（choice：record_index / favored），偏好等再换成按本赛季记录到的对局算的。"""
+async def view_of(user: SkUser, character: Character, **choice) -> View:
+    """取一个角色的战绩，存下读到的对局，算好图上的内容（choice：record_index / favored）。"""
     res = await resources_for(user)
     activity = res.current_activity_id
     data = await _fetch_data(user, character.uid, activity)
-    records = HISTORY.remember(activity, str(character.uid), [*data.history.records, *data.history.favourRecords])
-    view = GarrisonView.from_data(
-        data, res, uid=str(character.uid), server_name=character.server_name, channel_master_id=character.channel_master_id,
-        activity_id=activity, **choice,
+    kept = HISTORY.remember(activity, str(character.uid), [*data.history.records, *data.history.favourRecords])
+    return build(
+        data, res, kept, uid=str(character.uid), server_name=character.server_name,
+        channel_master_id=character.channel_master_id, now=time.time(), **choice,
     )
-    return catch_up(season_view(view, records, data.career, res, activity), data.history.records, data.career, activity, time.time())
 
 
 def parse_choice(text: str) -> dict | str | None:
@@ -260,7 +163,7 @@ def parse_choice(text: str) -> dict | str | None:
     i = 0
     while i < len(words):
         word = words[i]
-        following = words[i + 1] if i + 1 < len(words) and words[i + 1].isdigit() else None
+        following = words[i + 1] if i + 1 < len(words) and words[i + 1].isdecimal() else None
         if word in ("-r", "--role") and following:
             choice["role"] = int(following)
             i += 1
@@ -277,7 +180,7 @@ def parse_choice(text: str) -> dict | str | None:
             else:
                 choice["record_index"] = int(number)
                 i += 1 if not match.group(1) and following else 0
-        elif word.isdigit():  # /卫 3：第 3 局
+        elif word.isdecimal():  # /卫 3：第 3 局
             choice.setdefault("record_index", int(word))
         else:
             return None
@@ -306,7 +209,7 @@ garrison = on_command(
 )
 
 
-def _buttons(view: GarrisonView, *, favored: bool, role: str = "") -> list[tuple[str, str]]:
+def _buttons(*, favored: bool, role: str = "") -> list[tuple[str, str]]:
     """查自己时图下面的按钮：全部 / 收藏 / 单局详情（role：" 角色2" 这样的后缀）。"""
     base = f"/卫{role}"
     prefix = f"{base} 收藏" if favored else base
@@ -319,26 +222,33 @@ def _page_buttons(number: int, total: int, *, favored: bool, role: str = "") -> 
     return page_row(number, total, lambda i: f"{prefix} 第{i}页")
 
 
-def _detail_menu(view: GarrisonView, page: int, *, favored: bool, role: str = "", other: bool = False) -> tuple[str, Rows, str]:
+def _page_total(view: View) -> int:
+    return max(1, -(-len(view.games) // render.PAGE_RECORDS))
+
+
+def _page_of(view: View, page: int) -> list[Record]:
+    return view.records((page - 1) * render.PAGE_RECORDS, page * render.PAGE_RECORDS)
+
+
+def _detail_menu(view: View, page: int, *, role: str = "", other: bool = False) -> tuple[str, Rows, str]:
     """「单局详情」的下一级：和全部记录同样分页。按钮是每局的编号和策略，最后一行翻页；
     叠了层的盟约放不进按钮，写在上方的文字里，一局一行（行首不能是 #，QQ 会当成标题）。
     返回 (文字, 按钮, 按钮发不出时的文字菜单：同样的各局，不用 markdown，末尾写明怎么选、怎么翻页)；
     没有对局时按钮为空，文字是一句说明。
     other：列的是群友的对局。按钮点了是以点的人自己的名义发指令，带不上被看的人，所以不给按钮，
     文字菜单里写明要 @ 对方。"""
-    size = render.PAGE_RECORDS
-    total = max(1, -(-len(view.records) // size))
+    total = _page_total(view)
     page = min(max(page, 1), total)
-    prefix = f"/卫{role}" + (" 收藏" if favored else "")
-    games = view.records[(page - 1) * size : page * size]
+    prefix = f"/卫{role}" + (" 收藏" if view.favored else "")
+    games = _page_of(view, page)
     if not games:
-        nothing = "没有收藏的对局" if favored else "没有对局记录"
+        nothing = "没有收藏的对局" if view.favored else "没有对局记录"
         return nothing, [], nothing
     head = "选一局查看详情" + (f"（第 {page}/{total} 页）" if total > 1 else "")
     lines = []
     for r in games:
-        bonds = sorted((b for b in r.bonds if b.count), key=lambda b: -b.count)
-        lines.append((f"{r.index:02d}", r.strategy.name, " · ".join(f"{b.name} {b.count}" for b in bonds) or "没有叠层的盟约"))
+        layered = " · ".join(f"{c.name} {c.layer}" for c in r.covenants if c.layer)  # 层数高的已经在前
+        lines.append((f"{r.index:02d}", r.strategy.name, layered or "没有叠层的盟约"))
     buttons = [(f"#{r.index:02d} {r.strategy.name[:6]}", f"{prefix} {r.index}") for r in games]
     turns = [("上一页", f"{prefix} 详情 第{page - 1}页")] if page > 1 else []
     turns += [("下一页", f"{prefix} 详情 第{page + 1}页")] if page < total else []
@@ -352,17 +262,19 @@ def _detail_menu(view: GarrisonView, page: int, *, favored: bool, role: str = ""
     return text, [] if other else rows_of(buttons, 2) + ([turns] if turns else []), words
 
 
-def _next_steps(view: GarrisonView, *, favored: bool, role: str, show_all: bool, page: int | None = None, total: int = 1) -> tuple[str, Rows]:
+def _next_steps(
+    *, favored: bool, role: str, show_all: bool, page: int | None = None, total: int = 1,
+) -> tuple[str, Rows]:
     """查自己时图后的下一步：(标题, 按钮)。概览后是全部 / 收藏 / 单局详情；全部记录的一页（page）后是其他各页、
     这一页的单局详情、返回概览。"""
     if not show_all:
-        return "还可以查看", rows_fit(_buttons(view, favored=favored, role=role))
+        return "还可以查看", rows_fit(_buttons(favored=favored, role=role))
     prefix = f"/卫{role}" + (" 收藏" if favored else "")
     back = rows_fit([("单局详情", f"{prefix} 详情" + (f" 第{page}页" if page else "")), ("返回概览", prefix)])
     return f"第 {page}/{total} 页", _page_buttons(page, total, favored=favored, role=role) + back
 
 
-async def _avatars(records: list[GarrisonRecordView]) -> dict[str, str]:
+async def _avatars(records: list[Record]) -> dict[str, str]:
     """只补本次要画的头像，多页共用等待上限。"""
     char_ids = {o.char_id for r in records for o in r.operators}
     avatars: dict[str, str] = {}
@@ -431,15 +343,15 @@ async def answer(event: MessageEvent, user_session: UserSession, session: async_
     role = f" 角色{role_index}" if role_index is not None else ""
     show_all = options.pop("show_all", False)
     page_number = options.pop("page", None)
-    favored = options.get("favored", False)
+    favored, number = options.get("favored", False), options.get("record_index")
 
     try:
         view = await view_of(user, character, **options)
         await session.commit()  # 途中刷新的 token
-        if not view.records and not sum(m.total for m in view.modes):
+        if not view.games and not view.total:
             await garrison.finish(("对方" if about_other else "") + f"还没有{season_title()}的记录", at_sender=not about_other)
         if menu:
-            text, rows, words = _detail_menu(view, page_number or 1, favored=favored, role=role, other=about_other)
+            text, rows, words = _detail_menu(view, page_number or 1, role=role, other=about_other)
             if not rows:  # 没有可选的对局，或者列的是群友的：只是一段文字，不是菜单
                 await UniMessage.text(words if about_other else text).finish(
                     at_sender=not about_other, reply_to=about_other,
@@ -447,28 +359,26 @@ async def answer(event: MessageEvent, user_session: UserSession, session: async_
             await send_buttons(text, rows, fallback=words)
             return
         shown, total = None, 1
-        if view.is_detail:
-            avatars = await _avatars(view.records[:1])
-            await _send_pictures([render.detail(view, avatars)], about_other)
+        if number is not None:
+            records = view.records(number - 1, number)
+            await _send_pictures([render.detail(view, records[0], await _avatars(records))], about_other)
         elif show_all:
-            size = render.PAGE_RECORDS
-            total = max(1, -(-len(view.records) // size))
+            total = _page_total(view)
             if page_number is not None or not about_other:
                 shown = min(max(page_number or 1, 1), total)
-            records = view.records[(shown - 1) * size : shown * size] if shown else view.records
-            avatars = await _avatars(records)
+            chosen = {page: _page_of(view, page) for page in ([shown] if shown else range(1, total + 1))}
+            avatars = await _avatars([record for records in chosen.values() for record in records])
             now = time.time()  # 发送跨分钟时各页仍用同一个生成时间。
             pages = (
-                render.records_page(view, records[i : i + size], avatars, page=shown or i // size + 1,
-                                    page_total=total, now=now)
-                for i in range(0, len(records) or 1, size)
+                render.records_page(view, records, avatars, page=page, page_total=total, now=now)
+                for page, records in chosen.items()
             )
             await _send_pictures(pages, about_other)
         else:
-            avatars = await _avatars(view.records[:render.SUMMARY_RECORDS])
-            await _send_pictures([render.summary(view, avatars)], about_other)
-        if not about_other and not view.is_detail:  # 看别人的、单局详情不给下一步
-            title, rows = _next_steps(view, favored=favored, role=role, show_all=show_all, page=shown, total=total)
+            records = view.records(0, render.SUMMARY_RECORDS)
+            await _send_pictures([render.summary(view, records, await _avatars(records))], about_other)
+        if not about_other and number is None:  # 看别人的、单局详情不给下一步
+            title, rows = _next_steps(favored=favored, role=role, show_all=show_all, page=shown, total=total)
             # 无文字兜底：图后附带的下一步，按钮发不出就算了
             await send_buttons(title, rows)
     except MatcherException:
@@ -478,7 +388,7 @@ async def answer(event: MessageEvent, user_session: UserSession, session: async_
     except SklandException as e:
         logger.warning(f"Arknights stronghold: query failed ({type(e).__name__})")
         await garrison.finish("卫戍协议战绩获取失败，请稍后再试；如果一直失败，可能需要重新绑定森空岛")
-    except ValueError as e:  # GarrisonView：没有这一局等
+    except ValueError as e:  # 没有这一局，资源表里没有当前的活动或版本
         await garrison.finish(str(e))
     except Exception as e:
         logger.opt(exception=e).warning(f"Arknights stronghold card failed: {type(e).__name__}")
@@ -571,7 +481,10 @@ async def best_of(owner: int, characters: list[int], reasons: Counter[str] | Non
             pass  # 没打过：和读到了 0 局一样，不上榜，也不算读不到
         except Exception as e:
             said = e.args[0] if e.args and isinstance(e.args[0], str) else type(e).__name__
-            missed = said.rpartition("：")[2] or said
+            if isinstance(e, SklandUnreachable):
+                missed = NETWORK
+            elif missed != NETWORK:  # 有一个角色连不上，这个成员就要补读，别的原因不盖过它
+                missed = said.rpartition("：")[2] or said
             if reasons is not None:
                 reasons[f"{type(e).__name__}: {said}"[:120]] += 1
         await asyncio.sleep(COLLECT_PAUSE)
@@ -642,7 +555,7 @@ async def _collect(multi_only: bool) -> tuple[int, int]:
             owner, characters = queue.get_nowait()
             said: Counter[str] = Counter()
             best, missed = await best_of(owner, characters, said)
-            if NETWORK in missed:
+            if missed == NETWORK:
                 again.append((owner, characters, best))
             else:
                 settle(owner, best, missed, said)
@@ -937,8 +850,8 @@ async def statistics(user_session: UserSession, session: async_scoped_session, a
             await server_stats.finish(f"{season_title(res)}记录到的人还太少，过几天再来看")
         own = await asyncio.to_thread(HISTORY.load, activity, uid) if uid else None
         stats = server.compare(totals, own)
-        bands = {b: _band_item(_listing(res, activity, "bandInfo", b), b) for b in {x.band for x in [*stats.bands, *stats.mine]}}
-        bonds = {b: _bond_item(_listing(res, activity, "bondInfo", b), b) for b, _ in stats.bonds}
+        bands = {b: strategy(listed(res, "bandInfo", b), b) for b in {x.band for x in [*stats.bands, *stats.mine]}}
+        bonds = {b: covenant(listed(res, "bondInfo", b), b) for b, _ in stats.bonds}
         page = render.server_page(stats, bands, bonds, season=season_title(res))
         image = await ef_theme.render_page(page, render.BOARD_WIDTH, scale=render.SCALE, quality=render.QUALITY)
         logger.info(f"Arknights stronghold statistics: {stats.players} players, {stats.games} games, {len(image) // 1024} KB")

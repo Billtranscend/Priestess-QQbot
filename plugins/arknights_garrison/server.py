@@ -1,6 +1,6 @@
 """/卫戍统计：本赛季全服（所有绑定用户里机器人读到过的对局）的卫戍协议统计。纯函数，不涉及 nonebot 和网络。
 
-所有人都算，没有退出选项（所有者定的）；图上只有合计，不出现任何人。为了一两个人的数字不单独露出来：
+所有人都算，没有退出选项；图上只有合计，不出现任何人。为了一两个人的数字不单独露出来：
 - 记录到的人不到 MIN_PLAYERS 个时不出图；
 - 策略要至少 MIN_GAMES 局、MIN_PLAYERS 个人用过，而且没有一个人占了这个策略一半以上的局（TOP_SHARE），才列出；
 - 发指令的人自己的那一栏只和列出的策略比。
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .season import _layers, _well_formed
+from .season import bond_layers, well_formed
 
 MIN_GAMES, MIN_PLAYERS = 200, 10
 TOP_SHARE = 0.5
@@ -72,7 +72,7 @@ def summarize(everyone: dict[str, dict[str, list]], owner_of: dict[str, int] | N
     people: set = set()
     games = wins = seconds = timed = 0
     for role, records in everyone.items():
-        entries = [entry for entry in records.values() if _well_formed(entry)]
+        entries = [entry for entry in records.values() if well_formed(entry)]
         if not entries:
             continue
         person = owner_of.get(role, role)
@@ -92,7 +92,7 @@ def summarize(everyone: dict[str, dict[str, list]], owner_of: dict[str, int] | N
                 row[2] += killed
                 row[3][person] = row[3].get(person, 0) + 1
             if done:
-                for bond in {bond for bond, layer in _layers(entry) if layer > 0}:  # 从没叠过层的（如绝技）不算
+                for bond in {bond for bond, layer in bond_layers(entry) if layer > 0}:  # 从没叠过层的（如绝技）不算
                     bonds[bond] = bonds.get(bond, 0) + 1
     shown = sorted(
         (Band(band, row[0], len(row[3]), row[1], row[2]) for band, row in totals.items()
@@ -108,7 +108,7 @@ def compare(server: Server, records: dict[str, list] | None) -> Server:
     listed = {b.band: b for b in server.bands}
     counts: dict[str, list[int]] = {}
     for entry in (records or {}).values():
-        if _well_formed(entry) and entry[2]:
+        if well_formed(entry) and entry[2]:
             row = counts.setdefault(entry[2], [0, 0])
             row[0] += 1
             row[1] += int(entry[3] == 1)

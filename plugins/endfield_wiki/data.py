@@ -84,7 +84,7 @@ TABLES = (
 )
 INDEX_SCHEMA = 32  # 索引结构变化时加一以强制重建（32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
 EXTRA_GOAL_FILES = ("GameplayConfig/SubGameInstanceDataTable.json", "GameplayConfig/ScriptTaskExtraInfoTable.json")
-# 卡池表的 `type` -> nonebot-plugin-skland 的 pool_type。新手 (1) 和 常驻 (2) 不收录，与它自己的表一致。
+# 卡池表的 `type` -> 游戏卡池页的 pool_type。新手 (1) 和 常驻 (2) 没有 UP，不收录。
 CHAR_POOL_TYPES = {0: "special", 3: "extra", 4: "rerun"}
 WEAPON_POOL_TYPES = {0: "normal", 1: "rerun"}
 # 敌人抗性的属性 id（AttributeShowConfigTable），按游戏内显示顺序。
@@ -1315,7 +1315,7 @@ def essence_points(essence: dict, weapon_ids: list[str]) -> list[dict]:
 
 
 def build_gacha_pools(load, text) -> dict:
-    """卡池 id -> 按 nonebot-plugin-skland 的 GachaPoolTable.json 格式写的卡池（不含横幅图：由 plugins/skland_ef_pools 补上）。
+    """卡池 id -> 卡池，字段和游戏卡池页的回答同名（按 EfGachaContentPool 读；不含横幅图：由 plugins/skland_ef_pools 补上）。
 
     {"pool_gacha_type": "char" | "weapon", "pool_name", "pool_type", "up6_name", "all": [{"id", "name", "rarity"}]}
     `all` 是该池能出的所有内容，取自内容表；up6_name 是 UP 干员或武器。

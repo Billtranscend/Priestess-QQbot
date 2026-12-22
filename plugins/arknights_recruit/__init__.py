@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from nonebot import require
 
-require("nonebot_plugin_skland")
+require("plugins.skland")
 require("nonebot_plugin_htmlrender")
 
 from . import commands

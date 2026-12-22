@@ -3,9 +3,10 @@
 防止 "/欧非榜真好玩" 这类误触发，同时仍接受 "/zmd开盒@某人"——QQ 经常把 @ 消息段直接接在指令文字后面。
 个别指令允许选项紧贴指令名（"/卫3"、"/zmd开盒-r 2"），用 command_ends_cleanly 的参数说明哪些开头算选项。
 
-另有 about_member：指令后面只有 @群友（可再带角色序号）。抽卡记录的快捷指令按整句匹配，带 @ 的写法由它另接。
-看群友记录时的卡池按钮放不了真的 @，按钮里带一个编号（code_for），按下去发的"限定池 #1234"由 about_kind 认出来。
-翻页时编号前还有页码，例如"武器池 第2页 #1234"。
+alone 和 with_role 更严：后面什么都不能有，或者只能有角色序号；多写了别的就当没发这条指令，不回应。
+
+两款游戏的抽卡记录写法相同，由 asks_pulls 放行、pulls_asked 读出来：卡池类型、第几页、角色序号，@群友，
+或者看群友记录时按钮发的"武器池 第2页 #1234"。按钮里放不了真的 @，编号（code_for）记着是在看谁。
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ from __future__ import annotations
 import random
 import re
 import time
+from collections.abc import Collection
+from dataclasses import dataclass
 
 from nonebot.adapters import Event, Message
 from nonebot.consts import CMD_ARG_KEY, PREFIX_KEY, RAW_CMD_KEY
@@ -20,14 +23,15 @@ from nonebot.matcher import current_event
 from nonebot.rule import Rule
 from nonebot.typing import T_State
 
-MEMBER_ROLE = re.compile(r"(?:-r\s*(\d+))?")  # "角色2" 已由 command_tolerance 换成 "-r 2"
+ROLE_OPTION = re.compile(r"(?:(?:-r|--role)\s*(\d+))?")  # "角色2" 已由 command_tolerance 换成 "-r 2"
 TYPED_NUMBER = re.compile(r"\d{5,}")
 TYPED_MENTION = re.compile(r"[@＠]")  # 半角、全角都算，后面有没有空格都算：指令的参数里本来就没有带 @ 的
 MENTION_NOT_SEEN = "无法识别 @ 的是谁，请输入 @ 后从成员列表里点选群友，手打或复制的名字我认不出来。"
 AT_TO_VIEW = "看群友的记录请 @ 对方（不能直接写号码）"
 CODE_EXPIRED = "按钮已过期，请重新 @ 对方查一次"
-# 两款游戏的卡池类型（同 skland_shortcuts 的按钮快捷指令），可带页码
-KIND_CODE = re.compile(r"(限定池|武器池|其他卡池|常驻池|中坚池)(?:\s*第\s*(\d+)\s*页)?\s*#(\d+)")
+KIND_PAGE = r"(限定池|武器池|其他卡池|常驻池|中坚池)(?:\s*第\s*(\d+)\s*页)?"  # 两款游戏的卡池类型，可带页码
+KIND_CODE = re.compile(KIND_PAGE + r"\s*#(\d+)")
+KIND_ROLE = re.compile(rf"(?:{KIND_PAGE}(?=\s|$)\s*)?{ROLE_OPTION.pattern}")
 CODE_SECONDS = 3600  # 按钮里的编号最后一次用到之后这么久有效（群里的按钮 90 秒没人按就撤回了，私聊里的留着）
 CODE_LIMIT = 1000  # 同时有效的编号最多这么多，满了丢掉最久没用的（四位数的编号不会挑不出来）
 _codes: dict[str, tuple[str, str, str, int | None, float]] = {}  # 编号 → （会话，游戏，被查的人，角色序号，最后用到的 time.monotonic()）
@@ -58,12 +62,39 @@ async def _command_ends_cleanly(event: Event, state: T_State) -> bool:
 strict = Rule(_command_ends_cleanly)
 
 
+def _only_text(arg: Message | None) -> str | None:
+    """指令后面只有文字时是那些文字；有图片、@ 之类，或者这条消息根本不是指令时是 None。"""
+    if arg is None or any(seg.type != "text" for seg in arg):
+        return None
+    return arg.extract_plain_text().strip()
+
+
+def role_index(arg: Message) -> int | None:
+    """指令后面写的角色序号；没写是 None。"""
+    match = ROLE_OPTION.fullmatch(_only_text(arg) or "")
+    return int(match[1]) if match and match[1] else None
+
+
+async def _alone(state: T_State) -> bool:
+    return _only_text(state.get(PREFIX_KEY, {}).get(CMD_ARG_KEY)) == ""
+
+
+async def _with_role(state: T_State) -> bool:
+    text = _only_text(state.get(PREFIX_KEY, {}).get(CMD_ARG_KEY))
+    return text is not None and ROLE_OPTION.fullmatch(text) is not None
+
+
+alone = Rule(_alone)
+with_role = Rule(_with_role)
+
+
 def about_member(arg: Message) -> tuple[str, int | None] | None:
     """指令后面只有 @群友、至多再带 -r 序号时：（第一个被 @ 的人，角色序号）；否则 None。@全体 不算。"""
     if any(seg.type not in ("text", "at") for seg in arg):
         return None
-    at = next((str(seg.data["qq"]) for seg in arg if seg.type == "at" and seg.data.get("qq") not in (None, "all")), None)
-    role = MEMBER_ROLE.fullmatch(arg.extract_plain_text().strip())
+    mentioned = (seg.data.get("qq") for seg in arg if seg.type == "at")
+    at = next((str(qq) for qq in mentioned if qq not in (None, "all")), None)
+    role = ROLE_OPTION.fullmatch(arg.extract_plain_text().strip())
     return (at, int(role[1]) if role[1] else None) if at and role else None
 
 
@@ -120,11 +151,47 @@ def typed_number(arg: Message) -> bool:
     return all(seg.type == "text" for seg in arg) and bool(TYPED_NUMBER.fullmatch(arg.extract_plain_text().strip()))
 
 
-async def _member_or_number(event: Event, state: T_State) -> bool:
-    arg = state.get(PREFIX_KEY, {}).get(CMD_ARG_KEY)
-    return command_with_mention(event, state) and arg is not None and (
-        about_member(arg) is not None or about_kind(arg) is not None or typed_number(arg) or typed_mention(arg)
-    )
+@dataclass(frozen=True)
+class PullsAsked:
+    """抽卡记录的指令后面写了什么。"""
+
+    at: str | None = None  # 被 @ 的群友；看自己的是 None
+    kind: str | None = None
+    page: int | None = None
+    role: int | None = None
+    refusal: str = ""  # 认不出要看谁时该回的话
 
 
-member_or_number = Rule(_member_or_number)
+def pulls_asked(arg: Message, game: str, kinds: Collection[str], asker: str = "") -> PullsAsked | None:
+    """读出抽卡记录指令后面写的内容；写了别的什么是 None。
+
+    game 是编号所属的游戏，kinds 是它的卡池类型，asker 是发指令的人：@ 自己、点别人看自己的那张图的按钮，都是看自己的。
+    """
+    if (member := about_member(arg)) is not None:
+        return PullsAsked(at=member[0] if member[0] != asker else None, role=member[1])
+    if (button := about_kind(arg)) is not None:
+        kind, code, page = button
+        if (member := member_of(game, code)) is None:
+            return PullsAsked(refusal=CODE_EXPIRED)
+        return PullsAsked(at=member[0] if member[0] != asker else None, kind=kind, page=page, role=member[1])
+    if typed_mention(arg):
+        return PullsAsked(refusal=MENTION_NOT_SEEN)
+    if typed_number(arg):
+        return PullsAsked(refusal=AT_TO_VIEW)
+    text = _only_text(arg)
+    own = KIND_ROLE.fullmatch(text) if text is not None else None
+    if own is None or (own[1] is not None and own[1] not in kinds):
+        return None
+    return PullsAsked(kind=own[1], page=int(own[2]) if own[2] else None, role=int(own[3]) if own[3] else None)
+
+
+def asks_pulls(game: str, kinds: Collection[str]) -> Rule:
+    """抽卡记录的指令只收 pulls_asked 读得懂的写法。"""
+
+    async def understood(event: Event, state: T_State) -> bool:
+        arg = state.get(PREFIX_KEY, {}).get(CMD_ARG_KEY)
+        if arg is None or not command_ends_cleanly(event, state, ("@", "＠", *kinds)):
+            return False
+        return pulls_asked(arg, game, kinds) is not None
+
+    return Rule(understood)

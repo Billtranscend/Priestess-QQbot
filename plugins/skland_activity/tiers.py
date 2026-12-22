@@ -29,9 +29,8 @@ READ, IDLE, NOT_DUE = "read", "idle", "not_due"
 
 # 指令属于哪款游戏：只属于一款游戏的插件，或者指令名里写着游戏。两款都用的（帮助、绑定、全体签到）哪边都不算。
 GAME_PLUGINS = {
-    "endfield": {"endfield_guide", "endfield_roster", "endfield_wiki", "skland_ef_pools", "skland_ef_theme"},
-    "arknights": {"arknights_garrison", "arknights_recruit", "arknights_roster", "arknights_wiki",
-                  "skland_ark_gacha", "skland_ark_assets"},
+    "endfield": {"endfield_guide", "endfield_roster", "endfield_wiki", "skland_ef_theme"},
+    "arknights": {"arknights_garrison", "arknights_recruit", "arknights_roster", "arknights_wiki", "skland_ark_gacha"},
 }
 GAME_WORDS = {
     "endfield": re.compile(r"zmd|终末地|终末|endfield|ef", re.IGNORECASE),

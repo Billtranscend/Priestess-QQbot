@@ -10,9 +10,9 @@ A QQ group bot for Arknights: Endfield and Arknights players, running as a QQ of
 这是我给《明日方舟：终末地》和《明日方舟》玩家群做的 QQ 群机器人。我自己的机器人用的就是这份代码，线上有改动我会同步过来。
 
 它是一个 QQ 官方机器人：NoneBot2 加 nonebot-adapter-qq，`plugins/official_bridge` 把官方平台的事件转成 OneBot v11，其他插件照常工作。
-森空岛绑定、签到、角色卡这些基础功能来自 [nonebot-plugin-skland](https://github.com/FrostN0v0/nonebot-plugin-skland)，
-我在上面加了终末地资料库、高难关卡资料和榜单、两款游戏的抽卡记录同步、干员统计、账号体检，以及统一风格的出图。
-上游插件的安装包不做修改，我的改动都在 `plugins/` 里。
+森空岛的绑定、签到、角色卡和抽卡记录由 `plugins/skland` 和它旁边的几个插件完成，其中不少代码改写自
+[nonebot-plugin-skland](https://github.com/FrostN0v0/nonebot-plugin-skland)，不用另外装它。
+除此之外还有两款游戏的资料库、高难关卡资料和榜单、干员统计、账号体检，出图用统一的风格。
 
 机器人拉进群以后，群主需要改两项设置：打开「机器人主动在群聊内发言」，不然收不到推送；「机器人可获取的群聊消息范围」设成「获取群内全部消息」，
 不然发指令都得 @ 机器人。见 [群主需要做的](docs/deploy-official.md#群主需要做的)。
@@ -50,7 +50,7 @@ A QQ group bot for Arknights: Endfield and Arknights players, running as a QQ of
 
 ### 终末地
 
-- 角色卡（开盒）：账号概况、据点和全部干员的练度。
+- 角色卡（开盒）：账号概况、据点和全部干员的练度，可以翻页、筛选，还能看没有的干员。
 - 抽卡记录：绑定后和每天自动同步，存下来就不受官方保留期限的影响。赠送和免费十连单独标出，不算抽数。
   限定寻访、辉光庆典、重构寻访都算限定池。
 - 小黑盒导入：补回官方接口已经查不到的早期记录，一条 `/导入小黑盒` 两款游戏一起导。只认和绑定 UID 相同的小黑盒账号，官方的记录不会被改动。
@@ -71,7 +71,7 @@ A QQ group bot for Arknights: Endfield and Arknights players, running as a QQ of
 - 小黑盒导入：和终末地用同一条指令。
 - 卫戍协议战绩，常用策略、盟约按整个赛季统计；全部绑定用户的奖杯榜，以及全服各策略的完成率统计。
 - 欧非榜：只排限定寻访，算法和终末地一样。
-- 干员一览、集成战略战绩，来自上游插件。
+- 集成战略战绩：各主题的总览，和单局的详情。
 
 ### 群里的其他功能
 
@@ -121,11 +121,12 @@ A QQ group bot for Arknights: Endfield and Arknights players, running as a QQ of
 | CPU 架构 | aarch64（ARM64） | 长期跑在一台 2 核 / 12 GB 的 ARM 云服务器上；x86_64 我没试过 |
 | Python | 3.12 | 只在 3.12 上跑过，建议用同一个版本 |
 | Python 依赖 | `requirements.txt`、`requirements-official.txt`，加约束文件 `requirements.lock` | 锁定文件是线上机器人正在用的全部包版本 |
+| 数据库 | PostgreSQL 16 | 不设置时用 SQLite，不用另外装。要用 PostgreSQL，在 `.env` 里写 `SQLALCHEMY_DATABASE_URL`，见部署页的 [配置](docs/deploy-official.md#配置) |
 | 无头浏览器 | Playwright 1.62.0 的 Chromium | 出图用。装完 Python 依赖后要单独装一次，连同系统库，见部署页 |
 | 内存 | 2 GB 以上 | 出图用的是无头 Chromium |
 | 中文字体 | 文泉驿正黑（`fonts-wqy-zenhei`） | 图里的中文字体；数字和英文用仓库自带的 Barlow Condensed |
 | 公网 IP | 固定的 | QQ 开放平台按 IP 白名单放行 |
-| 网络 | 能访问 QQ 开放平台、森空岛和鹰角网络（`skland.com`、`hypergryph.com`、`hycdn.cn`）、AKEData、PRTS Wiki、GitHub；小黑盒导入时还要访问小黑盒 | 明日方舟的数据资源从 GitHub 下载，全新部署第一次启动时的终末地卡池表也是。安装时还要访问 PyPI 和 Playwright 的浏览器下载地址 |
+| 网络 | 能访问 QQ 开放平台、森空岛和鹰角网络（`skland.com`、`hypergryph.com`、`hycdn.cn`）、AKEData、PRTS Wiki、GitHub（`raw.githubusercontent.com`、`api.github.com`）；小黑盒导入时还要访问小黑盒 | 明日方舟的数据资源从 GitHub 下载。安装时还要访问 PyPI 和 Playwright 的浏览器下载地址 |
 
 Windows 和 macOS 没试过：systemd 单元、字体的装法和一部分路径都是按 Linux 写的。
 
@@ -136,7 +137,7 @@ Windows 和 macOS 没试过：systemd 单元、字体的装法和一部分路径
 两件和时区有关的事：
 
 - 定时任务用 `nonebot-plugin-apscheduler` 的时区 Asia/Shanghai，和服务器的系统时区无关。
-- 上游 nonebot-plugin-skland 用进程本地时间格式化日期，比如苏醒日、抽卡记录的日期、4 点刷新的倒计时。
+- 图上的日期和时间按机器人进程的本地时间写，比如苏醒日、抽卡记录的日期、4 点刷新的倒计时。
   服务器不在东八区时，给机器人进程设 `TZ=Asia/Shanghai`，示例 systemd 单元里已经有了。不设的话，北京时间 0 点到 8 点之间的日期会早一天。
 
 ## 指令
@@ -150,7 +151,7 @@ Windows 和 macOS 没试过：systemd 单元、字体的装法和一部分路径
 
 | 指令 | 作用 | 备注 |
 |---|---|---|
-| `/skl绑定` | 扫二维码绑定森空岛，同 `/skl扫码` | 群聊、私聊都行；在群里发、又是机器人好友时，二维码私聊发给你。只能扫码，上游的凭据绑定已经关掉了 |
+| `/skl绑定` | 扫二维码绑定森空岛，同 `/skl扫码` | 群聊、私聊都行；在群里发、又是机器人好友时，二维码私聊发给你。只能扫码，不收凭据 |
 | `/skl添加账号` | 再绑一个森空岛账号 | 二维码同 `/skl绑定`；扫码后核对角色列表，回复「确认」保存 |
 | `/skl角色更新` | 刷新已绑定的游戏角色 | |
 | `/skl角色` | 查看已绑定的账号、角色和序号 | 标着「插件默认」的是指令默认用的角色 |
@@ -159,13 +160,13 @@ Windows 和 macOS 没试过：systemd 单元、字体的装法和一部分路径
 | `指令 角色序号` | 临时查看另一个角色，不改默认角色 | 例如 `/zmd抽卡记录 角色2`、`/zmd开盒 角色2`、`/卫 角色2`。序号见 `/skl角色`。查看群友时只看对方的默认角色 |
 | `/skl解绑` | 解绑，并删掉角色和抽卡记录 | 先选账号序号或「全部」，再回复「确认」 |
 
-群友手打的上游原始写法 `/sk`、`/skland`，以及依赖插件的 `/user`、`/bind`、`/argot` 都不回应，每个功能都用上面这些中文指令。
+依赖的插件自带的 `/user`、`/bind` 不回应：它们会把两个人合并成同一个成员，两人就共用森空岛绑定了。
 
 ### 终末地
 
 | 指令 | 作用 | 可 @他人 |
 |---|---|---|
-| `/zmd开盒` | 终末地角色卡：账号概况、据点，全部干员的武器、技能等级和装备 | 是 |
+| `/zmd开盒 [@用户] [筛选词] [第N页]` | 终末地角色卡：账号概况、据点和干员的武器、技能等级、装备（每页 20 人，练度高的在前）。后面可追加筛选词和页码，如 `/zmd开盒 6星 突击`、`/zmd开盒 未拥有`、`/zmd开盒 第2页`，这时只出干员；图后有翻页和筛选按钮 | 是 |
 | `/zmd签到`、`/zmd签到详情` | 手动签到 / 查看签到状态 | 否 |
 | `/签到详情` | 自己在两款游戏的签到状态 | 否 |
 | `/zmd抽卡记录` | 查看抽卡记录：先给出卡池类型的按钮，点了哪一类出哪一类的图。@ 群友时也一样先给按钮（对方需已在此绑定）；按钮里带一个编号认人，只在本群有效，一小时没人用就作废 | 是 |
@@ -217,7 +218,7 @@ Windows 和 macOS 没试过：systemd 单元、字体的装法和一部分路径
 |---|---|
 | `/干员 名字` | 干员资料卡，明日方舟和终末地都能查，外号也行，例如 `/干员 能天使`。两款游戏都有的名字会给两个按钮让你选；只查一边用 `/mrfz干员 名字`、`/zmd干员 名字`。明日方舟的干员也可以直接发 `/名字`，例如 `/能天使` |
 | `/mrfz开盒 [@用户] [筛选词] [第N页]` | 明日方舟角色卡：账号概况、助战、基建和干员练度（每页 50 人，练度高的在前）。后面可追加筛选词和页码，如 `/mrfz开盒 6星 近卫`、`/mrfz开盒 第2页`，这时只出干员列表；图后有翻页和筛选按钮。@ 群友时按钮里带一个编号认人，只在本群有效，一小时没人用就作废。也可发 `/mrfz卡片`、`/mrfz查询` |
-| `/卫 [@用户]`（也可发 `/卫戍战绩`、`/mrfz卫戍`） | 卫戍协议战绩：奖杯、场次、Boss 击杀、完成率、游戏时长、常用策略和盟约（各前 5）、六维评价和称号、最近对局。森空岛每次只给最近 100 局，我每次读到都把对局存下来，Boss 击杀、游戏时长、常用策略和盟约按本赛季存下的全部对局算，场数一样时完成率高的在前。奖杯、场次和完成率算到最新一局：官方数字只到当天 0 点，之后打的局从对局记录补上。后面加 `全部` 看全部对局，查自己时一次一页、用按钮翻页，`第2页` 直接看某一页；`收藏` 看收藏的对局；`详情` 列出各局；加数字看单局详情，例如 `/卫 3`。数据来自 nonebot-plugin-skland，图按我的明日方舟风格画。称号、六维评价等官方数据每天 10:00 刷新 |
+| `/卫 [@用户]`（也可发 `/卫戍战绩`、`/mrfz卫戍`） | 卫戍协议战绩：奖杯、场次、Boss 击杀、完成率、游戏时长、常用策略和盟约（各前 5）、六维评价和称号、最近对局。森空岛每次只给最近 100 局，我每次读到都把对局存下来，Boss 击杀、游戏时长、常用策略和盟约按本赛季存下的全部对局算，场数一样时完成率高的在前。奖杯、场次和完成率算到最新一局：官方数字只到当天 0 点，之后打的局从对局记录补上。后面加 `全部` 看全部对局，查自己时一次一页、用按钮翻页，`第2页` 直接看某一页；`收藏` 看收藏的对局；`详情` 列出各局；加数字看单局详情，例如 `/卫 3`。数据来自森空岛，图按我的明日方舟风格画。称号、六维评价等官方数据每天 10:00 刷新 |
 | `/卫戍榜` | 卫戍协议奖杯榜，赛季名取自森空岛，每天 10:30 刷新，奖杯算到统计时的最新一局。列前 20 名，查榜的人不在其中时另外写出他的名次。全部绑定用户，不分群；本群成员显示群名片并标「本群」，其他人显示游戏里的名字。`/卫戍榜 更新` 只重读自己的成绩，5 分钟一次；`/卫戍榜 退出` / `加入` 控制是否上榜 |
 | `/卫戍统计` | 本赛季全服的卫戍协议统计：多少博士、多少局、完成率、平均一局多长；每个策略的局数、用过的人数、完成率和每局平均击杀 Boss 数，按局数从多到少排，局数相同时完成率高的在前（至少 200 局、10 个人用过，而且没有一个人占了一半以上局数的策略才列出）；完成的对局里最常见的 5 个盟约。发指令的人绑了明日方舟角色时，再把他最常用的 5 个策略和全服同一策略的完成率并排比。只统计机器人读到过的对局（森空岛一次只给最近 100 局），「完成」指通关，不是名次。所有绑定用户都算在内，图上只有合计，不出现任何人 |
 | `/mrfz签到`、`/mrfz签到详情` | 明日方舟签到 |
@@ -264,19 +265,22 @@ Windows 和 macOS 没试过：systemd 单元、字体的装法和一部分路径
 | 时间 | 任务 | 来源 |
 |---|---|---|
 | 每天 00:00 | 查一遍各群的群名，清掉已解散的群 | `official_bridge` |
-| 每天 00:05 | 明日方舟、终末地自动签到，一轮签完两款，10 个账号同时签，按每分钟请求数限速（森空岛的防火墙按分钟数请求，超了会拦 3 分钟）；被拦时自动放慢，没签上的最后重签一遍 | `skland_health` |
+| 每天 00:05 | 明日方舟、终末地自动签到，一轮签完两款，每个出口 20 个账号同时签，按每分钟请求数限速（森空岛的防火墙按分钟数请求，超了会拦 3 分钟）；被拦时自动放慢，没签上的最后重签一遍 | `skland_health` |
 | 每天 00:30 | 两款游戏的抽卡记录自动同步，新绑定的账号也会马上排进队列。终末地每次只拉新记录，每人每 30 天完整核对一次。最近不常玩的人隔一晚或 7 晚才读，见下面的活跃档 | `skland_auto_gacha`、`skland_ark_gacha` |
 | 每天 01:08 | 收集高难关卡战绩和成员的配装、持有干员：竞速榜、出场率、组队统计、配装统计和干员持有率陆续更新。和抽卡同步一样按活跃档跳过人，跳过的留着之前的记录；读不了的名片这一轮跑完隔 2 分钟再读一遍 | `endfield_guide` |
 | 每天 01:15 | 两款游戏的欧非榜全员重算。什么算 UP 取决于卡池表，卡池表会随游戏更新变化 | `skland_gacha_rank` |
+| 每天 02:10 | 汇总已绑定账号的明日方舟练度，干员资料卡最上面的练度统计用它 | `arknights_wiki` |
+| 每天 04:40 | 补齐缺少的明日方舟技能图标和干员头像 | `skland_resource_resilience` |
 | 每天 06:10、18:10 | 续期小黑盒登录，用 `/小黑盒登录` 登录过才运行。没续上隔 10 分钟再试，每轮最多 3 次。续上后再试读一次抽卡分析，被要求重新登录时自己登录或提醒超级用户 | `heybox_import` |
-| 每天 09:00 | 更新明日方舟数据资源和终末地卡池表 | nonebot-plugin-skland、`skland_ef_pools` |
+| 每天 09:00 | 更新明日方舟数据资源和终末地卡池表 | `skland_resource_resilience`、`skland_ef_pools` |
 | 每天 10:30 | 卫戍榜统计：用每个成员自己的森空岛登录，读他每个明日方舟角色的战绩，奖杯最多的角色上榜，每个出口 5 个成员同时读。没打过的角色不上榜。网络出错没读到的，全部读完后隔 30 秒再读一遍，还没读到才沿用上一次的数字。读到的对局存下来给 `/卫` 统计，统计完删掉已经解绑的角色的对局 | `arknights_garrison` |
-| 每天 23:40 | 签到前先把各账号的森空岛 token 刷新好（token 约 40 分钟失效；森空岛按每分钟的请求总数限速，刷新挪到零点前，零点那一轮就只剩签到本身）。账号少时会晚一点才开始刷，来不及刷的留给签到那一轮。限速是按来源 IP 算的：机器有多个出口 IP 时，把额外出口的本机地址写进 `data/skland_health/exits.json`（如 `["10.0.0.12"]`，连默认出口在内最多 3 个），预刷新和签到会按账号分到各个出口，每个出口各自限速，连不上的出口当晚自动跳过；没有这个文件时只走默认出口。00:30 的抽卡记录同步、01:08 的战绩采集和 10:30 的卫戍榜统计也用这份名单：每个出口各起原来那么多并发，出口多一个，总速度多一份；每周体检只走默认出口 | `skland_health`、`skland_exits` |
+| 每天 23:30 | 签到前先把各账号的森空岛 token 刷新好（token 约 40 分钟失效；森空岛按每分钟的请求总数限速，刷新挪到零点前，零点那一轮就只剩签到本身）。账号少时会晚一点才开始刷，来不及刷的留给签到那一轮。限速是按来源 IP 算的：机器有多个出口 IP 时，把额外出口的本机地址写进 `data/skland_health/exits.json`（如 `["10.0.0.12"]`，连默认出口在内最多 3 个），预刷新和签到会按账号分到各个出口，每个出口各自限速，连不上的出口当晚自动跳过；没有这个文件时只走默认出口。00:30 的抽卡记录同步、01:08 的战绩采集和 10:30 的卫戍榜统计也用这份名单：每个出口各起原来那么多并发，出口多一个，总速度多一份；每周体检只走默认出口 | `skland_health`、`skland_exits` |
 | 每 10 分钟 | 检查 AKEData 的数据版本，有新版本马上重建资料库；新增了干员或武器时通知各群，不分时段 | `endfield_wiki` |
 | 每 10 分钟 | 资料库重建后刷新终末地卡池表，补取缺少的卡池横幅 | `skland_ef_pools` |
 | 每 5 分钟 | 检查两款游戏有没有活动开启，有就往各群发通知图，0 点到 8 点开启的 8 点发 | `game_calendar` |
 | 每 30 分钟 | 检查明日方舟的游戏数据版本；每小时查一次 PRTS Wiki 登记的活动 | `game_calendar` |
-| 每 6 小时 | 预先下载明日方舟干员的立绘、头像等图片 | `skland_ark_assets` |
+| 每小时 | 检查 PRTS 的明日方舟数据版本，有新版本就重建干员资料 | `arknights_wiki` |
+| 每 6 小时 | 预先下载明日方舟干员的头像 | `skland_ark_assets` |
 | 每周一 04:00 | 森空岛账号体检，见下面 | `skland_health` |
 
 推送只发到群主打开了「机器人主动在群聊内发言」的群。
@@ -302,7 +306,6 @@ Windows 和 macOS 没试过：systemd 单元、字体的装法和一部分路径
   即使还在某个群里也会被当成离开，重新绑定就能再用。哪次查不清，这次谁都不按这一条解绑。
 - 账号下每个明日方舟、终末地角色都超过 14 天没登录游戏的：连同全部抽卡记录清除，不留备份。看的是游戏里的最后登录时间，
   用机器人、自动签到都不算；最近 14 天有官方抽卡记录的算登录过。读不到登录时间的不清，超级用户名下的账号也不清。
-  北京时间 2026-12-07 之前只统计人数，不删。
 
 每种原因一次最多删 30 个或这次检查数的 5%，取大的，多出来的留到下次，体检报告里会写。确认没问题，发 `/森空岛体检 清理 不限` 放行。
 14 天规则清的人多得不正常（超过上限，或问不清的太多）时，这次一个都不清，`不限` 也不放行。被解绑的人不会收到通知。
@@ -314,7 +317,7 @@ Windows 和 macOS 没试过：systemd 单元、字体的装法和一部分路径
 ```bash
 cd /opt/priestess-qqbot
 sudo systemctl stop nonebot
-cp -a data/nonebot_plugin_orm/db.sqlite3 ~/db-before-update.sqlite3   # 先备份数据库
+cp -a data/nonebot_plugin_orm/db.sqlite3 ~/db-before-update.sqlite3   # 先备份数据库；用 PostgreSQL 的换成 pg_dump
 git pull
 .venv/bin/pip install -r requirements.txt -r requirements-official.txt -c requirements.lock
 .venv/bin/python deploy/orm_cli.py upgrade
@@ -330,14 +333,27 @@ sudo systemctl start nonebot
 
 自己改代码的话，注意仓库不带测试，也没有任何自动检查，改动要自己验证。结构见 [开发说明](docs/development.md)。
 
+### 从装着 nonebot-plugin-skland 的版本更新
+
+现在的代码不需要 nonebot-plugin-skland。上面的步骤照做就行，绑定、角色和抽卡记录都留在原来的数据库里：
+
+- 它建的四张表照样能认。按这个仓库部署的，`deploy/orm_cli.py upgrade` 什么都不用改；数据库是它更早的版本留下的，也由这条命令升上来。
+  要是 `data/nonebot_plugin_orm/migrations/` 里缺了它的迁移脚本，命令会停下来，告诉你怎么先用它的 0.7.4 升级，里面的数据不会动。
+- `data/nonebot_plugin_skland/` 和 `cache/nonebot_plugin_skland/` 还在用，里面是游戏数据、图片和签到结果，不要删。
+- 用不着的包卸掉：
+  `.venv/bin/pip uninstall h2 hpack hyperframe nonebot-plugin-argot nonebot-plugin-skland arclet-letoderea markdown-it-py mdurl rich`
+  前三个是旧的 `requirements-official.txt` 带进来的，留着的话每次启动都有一条警告，建网络连接也慢一点。其余的留着不影响。
+- `.env` 里 `SKLAND__` 开头的设置没有用了，可以删掉。
+- 明日方舟的数据和图片直接从 GitHub 下载，不再经过 gh-proxy.com，服务器要能访问 `raw.githubusercontent.com` 和 `api.github.com`。
+
 ## 数据与隐私
 
-- `data/` 里的数据库存着用户的森空岛凭证，`.env.prod` 里有机器人的 AppSecret。这些都已经在 `.gitignore` 里排除，不要提交或公开，
+- 数据库（SQLite 的在 `data/` 里）存着用户的森空岛凭证，`.env.prod` 里有机器人的 AppSecret。这些都已经在 `.gitignore` 里排除，不要提交或公开，
   目录权限保持只有自己能读。
 - `data/official_bridge/idmap.sqlite3` 记着平台标识和编号的对应。它丢了，所有人的编号都会重新分配，要和数据库一起备份。
 - 账号体检每删一个要留备份的账号或角色，都先把删掉的行追加进这次运行的备份 `backups/skland-health/<UTC 时间>.jsonl`，留 14 天，之后的体检会把它删掉。
   一行是一次删除，含账号、角色和抽卡记录。里面有登录凭证，目录权限 700，文件 600。运行中途出错也不会丢。
-  要把备份写回数据库，先停掉机器人，然后：
+  要把备份写回数据库，先停掉机器人，然后（用 PostgreSQL 的，第二个参数换成 `SQLALCHEMY_DATABASE_URL` 的值）：
 
   ```bash
   # 只核对、报数，什么都不写
@@ -374,7 +390,7 @@ sudo systemctl start nonebot
 清晰度和体积在哪里调，见 [开发说明](docs/development.md#图片清晰度与体积)。
 
 **升级了某个依赖之后起不来。** 按 `requirements.txt`、`requirements-official.txt` 加 `-c requirements.lock` 装，不要单独升级。
-nonebot-plugin-skland 在启动时会被校验，见 [开发说明](docs/development.md#上游插件的校验)。这是故意的，免得本地补丁在上游改了之后悄悄失效。
+有几个包的内部函数被这里的代码换掉了，版本不对会起不来，或者悄悄失效，见 [开发说明](docs/development.md#固定的依赖版本)。
 
 **图里的中文显示成方块。** 装上 `fonts-wqy-zenhei`，然后重启。
 
@@ -390,7 +406,7 @@ nonebot-plugin-skland 在启动时会被校验，见 [开发说明](docs/develop
 
 用的时候遇到问题，或者有改进的想法，到 [Issues](https://github.com/Billtranscend/Priestess-QQbot/issues) 提。
 
-提交前把日志和截图里的 Token、Cookie、AppSecret、二维码、QQ 号和群号去掉。上游插件、nonebot-bison 本身的问题，请到它们各自的仓库反馈。
+提交前把日志和截图里的 Token、Cookie、AppSecret、二维码、QQ 号和群号去掉。nonebot-bison 本身的问题，请到它的仓库反馈。
 
 ## 致谢
 
@@ -401,26 +417,29 @@ nonebot-plugin-skland 在启动时会被校验，见 [开发说明](docs/develop
 | [nonebot/nonebot2](https://github.com/nonebot/nonebot2) | 机器人框架 | MIT |
 | [nonebot/adapter-qq](https://github.com/nonebot/adapter-qq) | QQ 官方机器人适配器，由 `requirements-official.txt` 安装 | MIT |
 | [nonebot/adapter-onebot](https://github.com/nonebot/adapter-onebot) | OneBot v11 适配器，插件都按它编写 | MIT |
-| [FrostN0v0/nonebot-plugin-skland](https://github.com/FrostN0v0/nonebot-plugin-skland) | 森空岛绑定、签到、角色卡、抽卡记录等核心功能；`plugins/skland_ef_theme/templates/` 里的模板和几段代码改写自这个项目 | MIT |
-| [FrostN0v0/EndfieldGachaPoolTable](https://github.com/FrostN0v0/EndfieldGachaPoolTable) | 终末地卡池数据，全新部署第一次启动时用，之后由 AKEData 生成，见 `skland_ef_pools` | 见仓库 |
+| [FrostN0v0/nonebot-plugin-skland](https://github.com/FrostN0v0/nonebot-plugin-skland) | 这个机器人就是从它做起来的。现在的森空岛接口、数据表、抽卡统计、干员筛选、角色列表和终末地抽卡记录的模板，都改写自这个项目，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | MIT |
+| [FrostN0v0/EndfieldGachaPoolTable](https://github.com/FrostN0v0/EndfieldGachaPoolTable) | 终末地早期卡池的横幅图地址，收在 `plugins/skland_ef_pools/banners.json` | 见仓库 |
 | [kexue-z/nonebot-plugin-htmlrender](https://github.com/kexue-z/nonebot-plugin-htmlrender) | HTML 渲染出图 | MIT |
-| [nonebot/plugin-alconna](https://github.com/nonebot/plugin-alconna) | 指令解析与跨平台消息 | MIT |
+| [nonebot/plugin-alconna](https://github.com/nonebot/plugin-alconna) | 发消息 | MIT |
 | [nonebot/plugin-orm](https://github.com/nonebot/plugin-orm) | 数据库 ORM | MIT |
 | [nonebot/plugin-apscheduler](https://github.com/nonebot/plugin-apscheduler) | 定时任务 | MIT |
 | [nonebot/plugin-localstore](https://github.com/nonebot/plugin-localstore) | 本地数据目录 | MIT |
 | [he0119/nonebot-plugin-user](https://github.com/he0119/nonebot-plugin-user) | 用户与平台账号绑定 | MIT |
-| [KomoriDev/nonebot-plugin-argot](https://github.com/KomoriDev/nonebot-plugin-argot) | 上游插件的依赖 | MIT |
+| [RF-Tar-Railt/nonebot-plugin-waiter](https://github.com/RF-Tar-Railt/nonebot-plugin-waiter) | 等成员回复，比如解绑前的确认 | MIT |
+| [RF-Tar-Railt/nonebot-plugin-uninfo](https://github.com/RF-Tar-Railt/nonebot-plugin-uninfo) | 成员的平台信息和头像 | MIT |
 | [MountainDash/nonebot-bison](https://github.com/MountainDash/nonebot-bison) | 可选搭配的动态订阅推送，不包含在这个仓库里 | MIT |
 | [microsoft/playwright-python](https://github.com/microsoft/playwright-python) | 无头浏览器 | Apache-2.0 |
 | [encode/httpx](https://github.com/encode/httpx) | HTTP 客户端 | BSD-3-Clause |
 | [python-websockets/websockets](https://github.com/python-websockets/websockets) | WebSocket 客户端，桥接层用它连 Bison | BSD-3-Clause |
 | [python-pillow/Pillow](https://github.com/python-pillow/Pillow) | 图片处理 | MIT-CMU |
 | [mozillazg/python-pinyin](https://github.com/mozillazg/python-pinyin) | 同音字检索 | MIT |
+| [lincolnloop/python-qrcode](https://github.com/lincolnloop/python-qrcode) | 绑定用的二维码 | BSD-3-Clause |
+| [tailwindlabs/tailwindcss](https://github.com/tailwindlabs/tailwindcss) | 角色列表图的样式表 | MIT |
 | [sqlalchemy/sqlalchemy](https://github.com/sqlalchemy/sqlalchemy) | 数据库访问 | MIT |
 | [jpt/barlow](https://github.com/jpt/barlow) | Barlow Condensed 字体（`plugins/ef_theme/fonts/`） | SIL OFL 1.1 |
 | [AKEData](https://www.akedata.wiki/) | 终末地解包数据：干员、武器、关卡、敌人、增辉条件、活动与卡池时间、卡池内容 | 见站点说明 |
 | [小黑盒](https://www.xiaoheihe.cn/) | 终末地、明日方舟「抽卡分析」：早期抽卡记录的导入来源 | 见站点说明 |
-| [yuanyan3060/ArknightsGameResource](https://github.com/yuanyan3060/ArknightsGameResource) | 明日方舟游戏数据表：活动与卡池时间、周常任务、剿灭轮换、保全派驻 | 见仓库说明 |
+| [yuanyan3060/ArknightsGameResource](https://github.com/yuanyan3060/ArknightsGameResource) | 明日方舟游戏数据表和图片：干员、卡池、活动时间、周常任务、剿灭轮换、保全派驻 | 见仓库说明 |
 | [PRTS Wiki](https://prts.wiki/) | 明日方舟已公布活动的时间、活动与卡池横幅（只用它的公开 API）、卡池 UP 干员 | CC BY-NC-SA 4.0 |
 
 第三方代码和字体的版权声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
@@ -428,7 +447,7 @@ nonebot-plugin-skland 在启动时会被校验，见 [开发说明](docs/develop
 ## 免责声明
 
 这是我自己做的非官方工具，和鹰角网络（Hypergryph）、GRYPHLINE、森空岛、小黑盒、腾讯 QQ 都没有关系。
-《明日方舟》《明日方舟：终末地》的名称、美术素材和游戏数据的著作权归各自的权利人，截图里的游戏素材只用来展示功能。
+《明日方舟》《明日方舟：终末地》的名称、美术素材和游戏数据的著作权归各自的权利人，仓库里的游戏图标和截图里的游戏素材只用来展示功能。
 森空岛接口不是公开接口，用它有账号风险，要你自己承担。
 机器人运行时用到的部分数据（比如 PRTS Wiki）不允许商用，拿去做商业用途要自己处理这些数据的授权。
 

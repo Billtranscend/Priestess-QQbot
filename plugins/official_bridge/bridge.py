@@ -75,6 +75,7 @@ BOT_STATE_FRESH = 600.0  # 秒：同一个群问过 bot_state，这么久之内�
 BOT_STATE_PACE = 2.1  # 秒：bot_state 每分钟最多 30 次，全机器人两次之间至少隔这么久
 BOT_STATE_WAIT_MAX = 5.0  # 秒：轮到问 bot_state 要等更久就跳过这次推送
 BOT_STATE_ASKED = 10.0  # 秒：成员自己发指令要看开关时只隔这么久，群主刚打开就能接着用
+GONE_AT_ONCE = 5  # 一次检查里不见的群多于这么多、又超过所查群数的四分之一：不当真
 PACE_WINDOW = 60.0  # 秒：同一聊天的主动消息计数窗口
 MEMBERS_NOT_GRANTED = 11253  # 成员名单权限是逐个机器人单独开通的
 MEMBER_PAGES = 400  # 平台成员名单最多读这么多页（每页 30 人）；到了上限还没读完的，不算读完
@@ -296,8 +297,8 @@ class _Muted(ActionFailed):
 def without_trailing_space(message: Message) -> Message:
     """去掉最后一个词后面空白的消息。
 
-    按钮发出的指令后面带一个空格，而按整句匹配的指令（"/zmd抽卡记录 限定池"）带了空格就匹配不上。
-    插件要读的东西都不在这个空格里。
+    按钮发出的指令后面，平台会带一个空格。在这里统一去掉，插件和转发的另一端（relay.py）收到的就是指令本身，
+    不用各自处理。
     """
     if message and message[-1].type == "text":
         text = str(message[-1].data.get("text", "")).rstrip()
@@ -614,22 +615,24 @@ class Bridge:
         if not ref and not elements:
             return None
         mid = self.ledger.by_ref(ref)
+        if ours := self._sent_without_links(mid, elements):  # 用事件里带的副本
+            mid = None
         kinds = [str(getattr(a, "content_type", "")) for e in elements for a in (getattr(e, "attachments", None) or [])]
         found = "found" if mid is not None else "not found" if ref else "none given"
         copy = "not used" if elements else "none"
         if mid is None and elements:
             element = elements[0]
-            mid = self.ledger.by_ref(getattr(element, "msg_idx", None))
+            mid = None if ours else self.ledger.by_ref(getattr(element, "msg_idx", None))
             copy = "found by its own index"
             if mid is None:
                 author = getattr(element, "author", None)
                 author_openid = getattr(author, "member_openid", None) or getattr(author, "user_openid", None) or getattr(author, "id", None)
                 copy = (f"rebuilt (bot flag {'yes' if getattr(author, 'bot', False) else 'no'}, author openid {'present' if author_openid else 'missing'}, "
                         f"its index {'is' if ref and getattr(element, 'msg_idx', None) == ref else 'is not'} the quoted one)")
-                if getattr(author, "bot", False) or not author_openid:
-                    uid = self.self_id if getattr(author, "bot", False) else 0
+                if ours or getattr(author, "bot", False):
+                    uid = self.self_id
                 else:
-                    uid = self.idmap.user_id(author_openid, getattr(author, "username", None))
+                    uid = self._named(author_openid, getattr(author, "username", None)) if author_openid else 0
                 message = Message()
                 if getattr(element, "content", ""):
                     message.append(MessageSegment.text(element.content))
@@ -646,6 +649,16 @@ class Bridge:
         logger.debug(f"official bridge: a message quotes another (by ref: {found}; event copy: {copy}; on record as {who}; "
                      f"{len(elements)} quoted part(s), attachments {kinds})")
         return MessageSegment.reply(mid) if mid is not None else None
+
+    def _sent_without_links(self, mid: int | None, elements: list[Any]) -> bool:
+        """机器人自己发的图，记录里只有原始数据（久了只剩“[图片]”），没有下载链接；事件里带的副本有。"""
+        record = self.ledger.get(mid) if mid is not None else None
+        sent = (record.event or {}) if record is not None else {}
+        return (
+            str((sent.get("sender") or {}).get("user_id")) == str(self.self_id)
+            and any(getattr(element, "attachments", None) for element in elements)
+            and not any(str(seg.data.get("url") or "").startswith("http") for seg in sent.get("message") or [])
+        )
 
     @staticmethod
     def _timestamp(value: Any) -> int:
@@ -692,7 +705,7 @@ class Bridge:
             extras = AUTHOR_EXTRAS.pop(event.id, {})
             card = str(extras.get("member_nickname") or "")
             failed = [False]  # 这条消息里写库失败过一次，就不再逐个去写（每次都可能要等锁）
-            uid = self.idmap.user_id(author.member_openid, author.username)
+            uid = self._named(author.member_openid, author.username, failed)
             # 先记发言人：他刚说了话，不能因为记被 @ 的人失败而留着退群标记
             timestamp = self._timestamp(event.timestamp)
             if self._note_member(gid, group_openid, author.member_openid, author.member_role, card or author.username,
@@ -703,7 +716,7 @@ class Bridge:
                 if mention.get("is_you"):
                     self._note_member(gid, group_openid, SELF, mention.get("member_role"), failed=failed)
                 elif mentioned and not mention.get("bot"):
-                    self.idmap.user_id(mentioned, mention.get("username"))
+                    self._named(mentioned, mention.get("username"), failed)
                     self._note_member(gid, group_openid, mentioned, mention.get("member_role"), mention.get("member_nickname") or mention.get("username"), failed=failed)
             at_me = isinstance(event, qe.GroupAtMessageCreateEvent) or any(getattr(m, "is_you", False) and getattr(m, "scope", "") == "single" for m in event.mentions or [])
             message = self._convert_message(event, at_me)
@@ -720,7 +733,7 @@ class Bridge:
 
         if isinstance(event, qe.C2CMessageCreateEvent):
             openid = event.author.user_openid
-            uid = self.idmap.user_id(openid, event.author.username, friend=True)
+            uid = self._named(openid, event.author.username, friend=True)
             message = self._convert_message(event, False)
             if (quoted := self._quoted(event, C2C, openid)) is not None:
                 message.insert(0, quoted)
@@ -803,6 +816,19 @@ class Bridge:
             self.idmap.unfriend(event.openid)
             return None
         return None
+
+    def _named(self, openid: str, name: str | None, failed: list[bool] | None = None, friend: bool = False) -> int:
+        """此人的编号，顺带记下新名字。名字写不进库时只记一行，这条消息照常处理；还没有编号的人发不出号，只能抛出。
+        `failed` 同 _note_member。"""
+        try:
+            return self.idmap.user_id(openid, None if failed and failed[0] else name, friend=friend)
+        except sqlite3.Error as e:
+            if (row := self.idmap.user_by_openid(openid)) is None:
+                raise
+            if failed is not None:
+                failed[0] = True
+            logger.warning(f"official bridge: a member's name not written to the id map ({type(e).__name__})")
+            return row["uid"]
 
     def _note_member(self, gid: int, *args: Any, failed: list[bool] | None = None, **kwargs: Any) -> bool:
         """记下群里的一个成员（idmap.touch_member）。这只是记录：写库失败只记一行，这条消息照常处理。
@@ -1199,6 +1225,7 @@ class Bridge:
         if reference:
             body["message_reference"] = MessageReference(message_id=reference)
 
+        # 下面换个写法重发的，都只在平台明确拒绝（QQActionFailed）时才做：超时、断线、送审时消息可能已经发出去了，再发会重复
         async def deliver(payload: dict[str, Any], **attached: Any):
             if kind == GROUP and EVERYONE in str(payload.get("content") or ""):
                 try:
@@ -1210,6 +1237,8 @@ class Bridge:
                         raise
                     # 不是该群管理员，或今天已经用过一次：要说的话照样发。
                     self._everyone_done(openid)
+                    if not isinstance(e, QQActionFailed):
+                        raise
                     logger.info(f"official bridge: a mention of everyone was refused ({getattr(e, 'code', None) or type(e).__name__}); sent without it")
                     rest = str(payload["content"]).replace(EVERYONE, "").strip()
                     if not rest:
@@ -1218,9 +1247,12 @@ class Bridge:
             try:
                 return await post(**target, **payload, **attached)
             except Exception as e:
-                if payload.get("msg_type") != 7 or payload.get("content") or getattr(e, "code", None) in (URL_REFUSED, UNPROMPTED_REFUSED) or self.media_needs_text:
+                if (not isinstance(e, QQActionFailed) or payload.get("msg_type") != 7 or payload.get("content")
+                        or e.code in (URL_REFUSED, UNPROMPTED_REFUSED) or self.media_needs_text):
                     raise
                 result = await post(**target, **{**payload, "content": " "}, **attached)
+                if e.status_code >= 429:  # 平台一时忙不过来，和有没有文字无关：以后的图片照样不带空白
+                    return result
                 Bridge.media_needs_text = True  # 带空白发出去了：这个 API 终究还是要文字
                 logger.info(f"official bridge: a picture without text was refused ({getattr(e, 'code', type(e).__name__)}) and accepted with a blank; blanks are sent from now on")
                 return result
@@ -1240,7 +1272,7 @@ class Bridge:
                 try:
                     return await deliver(real, **(inbound.attachment() if inbound else {}))
                 except Exception as e:
-                    if getattr(e, "code", None) in (URL_REFUSED, UNPROMPTED_REFUSED):
+                    if not isinstance(e, QQActionFailed) or e.code in (URL_REFUSED, UNPROMPTED_REFUSED):
                         raise
                     logger.info(f"official bridge: a mention in markdown was refused ({getattr(e, 'code', None) or type(e).__name__}); sent as text")
                     if inbound is not None:
@@ -1447,12 +1479,13 @@ class Bridge:
             inbound.used += 1
             try:
                 return str((await self.qq.post_c2c_messages(**body, **inbound.attachment())).id or "")
-            except Exception as e:
+            except QQActionFailed as e:  # 超时、断线时可能已经发出去了，再发会重复
                 if inbound.kind != C2C:
                     inbound.private_refused = True  # 挂的是群消息：只是不再用私聊回复它
                 else:
                     inbound.used = PASSIVE[C2C][1]  # 这条不能再回复了
-                logger.info(f"official bridge: suggested commands were refused as an answer ({getattr(e, 'code', None) or type(e).__name__}); sent unprompted")
+                logger.info(f"official bridge: suggested commands were refused as an answer ({e.code or type(e).__name__}); "
+                            "sent unprompted")
         await self._pace(C2C, openid)
         return str((await self.qq.post_c2c_messages(**body)).id or "")
 
@@ -2116,11 +2149,13 @@ class Bridge:
             logger.info(f"official bridge: friend names checked: {tally}")
         return tally
 
-    async def check_group(self, openid: str) -> str:
-        """记录群名并返回 "named"，平台报告群不存在时立即清理并通知各插件，返回 "gone"，查询失败时抛出异常。"""
+    async def check_group(self, openid: str, clear: bool = True) -> str:
+        """记录群名并返回 "named"，平台报告群不存在时立即清理并通知各插件，返回 "gone"，查询失败时抛出异常。
+        `clear` 为 False 时只报告，不清理。"""
         info = await self.group_info(openid)
         if info is None:
-            self.leave_group(openid)
+            if clear:
+                self.leave_group(openid)
             return "gone"
         if name := str(info.get("group_name") or "").strip():
             self.idmap.note_group(openid, name=name)
@@ -2146,19 +2181,34 @@ class Bridge:
         self.dispatch(notice, None)
 
     async def check_groups(self) -> dict[str, int]:
-        """逐个查询各群：更新群名（群改名后跟着变），清掉已解散的群。节奏由 group_info 按平台的频率限制控制。"""
+        """逐个查询各群：更新群名（群改名后跟着变），清掉已解散的群。节奏由 group_info 按平台的频率限制控制。
+        清掉就找不回来，所以全部查完再清：一下子不见一大片多半是平台答错了，这时一个都不清，算查询失败。"""
         tally: dict[str, int] = {}
+        asked, gone = 0, []
         for row in self.idmap.groups(active_only=False):
             if not row["active"]:  # 标成停用、还没清掉的群
                 self.leave_group(row["openid"])
                 tally["gone"] = tally.get("gone", 0) + 1
                 continue
+            asked += 1
             try:
-                outcome = await self.check_group(row["openid"])
+                outcome = await self.check_group(row["openid"], clear=False)
             except Exception as e:
                 outcome = "failed"
                 logger.info(f"official bridge: group {row['gid']} info not read ({type(e).__name__})")
-            tally[outcome] = tally.get(outcome, 0) + 1
+            if outcome == "gone":
+                gone.append(row["openid"])
+            else:
+                tally[outcome] = tally.get(outcome, 0) + 1
+        if doubtful := len(gone) > GONE_AT_ONCE and len(gone) * 4 > asked:
+            logger.error(f"official bridge: {len(gone)} of {asked} groups reported as gone at once: "
+                         "none removed, asked again at the next check")
+        else:
+            for openid in gone:
+                self.leave_group(openid)
+        if gone:
+            outcome = "failed" if doubtful else "gone"
+            tally[outcome] = tally.get(outcome, 0) + len(gone)
         self.idmap.set_meta("groups_checked_at", str(time.time()))
         logger.info(f"official bridge: groups checked: {tally}")
         return tally

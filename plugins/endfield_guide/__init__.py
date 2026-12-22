@@ -45,6 +45,7 @@ from plugins.strict_command import strict
 require("nonebot_plugin_apscheduler")
 require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_localstore")
+require("plugins.skland")
 require("plugins.endfield_wiki")
 
 import nonebot_plugin_localstore as store
@@ -54,7 +55,7 @@ from nonebot_plugin_apscheduler import scheduler
 from plugins import ef_theme
 from plugins import endfield_wiki as wiki
 from plugins.endfield_wiki import data as wiki_data
-from plugins.endfield_wiki.lookup import normalize, to_pinyin
+from plugins.endfield_wiki.lookup import MAX_NAME, normalize, to_pinyin
 
 from . import stages
 from .builds import HOLDING_MIN_LEVEL, BuildStore
@@ -205,7 +206,7 @@ def _stage_groups(endgame: dict) -> list[dict]:
 def _resolve(endgame: dict, query: str) -> tuple[str, object] | None:
     """按查询词找关卡组或丰碑：('group', 关卡组) | ('series', 丰碑) | ('candidates', [候选名字]) | None。"""
     q = normalize(query)
-    if not q:
+    if not q or len(q) > MAX_NAME:  # 几千字的一段话要算好几秒的拼音，这期间机器人什么也做不了
         return None
     entries = [(normalize(g["name"]), "group", g) for g in _stage_groups(endgame)]
     entries += [(normalize(s["name"]), "series", s) for s in endgame.get("monument", [])]

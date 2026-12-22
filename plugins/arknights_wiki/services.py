@@ -15,10 +15,10 @@ from nonebot import get_driver, logger
 from nonebot.exception import MatcherException
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import get_session
-from nonebot_plugin_skland.model import Character
 from sqlalchemy import select
 
 from plugins.shared import SSL_CONTEXT, tell_superusers, write_json
+from plugins.skland.model import Character
 from plugins.skland_activity import status
 
 from . import data, lookup, members
@@ -31,7 +31,9 @@ ROSTERS = DATA_DIR / "members.sqlite3"
 STATS = DATA_DIR / "stats.json"
 SYNC_MINUTES = 60
 SYNC_TIMEOUT = 60
+SYNC_LIMIT = 30 * 60  # 秒：一次同步的上限，平时几分钟
 IMAGE_TIMEOUT = 20
+IMAGE_SECONDS = 60  # 一张小图从头到尾的上限；对方一点一点地发时上面那个不算超时，会一直占着名额
 IMAGE_LIMIT = 6
 _image_slots = asyncio.Semaphore(IMAGE_LIMIT)
 _image_client: httpx.AsyncClient | None = None
@@ -105,7 +107,8 @@ def _warmup() -> dict | None:
 
 def _refresh(client: httpx.Client, force: bool) -> str:
     """下载、解析和原子替换都在线程里完成。"""
-    version = client.get(data.EXCEL + "data_version.txt").raise_for_status().text.strip()
+    tables = data.Tables(client, SYNC_LIMIT)
+    version = tables.fetch("data_version.txt").decode().strip()
     if not version:
         raise ValueError
     current = index() or {}
@@ -113,8 +116,8 @@ def _refresh(client: httpx.Client, force: bool) -> str:
     if not force and usable and current.get("version") == version:
         return LATEST.format(version=data.version_label(version))
     _failures["building"] = True
-    built = data.build_index(data.Tables(client))
-    if client.get(data.EXCEL + "data_version.txt").raise_for_status().text.strip() != version:
+    built = data.build_index(tables)
+    if tables.fetch("data_version.txt").decode().strip() != version:
         raise ValueError
     count = len(built["operators"])
     if not count or count < len(current.get("operators", {})) * 0.8:
@@ -218,7 +221,7 @@ async def _cached_image(client: httpx.AsyncClient, asset: str) -> str:
         path = IMAGE_DIR / asset
         if not path.exists():
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            async with _image_slots:
+            async with _image_slots, asyncio.timeout(IMAGE_SECONDS):
                 response = await client.get(ASSETS + asset)
             response.raise_for_status()
             if not response.content.startswith(b"\x89PNG"):

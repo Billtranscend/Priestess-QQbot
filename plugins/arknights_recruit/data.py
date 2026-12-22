@@ -1,4 +1,4 @@
-"""从本地游戏表提取公招名单，按名称关联上游干员目录。"""
+"""从本地的卡池表提取公招名单，按名字从图鉴里找到这些干员。"""
 
 from __future__ import annotations
 
@@ -6,18 +6,15 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from nonebot import logger
 from nonebot.exception import MatcherException
-from nonebot_plugin_skland.config import GACHA_DATA_PATH
-from nonebot_plugin_skland.data_source import gacha_table_data
 
-from .schemas import GachaTable
+from plugins.ark_tables import POOL_TABLE, OperatorCatalogEntry, gacha_table_data
+from plugins.skland.config import GACHA_DATA_PATH
+
+from .schemas import RecruitTable
 from .services import SENIOR, TOP, Operator
-
-if TYPE_CHECKING:
-    from nonebot_plugin_skland.schemas.arknights.game_data import OperatorCatalogEntry
 
 MARKER = "※全部可能出现的干员※"
 
@@ -55,7 +52,7 @@ def recruit_names(detail: str) -> dict[int, tuple[str, ...]]:
 
 @lru_cache(maxsize=1)
 def _read_table(path: Path, mtime_ns: int) -> tuple[frozenset[str], dict[int, tuple[str, ...]]]:
-    table = GachaTable.model_validate_json(path.read_bytes())
+    table = RecruitTable.model_validate_json(path.read_bytes())
     return frozenset(tag.name for tag in table.tags), recruit_names(table.detail)
 
 
@@ -72,7 +69,7 @@ def operator(entry: OperatorCatalogEntry) -> Operator:
 
 
 def _pool(sections: dict[int, tuple[str, ...]]) -> tuple[Operator, ...]:
-    # 上游可单独刷新性别等资料，目录不能跟着公招表的修改时间一起缓存。
+    # 性别这类资料会单独更新，不能跟着公招表的修改时间一起缓存。
     catalog = gacha_table_data.operator_catalog
     if not catalog.entries:
         catalog = gacha_table_data.load_operator_catalog()
@@ -97,7 +94,7 @@ def _pool(sections: dict[int, tuple[str, ...]]) -> tuple[Operator, ...]:
 
 def load_data() -> RecruitData | None:
     try:
-        path = GACHA_DATA_PATH / "gacha_table.json"
+        path = GACHA_DATA_PATH / POOL_TABLE
         tags, sections = _read_table(path, path.stat().st_mtime_ns)
         return RecruitData(tags, _pool(sections))
     except MatcherException:

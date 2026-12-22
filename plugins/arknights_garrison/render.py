@@ -1,20 +1,26 @@
-"""卫戍协议的图：战绩（/卫，数据是上游算好的 GarrisonView）和卫戍榜。
+"""卫戍协议的图：战绩（/卫，内容由 view.py 算好）、卫戍榜和全服统计。
 
-明日方舟终端风格（plugins/ark_theme），部件与 /mrfz开盒 相同。上游的图以图标为主，这里每个图标旁都写上名字和数字。
-干员头像用 /mrfz开盒 缓存在本地的方头像；其他图标是上游给的地址，渲染时经 render_image_cache 走磁盘缓存。
+明日方舟终端风格（plugins/ark_theme），部件与 /mrfz开盒 相同，每个图标旁都写上名字和数字。
+干员头像用 /mrfz开盒 缓存在本地的方头像，等级图标在 icons 里；其他图标是网上的地址，渲染时经 render_image_cache 走磁盘缓存。
 """
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from html import escape
+from pathlib import Path
 
 from plugins import ark_theme
 
-from .server import MIN_GAMES, MIN_PLAYERS
+from .server import MIN_GAMES, MIN_PLAYERS, Band, Mine, Server
 from .stats import Standing
+from .view import NO_RECORDS, Label, Operator, Record, Title, View
 
+ICONS = Path(__file__).with_name("icons")
+TIER_ICONS = {tier: (ICONS / f"chess_level_icon_{tier}.png").as_uri() for tier in range(1, 7)}
+UNKNOWN = "未知"
 WIDTH = 1080
 BOARD_WIDTH = 900
 SCALE, QUALITY = 1.5, 80  # 全部图：1.25x q65 的小字发虚；2x 只有放大才看得出差别，图却大一倍
@@ -141,37 +147,34 @@ def _percent(value: float | None) -> str:
     return f"{value:.0f}" if value is not None else "-"
 
 
-def _head(view, kicker: str) -> str:
-    trophies = next((m.value for m in view.metrics if m.label == "奖杯数量"), "0")
+def _number(value: int | None) -> str:
+    return UNKNOWN if value is None else str(value)
+
+
+def _head(view: View, kicker: str) -> str:
     level = f" · Lv {view.level}" if view.level else ""
     return (
         f'<div class="ak-head gs"><span class="ak-corner tl"></span><span class="ak-corner br"></span>'
-        f'<div class="code">TROPHY<b>{escape(trophies)}<small>奖杯</small></b></div>'
+        f'<div class="code">TROPHY<b>{_number(view.trophies)}<small>奖杯</small></b></div>'
         f'<div class="k">Stronghold Protocol · {escape(kicker)}</div>'
         f'<div class="who"><div class="avatar">{_img(view.avatar_url)}</div>'
         f'<div><h1>{escape(view.nickname or NAMELESS)}</h1><p>卫戍协议·{escape(view.season_name)} · {escape(view.server_name)}{level}</p></div></div></div>'
     )
 
 
-def _tiles(view) -> str:
-    metric = {m.label: m for m in view.metrics}
-    modes = {m.label: m for m in view.modes}
-    total = sum(m.total for m in view.modes)
-    wins = sum(m.wins for m in view.modes)
-    boss = metric.get("Boss 击杀")
+def _tiles(view: View) -> str:
+    total, wins = view.total, view.wins
     tiles = [
-        ("总场次", f"{total}", " · ".join(f"{m.label} {m.total}" for m in view.modes) or "暂无"),
+        ("总场次", f"{total}", " · ".join(f"{m.label} {m.total}" for m in view.modes)),
         ("完成率", f"{round(100 * wins / total) if total else 0}<span>%</span>", f"完成 {wins} 局"),
-        ("Boss 击杀", f"{escape(boss.value) if boss else 0}" + (f"<em>隐秘 {escape(boss.secondary_value)}</em>" if boss and boss.secondary_value else ""), escape(boss.detail) if boss and boss.detail else "击败的 Boss 数"),
-        ("游戏时长", escape(metric["游戏时长"].value) if "游戏时长" in metric else "-", escape(metric["游戏时长"].detail) if "游戏时长" in metric else ""),
+        ("Boss 击杀", f"{_number(view.boss_kills)}<em>隐秘 {_number(view.hidden_kills)}</em>", view.scope),
+        ("游戏时长", view.play_time, view.scope),
     ]
-    for label in ("独立", "联合"):
-        mode = modes.get(label)
-        bar = f'<div class="bar"><u style="width:{mode.win_percent or 0:.0f}%"></u></div>' if mode else ""
-        tiles.append((f"{label}模拟", f"{mode.wins if mode else 0}<span> 胜 {mode.losses if mode else 0} 负</span>", f"胜率 {_percent(mode.win_percent if mode else None)}%{bar}"))
-    best = metric.get("最佳记录")
-    tiles.append(("最佳记录", escape(best.value) if best else "-", "最高的模式与等级", True))
-    tiles.append(("已获赞", escape(metric["已获赞"].value) if "已获赞" in metric else "0", "对局被点赞"))
+    for m in view.modes:
+        bar = f'<div class="bar"><u style="width:{m.win_percent or 0:.0f}%"></u></div>'
+        tiles.append((f"{m.label}模拟", f"{m.wins}<span> 胜 {m.losses} 负</span>", f"胜率 {_percent(m.win_percent)}%{bar}"))
+    tiles.append(("最佳记录", escape(view.best), "最高的模式与等级", True))
+    tiles.append(("已获赞", _number(view.likes), "对局被点赞"))
     out = []
     for label, value, note, *words in tiles:
         out.append(f'<div><small>{label}</small><b{' class="text"' if words else ""}>{value}</b><i>{note}</i></div>')
@@ -182,79 +185,89 @@ def _badge(text: str) -> str:
     return f'<span class="ak-tag b">{escape(text)}</span>' if text else ""
 
 
-def _preferences(view) -> str:
-    """常用策略、常用盟约各一行，每行前 5 个（顺序由 season.py 排好：场数多的在前，场数相同时完成率高的在前）。"""
-    bands = "".join(
+def _preferences(view: View) -> str:
+    """常用策略、常用盟约各一行。"""
+    strategies = "".join(
         f'<div class="pick"><div class="ic">{_img(s.icon_url)}</div><div class="nm">{escape(s.name)}</div>'
         f'<div class="tag">{_badge(s.badge)}</div>'
-        f'<div class="ct"><b>{s.count if s.count is not None else s.recent_count}</b>场</div>'
+        f'<div class="ct"><b>{s.games}</b>场</div>'
         f'<div class="best">完成率 <b class="rate">{_percent(s.win_percent)}%</b></div></div>'
-        for s in view.strategies[:5]
+        for s in view.strategies
     ) or '<div class="ak-empty">暂无常用策略</div>'
-    shown = [b for b in view.bonds if b.max_layer] or view.bonds  # 从没叠过层的（如「绝技」）不列
-    bonds = "".join(
-        f'<div class="pick bond"><div class="ic">{_img(b.icon_url)}</div><div class="nm">{escape(b.name)}</div>'
-        f'<div class="ct"><b>{b.recent_count}</b>场</div><div class="best">最高 <b>{b.max_layer or 0}</b> 层</div></div>'
-        for b in shown[:5]
+    covenants = "".join(
+        f'<div class="pick bond"><div class="ic">{_img(c.icon_url)}</div><div class="nm">{escape(c.name)}</div>'
+        f'<div class="ct"><b>{c.games}</b>场</div><div class="best">最高 <b>{c.layer}</b> 层</div></div>'
+        for c in view.covenants
     ) or '<div class="ak-empty">暂无常用盟约</div>'
-    scope = f'<small class="cjk">{escape(view.recent_scope)}</small>'
+    scope = f'<small class="cjk">{view.scope}</small>'
     return (
-        f'<div class="ak-sec"><h3>常用策略{scope}</h3><div class="picks">{bands}</div></div>'
-        f'<div class="ak-sec"><h3>常用盟约{scope}</h3><div class="picks">{bonds}</div></div>'
+        f'<div class="ak-sec"><h3>常用策略{scope}</h3><div class="picks">{strategies}</div></div>'
+        f'<div class="ak-sec"><h3>常用盟约{scope}</h3><div class="picks">{covenants}</div></div>'
     )
 
 
-def _radar(view) -> str:
-    dims = view.title_dimensions
-    if len(dims) < 3:
-        return '<div class="ak-empty">暂无六维评价</div>'
-    import math
-
+def _radar(ratings: dict[str, int | None]) -> str:
     cx, cy, r = 170, 150, 92
-    scale = max(view.title_scale, 1)
+    sides = len(ratings)
+    scale = max(1, *(count or 0 for count in ratings.values()))  # 最高的一项画到边上
 
     def point(i: int, k: float) -> tuple[float, float]:
-        angle = -math.pi / 2 + 2 * math.pi * i / len(dims)
+        angle = -math.pi / 2 + 2 * math.pi * i / sides
         return cx + r * k * math.cos(angle), cy + r * k * math.sin(angle)
 
+    def corners(parts: list[float]) -> str:
+        """每个方向画到半径的几分之几，连起来的各个顶点。"""
+        return " ".join(f"{x:.1f},{y:.1f}" for x, y in (point(i, part) for i, part in enumerate(parts)))
+
     rings = "".join(
-        f'<polygon points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in (point(i, k / 3) for i in range(len(dims))))}" fill="none" stroke="#3a3a3f" stroke-width="1"/>'
+        f'<polygon points="{corners([k / 3] * sides)}" fill="none" stroke="#3a3a3f" stroke-width="1"/>'
         for k in (1, 2, 3)
     )
-    spokes = "".join(f'<line x1="{cx}" y1="{cy}" x2="{point(i, 1)[0]:.1f}" y2="{point(i, 1)[1]:.1f}" stroke="#3a3a3f"/>' for i in range(len(dims)))
-    shape = " ".join(f"{x:.1f},{y:.1f}" for x, y in (point(i, min((d.count or 0) / scale, 1)) for i, d in enumerate(dims)))
+    spokes = "".join(
+        f'<line x1="{cx}" y1="{cy}" x2="{x:.1f}" y2="{y:.1f}" stroke="#3a3a3f"/>'
+        for x, y in (point(i, 1) for i in range(sides))
+    )
     labels = []
-    for i, d in enumerate(dims):
+    for i, (label, count) in enumerate(ratings.items()):
         x, y = point(i, 1.32)
-        labels.append(f'<text x="{x:.1f}" y="{y - 2:.1f}" text-anchor="middle" class="v">{d.count if d.count is not None else "-"}</text>'
-                      f'<text x="{x:.1f}" y="{y + 15:.1f}" text-anchor="middle">{escape(d.label)}</text>')
+        labels.append(
+            f'<text x="{x:.1f}" y="{y - 2:.1f}" text-anchor="middle" class="v">{"-" if count is None else count}</text>'
+            f'<text x="{x:.1f}" y="{y + 15:.1f}" text-anchor="middle">{label}</text>'
+        )
     return (
         f'<div class="radar"><svg width="340" height="300" viewBox="0 0 340 300">{rings}{spokes}'
-        f'<polygon points="{shape}" fill="rgba(28,167,230,.35)" stroke="#1ca7e6" stroke-width="2"/>{"".join(labels)}</svg></div>'
+        f'<polygon points="{corners([(count or 0) / scale for count in ratings.values()])}" fill="rgba(28,167,230,.35)"'
+        f' stroke="#1ca7e6" stroke-width="2"/>{"".join(labels)}</svg></div>'
     )
 
 
-def _titles(view) -> str:
-    def group(name: str, items) -> str:
-        if not items:
-            return ""
-        spans = "".join(f'<span class="{"zero" if not t.count else ""}">{escape(t.name)}<b>×{t.count or 0}</b></span>' for t in items)
+def _titles(view: View) -> str:
+    def group(name: str, titles: list[Title]) -> str:
+        spans = "".join(
+            f'<span class="{"" if t.count else "zero"}">{escape(t.name)}<b>×{t.count}</b></span>' for t in titles
+        )
         return f"<h4>{name}</h4>{spans}"
 
-    body = group("普通称号", view.normal_titles) + group("特殊称号", view.special_titles) + group("其他称号", view.other_titles)
+    body = "".join(group(name, titles) for name, titles in view.titles.items() if titles)
     return (
-        f'<div class="ak-sec"><h3>称号与六维评价<small>Titles</small></h3><div class="titles">{_radar(view)}'
+        f'<div class="ak-sec"><h3>称号与六维评价<small>Titles</small></h3><div class="titles">{_radar(view.ratings)}'
         f'<div class="tlist">{body or "<h4>暂无称号</h4>"}</div></div></div>'
     )
 
 
-def _record(r, avatars: dict[str, str], *, detail: bool = False) -> str:
+def _portrait(operator: Operator, avatars: dict[str, str]) -> str:
+    tier = _img(TIER_ICONS[operator.tier], "tier") if operator.tier in TIER_ICONS else ""
+    return _img(avatars.get(operator.char_id, ""), "av") + tier
+
+
+def _record(r: Record, avatars: dict[str, str], *, detail: bool = False) -> str:
     when = time.strftime("%m-%d %H:%M", time.localtime(r.ended_at)) if r.ended_at else ""
     trophy = f'<b class="{"up" if r.trophy_change > 0 else "down" if r.trophy_change < 0 else ""}">{r.trophy_change:+d}</b>'
     head = (
-        f'<div class="rh"><span class="res {"ok" if r.success else "fail"}">{escape(r.result_label)}</span>'
+        f'<div class="rh"><span class="res {"ok" if r.success else "fail"}">{"模拟完成" if r.success else "模拟中断"}</span>'
         f'<span class="no">#{r.index:02d}</span>'
-        f'<span class="md">{escape(r.difficulty_label)}<small>{escape(r.mode_label)} · {r.rounds} 回合 · 用时 {escape(r.duration_label)}</small></span>'
+        f'<span class="md">{escape(r.difficulty_label)}'
+        f'<small>{escape(r.mode_label)} · {r.rounds} 回合 · 用时 {r.duration_label}</small></span>'
         + ('<span class="star">★ 已收藏</span>' if r.is_favored else "")
         + f'<span class="tr">{trophy}奖杯（{r.trophy_after}）<br>{when}</span></div>'
     )
@@ -270,32 +283,32 @@ def _record(r, avatars: dict[str, str], *, detail: bool = False) -> str:
     )
     if detail:
         ops = "".join(
-            f'<div class="dop"><div class="pic">{_img(avatars.get(o.char_id, ""), "av")}'
-            f'{_img(o.tier_icon_url, "tier") if o.tier_icon_url else ""}</div>'
-            f'<div><div class="nm">{escape(o.name)}<small>{escape(o.rank_label)} · 精英 {o.elite_phase} · Lv {o.level}</small></div>'
+            f'<div class="dop"><div class="pic">{_portrait(o, avatars)}</div>'
+            f'<div><div class="nm">{escape(o.name)}'
+            f'<small>{o.rank_label} · 精英 {o.elite_phase} · Lv {o.level}</small></div>'
             + "".join(f'<div class="ln"><b>{escape(e.name)}</b>{escape(_words(e.description))}</div>' for e in o.equipment)
-            + "".join(f'<div class="ln"><b>能力</b>{escape(_words(a.description))}</div>' for a in o.abilities)
+            + "".join(f'<div class="ln"><b>能力</b>{escape(_words(ability))}</div>' for ability in o.abilities)
             + "</div></div>"
             for o in r.operators
         )
         body = f'<div class="rb" style="grid-template-columns: 1fr">{side}</div><div class="det">{ops}</div>'
     else:
         ops = "".join(
-            f'<div class="op"><div class="pic">{_img(avatars.get(o.char_id, ""), "av")}'
-            f'{_img(o.tier_icon_url, "tier") if o.tier_icon_url else ""}'
+            f'<div class="op"><div class="pic">{_portrait(o, avatars)}'
             f'<div class="lv"><small>LV</small>{o.level}</div></div><div class="nm">{escape(o.name)}</div>'
             f'<div class="eq">{"".join(_img(e.icon_url) for e in o.equipment[:3])}</div></div>'
             for o in r.operators
         )
         body = f'<div class="rb">{side}<div class="ops">{ops}</div></div>'
     chips = "".join(
-        f'<span class="chip{"" if b.count else " off"}">{_img(b.icon_url)}{escape(b.name)}<b>{b.count or 0}</b></span>' for b in r.bonds
+        f'<span class="chip{"" if c.layer else " off"}">{_img(c.icon_url)}{escape(c.name)}<b>{c.layer}</b></span>'
+        for c in r.covenants
     )
     events = f'<div class="ev">事件：{escape("、".join(r.events))}</div>' if detail and r.events else ""
     return f'<div class="rec">{head}{body}<div class="chips">{chips}</div>{events}</div>'
 
 
-def _page(body: str, now: float | None) -> str:
+def _page(body: str, now: float | None = None) -> str:
     now = now or time.time()
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{CSS}</style></head><body class="ak">{body}'
@@ -304,33 +317,37 @@ def _page(body: str, now: float | None) -> str:
     )
 
 
-def summary(view, avatars: dict[str, str], *, now: float | None = None) -> str:
-    """第一张图：统计、常用策略与盟约、称号与六维评价、最近几局。"""
-    records = "".join(_record(r, avatars) for r in view.records[:SUMMARY_RECORDS]) or '<div class="ak-empty">暂无战绩记录</div>'
-    more = f'<small class="cjk">最近 {min(len(view.records), SUMMARY_RECORDS)} 局 · 共 {len(view.records)} 局</small>'
-    return _page(
-        _head(view, view.season_name) + _tiles(view) + _preferences(view) + _titles(view)
-        + f'<div class="ak-sec"><h3>{"收藏的对局" if view.favored else "战绩记录"}{more}</h3><div style="padding:12px 14px 14px">{records}</div></div>',
-        now,
+def _games(view: View, note: str, body: str) -> str:
+    return (
+        f'<div class="ak-sec"><h3>{"收藏的对局" if view.favored else "战绩记录"}{note}</h3>'
+        f'<div style="padding:12px 14px 14px">{body}</div></div>'
     )
 
 
-def records_page(view, records, avatars: dict[str, str], *, page: int, page_total: int, now: float | None = None) -> str:
+def summary(view: View, records: list[Record], avatars: dict[str, str]) -> str:
+    """第一张图：统计、常用策略与盟约、称号与六维评价、最近几局（records）。"""
+    more = f'<small class="cjk">最近 {len(records)} 局 · 共 {len(view.games)} 局</small>'
+    body = "".join(_record(r, avatars) for r in records) or f'<div class="ak-empty">{NO_RECORDS}</div>'
+    parts = (_head(view, view.season_name), _tiles(view), _preferences(view), _titles(view), _games(view, more, body))
+    return _page("".join(parts))
+
+
+def records_page(
+    view: View, records: list[Record], avatars: dict[str, str], *, page: int, page_total: int, now: float,
+) -> str:
     """全部记录的一张图。"""
+    number = f'<span class="pageno">{page}/{page_total}</span>'
     body = "".join(_record(r, avatars) for r in records)
-    title = "收藏的对局" if view.favored else "战绩记录"
-    return _page(
-        _head(view, view.season_name)
-        + f'<div class="ak-sec"><h3>{title}<span class="pageno">{page}/{page_total}</span></h3><div style="padding:12px 14px 14px">{body}</div></div>',
-        now,
-    )
+    return _page(_head(view, view.season_name) + _games(view, number, body), now)
 
 
-def detail(view, avatars: dict[str, str], *, now: float | None = None) -> str:
+def detail(view: View, record: Record, avatars: dict[str, str]) -> str:
     """单局详情：每位干员的装备和能力写成文字。"""
-    record = view.records[0] if view.records else None
-    body = _record(record, avatars, detail=True) if record else '<div class="ak-empty">找不到这一局</div>'
-    return _page(_head(view, "Record Detail") + f'<div class="ak-sec"><h3>单局详情</h3><div style="padding:12px 14px 14px">{body}</div></div>', now)
+    body = _record(record, avatars, detail=True)
+    return _page(
+        _head(view, "Record Detail")
+        + f'<div class="ak-sec"><h3>单局详情</h3><div style="padding:12px 14px 14px">{body}</div></div>'
+    )
 
 
 # ---------------------------------------------------------------- 卫戍榜
@@ -454,22 +471,24 @@ def _minutes(seconds: int | None) -> str:
     return f"{round(seconds / 60)}<span>分</span>" if seconds is not None else "—"
 
 
-def server_page(stats, bands: dict, bonds: dict, *, season: str = "卫戍协议", now: float | None = None) -> str:
-    """/卫戍统计 的 HTML。stats 是 server.Server；bands、bonds：策略 / 盟约 id -> 上游的 GarrisonItem（名字和图标）。"""
+def server_page(
+    stats: Server, bands: dict[str, Label], bonds: dict[str, Label], *, season: str = "卫戍协议", now: float | None = None,
+) -> str:
+    """/卫戍统计 的 HTML。bands、bonds：策略 / 盟约 id -> 名字和图标。"""
     now = now or time.time()
 
-    def item(table: dict, key: str):
-        found = table.get(key)
-        return (found.name if found else key) or key, found.icon_url if found else ""
+    def item(table: dict[str, Label], key: str) -> tuple[str, str]:
+        name, icon = table.get(key, ("", ""))
+        return name or key, icon
 
-    def band_row(rank: int, b) -> str:
+    def band_row(rank: int, b: Band) -> str:
         name, icon = item(bands, b.band)
         return (f'<tr><td class="rk">{rank}</td><td class="ic">{_img(icon)}</td><td class="nm">{escape(name)}</td>'
                 f'<td class="n"><b>{b.games}</b>局</td><td class="n"><b>{b.players}</b>人用过</td>'
                 f'<td class="rate"><span class="bar"><u style="width:{b.rate:.0f}%"></u></span><b>{b.rate:.1f}</b>%</td>'
                 f'<td class="boss">Boss <b>{b.boss_per_game:.2f}</b>/局</td></tr>')
 
-    def mine_row(m) -> str:
+    def mine_row(m: Mine) -> str:
         name, icon = item(bands, m.band)
         if m.server is None:
             versus = "<i>全服用的人少，不比</i>"

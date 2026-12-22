@@ -19,14 +19,12 @@ from nonebot.plugin import PluginMetadata
 
 from plugins.strict_command import strict
 
-require("nonebot_plugin_alconna")
 require("nonebot_plugin_htmlrender")
 require("plugins.endfield_wiki")
 require("plugins.endfield_guide")
 
-
-from plugins import endfield_guide as guide
 from plugins import ef_theme
+from plugins import endfield_guide as guide
 from plugins import endfield_wiki as wiki
 
 __plugin_meta__ = PluginMetadata(
@@ -189,8 +187,6 @@ async def build_tasks() -> bytes:
         + "</body></html>"
     )
     return await ef_theme.render_page(html, WIDTH, height=600, template_path=wiki.DATA_DIR.as_uri())
-
-
 
 
 @tasks_command.handle()

@@ -21,10 +21,11 @@ from typing import TYPE_CHECKING, Any
 
 from nonebot import logger
 from nonebot_plugin_orm import get_session
-from nonebot_plugin_skland.model import CharacterDefault, GachaRecord
 from sqlalchemy import func, select
 
 from plugins.shared import write_json
+from plugins.skland.model import CharacterDefault, GachaRecord
+from plugins.skland.services.gacha import PULL_COLUMNS, Pull
 
 if TYPE_CHECKING:
     from .pictures import Look
@@ -32,7 +33,7 @@ if TYPE_CHECKING:
 MIN_UP = 4  # UP 少于这个数，样本太小，不参与排名（设成 2 时会让一对特别欧或特别非的人登顶）
 NAMELESS = "未命名"  # 不知道名字的游戏角色
 REFRESH_AFTER = 600  # 保存的数字用多少秒后，再去核对一次保存的记录
-CHUNK = 4  # 一次读取并计算记录的成员数；中间机器人可以回应别人（设成 8 时每次要占用 0.85 秒）
+CHUNK = 4  # 一次读取并计算记录的成员数；中间机器人可以回应别人，设大了每次就占用得久
 
 Signature = tuple[int, int, int]  # 成员的数字是依据什么算的：默认角色、记录条数、最新一条记录
 Kept = dict[int, tuple[Signature, Any]]  # 成员（机器人自己的用户 id）-> 数字所依据的东西，以及数字
@@ -158,7 +159,7 @@ class Game:
     boards: tuple[Board, ...]  # 第一个是主榜：上面一个人都没有时总览不出图
     stat: type  # 一个成员的数字
     entry: type  # 数字加上显示用的部分（Shown）
-    count: Callable[[list[GachaRecord]], Any]  # 一个成员保存的记录 -> 他的数字
+    count: Callable[[list[Pull]], Any]  # 一个成员保存的记录 -> 他的数字
     pools_key: Callable[[], str]  # 卡池表所认定的 UP 的指纹；还没加载时为空
     snapshot: Path
     version: int  # 计算方法变了就加一，这样之前保存的数字都不会再用
@@ -204,12 +205,13 @@ class Game:
         started = time.monotonic()
         for at in range(0, len(todo), CHUNK):
             chunk = todo[at : at + CHUNK]
+            query = self._of_default_roles(CharacterDefault.owner_id, *PULL_COLUMNS)
             async with get_session() as session:
-                found = (await session.execute(self._of_default_roles(CharacterDefault.owner_id, GachaRecord).where(CharacterDefault.owner_id.in_(chunk)))).all()
-            records: dict[int, list[GachaRecord]] = {}
-            for owner, record in found:
-                records.setdefault(owner, []).append(record)
-            for owner, theirs in records.items():
+                found = (await session.execute(query.where(CharacterDefault.owner_id.in_(chunk)))).all()
+            pulls: dict[int, list[Pull]] = {}
+            for owner, *pull in found:
+                pulls.setdefault(owner, []).append(Pull(*pull))
+            for owner, theirs in pulls.items():
                 self.kept[owner] = (now[owner], self.count(theirs))
             await asyncio.sleep(0)  # 长时间的计算不能让机器人没法回应
         self.checked_at = time.monotonic()

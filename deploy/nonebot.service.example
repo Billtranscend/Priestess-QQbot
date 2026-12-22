@@ -20,7 +20,7 @@ Group=bot
 WorkingDirectory=/opt/priestess-qqbot
 Environment=PYTHONUNBUFFERED=1
 Environment=ENVIRONMENT=prod
-# nonebot-plugin-skland 用进程本地时间格式化日期，按北京时间写
+# 图上的日期和时间按进程的本地时间写，要的是北京时间
 Environment=TZ=Asia/Shanghai
 # Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/priestess-qqbot/data/nonebot_plugin_htmlrender
 ExecStart=/opt/priestess-qqbot/.venv/bin/python /opt/priestess-qqbot/bot.py

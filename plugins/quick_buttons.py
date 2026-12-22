@@ -29,13 +29,13 @@ import asyncio
 import sys
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from nonebot import get_driver, logger
 from nonebot.adapters import Bot as AnyBot
+from nonebot.adapters import Event
 from nonebot.matcher import current_bot, current_event
 
 Button = tuple[str, str]  # 按钮上的文字，点一下发送的指令
@@ -103,20 +103,15 @@ def _commands_in(rows: Rows) -> list[str]:
     return [command for command in dict.fromkeys(_spaced(command) for row in rows for _, command in row) if command]
 
 
-@contextmanager
-def _answering(bot, event) -> Iterator[None]:
-    """机器人根据当前指令判断在回复谁：把上下文设好，指令之外（钩子里）调用时也一样。"""
-    tokens = current_bot.set(bot), current_event.set(event)
+def _answered() -> tuple[AnyBot, Event] | None:
+    """（机器人，正在回复的那条消息）；不在回复谁时是 None。"""
     try:
-        yield
-    finally:
-        current_bot.reset(tokens[0])
-        current_event.reset(tokens[1])
+        return current_bot.get(), current_event.get()
+    except LookupError:
+        return None
 
 
-async def send_buttons(
-    title: str | list[str], rows: Rows, *, bot=None, event=None, sent: list | None = None, fallback: str = "", recall_text: bool = False
-) -> bool:
+async def send_buttons(title: str | list[str], rows: Rows, *, fallback: str = "", recall_text: bool = False) -> bool:
     """向正在回复的会话发送 `title`，下面挂上按钮。什么都没发出时返回 False。
 
     按钮要分几条消息时，`title` 可以是每条消息各自的文字（条数与 pages_of(rows) 相同），
@@ -125,45 +120,33 @@ async def send_buttons(
     `fallback` 是按钮发不出时（放不下，或被平台拒收）代替调用方自己的文字菜单发出的文字（见 send_menu），
     发出了也返回 True，发送失败照常抛出；没有 fallback 时什么都不补发。
     `recall_text=True`：fallback 的文字在群里按菜单撤回。
-
-    `bot` 和 `event` 供指令结束后运行的钩子使用（那时指令的上下文已经没了）。
-    给了 `sent` 的话，每条发出的按钮消息的 id 都会加进去（以便之后撤回）。
     """
-    try:
-        bot = bot if bot is not None else current_bot.get()
-        event = event if event is not None else current_event.get()
-    except LookupError:
-        return False
-    if await _send_cards(title, rows, bot, event, sent):
+    if await _send_cards(title, rows):
         return True
-    return await _send_in_words(fallback, rows, bot, event, recall_text)
+    return bool(fallback) and await send_menu(fallback, _commands_in(rows), recall_text=recall_text)
 
 
-async def _send_cards(title: str | list[str], rows: Rows, bot, event, sent: list | None) -> bool:
+async def _send_cards(title: str | list[str], rows: Rows) -> bool:
     """发按钮消息（规则见 send_buttons）；一条都没发出时返回 False。"""
-    pages = pages_of(rows)
-    if pages is None:
+    pages, answered = pages_of(rows), _answered()
+    if pages is None or answered is None:
         return False
+    bot, event = answered
     group_id, user_id = getattr(event, "group_id", None), getattr(event, "user_id", None)
-    with _answering(bot, event):
-        for number, page in enumerate(pages, 1):
-            if isinstance(title, list):
-                text = title[number - 1] if len(title) == len(pages) else title[0]
-            else:
-                text = title if len(pages) == 1 else f"{title}（{number}/{len(pages)}）"
-            try:
-                answer = await bot.call_api("send_card", group_id=group_id, user_id=user_id, text=text, rows=[[list(button) for button in row] for row in page])
-            except Exception as e:  # 按钮只是附加的：由纯文字代替
-                logger.info(f"Buttons not sent ({type(e).__name__})" + ("; the plain text is used" if number == 1 else f"; {number - 1} of {len(pages)} messages of them went out"))
-                return number > 1
-            if sent is not None and isinstance(answer, dict) and answer.get("message_id") is not None:
-                sent.append(answer["message_id"])
+    for number, page in enumerate(pages, 1):
+        if isinstance(title, list):
+            text = title[number - 1] if len(title) == len(pages) else title[0]
+        else:
+            text = title if len(pages) == 1 else f"{title}（{number}/{len(pages)}）"
+        buttons = [[list(button) for button in row] for row in page]
+        try:
+            await bot.call_api("send_card", group_id=group_id, user_id=user_id, text=text, rows=buttons)
+        except Exception as e:  # 按钮只是附加的：由纯文字代替
+            out = number - 1
+            rest = f"{out} of {len(pages)} messages of them went out" if out else "the plain text is used"
+            logger.info(f"Buttons not sent ({type(e).__name__}); {rest}")
+            return out > 0
     return True
-
-
-async def _send_in_words(fallback: str, rows: Rows, bot, event, recall_text: bool) -> bool:
-    """按钮没发出时的文字（规则见 send_buttons）。"""
-    return bool(fallback) and await send_menu(fallback, _commands_in(rows), bot=bot, event=event, recall_text=recall_text)
 
 
 MENU_RECALL_SECONDS = 110  # 菜单在这段时间内被做出选择时撤回；更早的留着（平台只让撤回约两分钟内的消息）
@@ -305,7 +288,7 @@ async def _track_menus(bot, exception: Exception | None, api: str, data: dict, r
         task.add_done_callback(_timers.discard)
 
 
-async def send_menu(text: str, commands: Iterable[str] = (), *, bot=None, event=None, recall_text: bool = False) -> bool:
+async def send_menu(text: str, commands: Iterable[str] = (), *, recall_text: bool = False) -> bool:
     """向正在回复的会话发送文字菜单 `text`（列出可以发的指令），用来代替 matcher.send(text)。
 
     带 recall_text=True 在群里发的，和按钮菜单一样撤回：提问的人发出了 `commands` 中的一条
@@ -313,33 +296,28 @@ async def send_menu(text: str, commands: Iterable[str] = (), *, bot=None, event=
     不带 recall_text 的，以及私聊里的，只是发出、不撤回。
     没有正在回复的会话时返回 False；发送失败照常抛出。
     """
-    try:
-        bot = bot if bot is not None else current_bot.get()
-        event = event if event is not None else current_event.get()
-    except LookupError:
+    if (answered := _answered()) is None:
         return False
+    bot, event = answered
     chat = _chat_of(event)
     tracked = chat is not None and chat[0] == "group" and recall_text
     token = _text_menu.set(frozenset(filter(None, map(_spaced, commands))) if tracked else None)
     try:
-        with _answering(bot, event):
-            await bot.send(event, text)
+        await bot.send(event, text)
     finally:
         _text_menu.reset(token)
     return True
 
 
-async def send_hints(text: str, commands: list[str], *, bot=None, event=None) -> bool:
+async def send_hints(text: str, commands: list[str]) -> bool:
     """向当前私聊发送 `text`，下面列出点一下就能发送的指令。做不到时返回 False（什么都不发）。
 
     推荐指令显示的就是它发送的文字，每行一条，所以每条都必须是完整的指令。
     仅限私聊。没有纯文字替代：发不出时由调用方决定要不要说点什么。
     """
-    try:
-        bot = bot if bot is not None else current_bot.get()
-        event = event if event is not None else current_event.get()
-    except LookupError:
+    if (answered := _answered()) is None:
         return False
+    bot, event = answered
     wanted = [command for command in commands if command]
     user_id = getattr(event, "user_id", None)
     if not wanted or user_id is None or getattr(event, "group_id", None) is not None:

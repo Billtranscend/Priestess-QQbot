@@ -9,6 +9,6 @@ class GachaTag(BaseModel):
     name: str = Field(alias="tagName", pattern=r"^\S+$")
 
 
-class GachaTable(BaseModel):
+class RecruitTable(BaseModel):
     detail: str = Field(alias="recruitDetail")
     tags: list[GachaTag] = Field(alias="gachaTags", min_length=1)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+import time
 from decimal import ROUND_HALF_UP, Decimal
 
 import httpx
@@ -51,12 +53,24 @@ def version_label(manifest: str) -> str:
 class Tables(dict):
     """下载时按键临时取表，不缓存整表；离线构建可直接传普通字典。"""
 
-    def __init__(self, client: httpx.Client) -> None:
+    def __init__(self, client: httpx.Client, seconds: float) -> None:
         super().__init__()
         self.client = client
+        self.deadline = time.monotonic() + seconds
+
+    def fetch(self, name: str) -> bytes:
+        """边收边看整次同步的期限：httpx 的超时只管两次收到数据之间，而线程从外面停不下来。"""
+        body = bytearray()
+        with self.client.stream("GET", EXCEL + name) as response:
+            response.raise_for_status()
+            for chunk in response.iter_bytes():
+                if time.monotonic() > self.deadline:
+                    raise TimeoutError
+                body += chunk
+        return bytes(body)
 
     def __missing__(self, key: str) -> dict:
-        return self.client.get(f"{EXCEL}{key}.json").raise_for_status().json()
+        return json.loads(self.fetch(f"{key}.json"))
 
 
 def describe(text: str, row: dict) -> str:

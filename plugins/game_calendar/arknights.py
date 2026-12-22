@@ -1,8 +1,7 @@
 """日历用的明日方舟活动和卡池。
 
-游戏数据表来自 yuanyan3060/ArknightsGameResource（nonebot-plugin-skland 本来就从这个仓库下载
-明日方舟数据）：活动用 activity_table.json，卡池用 gacha_table.json。卡池的 UP 干员只在
-PRTS 保存的卡池详情（weedy.prts.wiki）里，这部分可有可无。表里的时间是 unix 秒。
+游戏数据表来自 yuanyan3060/ArknightsGameResource：活动用 activity_table.json，卡池用 gacha_table.json。
+卡池的 UP 干员只在 PRTS 保存的卡池详情（weedy.prts.wiki）里，这部分可有可无。表里的时间是 unix 秒。
 
 数据表要等客户端为活动更新后才有这个活动，通常是开放当天。PRTS Wiki 在活动一公布就以结构化数据
 （活动页上的 Semantic MediaWiki 属性）收录，所以会调它的 API 查询正在进行和即将到来的活动，
@@ -22,12 +21,15 @@ data/game_calendar/arknights_banners.json {"<游戏活动 id>": "<PRTS 文件名
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
 from pathlib import Path
 
 import httpx
+from nonebot import logger
+
 from plugins.shared import write_json
 
 RAW = "https://raw.githubusercontent.com/yuanyan3060/ArknightsGameResource"
@@ -44,6 +46,9 @@ TITLES_PER_QUERY = 50  # MediaWiki 一次 query 最多查这么多个标题（�
 WIKI_INTERVAL = 3600
 WIKI_ATTEMPTS = 4  # wiki 的 CDN 有些节点有时连不上；新建连接通常会落到别的节点
 WIKI_TIMEOUT = httpx.Timeout(30, connect=8)
+FETCH_LIMIT = 300  # 秒：一次请求从头到尾的上限；最大的表约 20 MB，平时几秒
+# 连不上、太慢、回的不是 JSON，或者内容换了写法：坏的那一部分留着旧内容，别的部分照常更新
+BROKEN = (httpx.HTTPError, TimeoutError, ValueError, TypeError, LookupError, AttributeError)
 SAME_MOMENT = 300  # 秒：两个数据源给同一活动的时间通常相同
 SAME_DAY = 12 * 3600  # ……维护日除外：数据表写 07:00，公告（和 wiki）写 12:00
 # wiki 分类关键词 -> 类型标签。
@@ -86,7 +91,18 @@ def _pool_note(row: dict, names: dict[str, str]) -> str:
     return f"6★：{'、'.join(listed)}" if listed else ""
 
 
-def build(activity_table: dict, gacha_table: dict, pool_details: dict | None, names: dict[str, str], now: float) -> tuple[list[dict], list[dict]]:
+def featured(pool_details: dict, names: dict[str, str]) -> dict[str, list[str]]:
+    """PRTS 的卡池详情里，每个卡池 id 的 6 星 UP 干员。"""
+    up = {}
+    for pool in pool_details.get("gachaPoolClient") or []:
+        groups = (((pool.get("gachaPoolDetail") or {}).get("detailInfo") or {}).get("upCharInfo") or {}).get("perCharList") or []
+        six = [names.get(char_id, "") for group in groups if group.get("rarityRank") == 5 for char_id in group.get("charIdList") or []]
+        up[pool.get("gachaPoolId")] = [name for name in six if name]
+    return up
+
+
+def build(activity_table: dict, gacha_table: dict, up: dict[str, list[str]], names: dict[str, str],
+          now: float) -> tuple[list[dict], list[dict]]:
     """从游戏数据表得到 (活动, 卡池)：正在进行、即将开始或最近结束的。"""
     activities = [
         {"id": row["id"], "name": row["name"], "kind": _kind(row.get("type", ""), bool(row.get("isReplicate")), row["id"]), "start": row["startTime"], "end": row["endTime"]}
@@ -94,11 +110,6 @@ def build(activity_table: dict, gacha_table: dict, pool_details: dict | None, na
         if row.get("name") and row.get("startTime") and row.get("endTime", 0) > now - KEEP_ENDED
         and (row["endTime"] - row["startTime"] <= PERMANENT or row["startTime"] >= now - NEW_MODE)
     ]
-    up = {}
-    for pool in (pool_details or {}).get("gachaPoolClient") or []:
-        groups = (((pool.get("gachaPoolDetail") or {}).get("detailInfo") or {}).get("upCharInfo") or {}).get("perCharList") or []
-        six = [names.get(char_id, "") for group in groups if group.get("rarityRank") == 5 for char_id in group.get("charIdList") or []]
-        up[pool.get("gachaPoolId")] = [name for name in six if name]
     pools = []
     for row in gacha_table.get("gachaPoolClient") or []:
         kind = next((label for prefix, label in POOL_KINDS if str(row.get("gachaPoolId", "")).startswith(prefix)), "")
@@ -150,16 +161,20 @@ def apply_banners(activities: list[dict], answer: dict) -> None:
             activity["image"] = url
 
 
+async def _fetch(client: httpx.AsyncClient, url: str, params: dict | None = None) -> httpx.Response:
+    """httpx 的超时只管两次收到数据之间隔多久，对方一点一点地发就永远不超时，所以整次请求另有上限。"""
+    async with asyncio.timeout(FETCH_LIMIT):
+        return (await client.get(url, params=params)).raise_for_status()
+
+
 async def fill_banners(client: httpx.AsyncClient, entries: list[dict]) -> None:
     """活动、卡池和手动指定的横幅一起查 `imageinfo`：通常一次请求，标题超过 API 上限时才分批。"""
     titles = banner_titles(entries)
     for start in range(0, len(titles), TITLES_PER_QUERY):
-        response = await client.get(
-            WIKI_API,
-            params={"action": "query", "format": "json", "formatversion": 2, "titles": "|".join(titles[start:start + TITLES_PER_QUERY]),
-                    "prop": "imageinfo", "iiprop": "url", "iiurlwidth": BANNER_WIDTH},
-        )
-        response.raise_for_status()
+        response = await _fetch(client, WIKI_API, {
+            "action": "query", "format": "json", "formatversion": 2, "titles": "|".join(titles[start:start + TITLES_PER_QUERY]),
+            "prop": "imageinfo", "iiprop": "url", "iiurlwidth": BANNER_WIDTH,
+        })
         apply_banners(entries, response.json())
 
 
@@ -264,7 +279,7 @@ def load(cache_file: Path) -> dict:
 
 
 def _operator_names(character_table: Path) -> dict[str, str]:
-    """从 nonebot-plugin-skland 本地保存的表得到 干员 id -> 名字；表不存在时为空。"""
+    """从本地保存的干员表得到 干员 id -> 名字；表不存在时为空。"""
     try:
         return {char_id: row.get("name", "") for char_id, row in json.loads(character_table.read_text("utf-8")).items()}
     except (OSError, ValueError):
@@ -288,47 +303,50 @@ async def refresh(cache_file: Path, character_table: Path) -> str:
     if hand != (cached.get("wiki") or {}).get("hand_banners", {}):
         cached.setdefault("wiki", {})["fetched"] = 0  # 列表有变化就立即查询
     async with httpx.AsyncClient(timeout=httpx.Timeout(90, connect=20), follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
-        response = await client.get(VERSION_URL)
-        response.raise_for_status()
-        version = response.text.strip()
+        version = (await _fetch(client, VERSION_URL)).text.strip()
         if cached.get("version") != version or "game_activities" not in cached or now - cached.get("fetched", 0) >= MAX_AGE:
-            tables = []
-            for url in (ACTIVITY_URL, GACHA_URL):
-                response = await client.get(url)
-                response.raise_for_status()
-                tables.append(response.json())
+            names = _operator_names(character_table)
             try:
-                response = await client.get(POOL_DETAIL_URL)
-                response.raise_for_status()
-                details = response.json()
-            except (httpx.HTTPError, ValueError):
-                details = None  # 卡池照样列出，只是没有 UP 干员
-            activities, pools = build(tables[0], tables[1], details, _operator_names(character_table), now)
-            cached.update(version=version, fetched=now, game_activities=activities, pools=pools)
-            done.append(f"game data {version}: {len(activities)} activities, {len(pools)} pools")
+                up = featured((await _fetch(client, POOL_DETAIL_URL)).json(), names)
+            except BROKEN:
+                up = {}  # 卡池照样列出，只是没有 UP 干员
+            try:
+                tables = [(await _fetch(client, url)).json() for url in (ACTIVITY_URL, GACHA_URL)]
+                activities, pools = build(*tables, up, names, now)
+            except BROKEN as e:
+                logger.warning(f"Arknights calendar: game data not rebuilt, the old one is kept: {type(e).__name__}")
+            else:
+                # 一条都没有，多半是表换了字段名。真没有的话留着旧的也不碍事：过了结束时间就不会显示
+                if not activities or not pools:
+                    logger.warning(f"Arknights calendar: the new tables hold {len(activities)} activities and "
+                                   f"{len(pools)} pools, the old list is kept for the empty one")
+                activities = activities or cached.get("game_activities") or []
+                pools = pools or cached.get("pools") or []
+                cached.update(version=version, fetched=now, game_activities=activities, pools=pools)
+                done.append(f"game data {version}: {len(activities)} activities, {len(pools)} pools")
         if (cached.get("weekly") or {}).get("version") != version:  # stage_table 约 20 MB：每个游戏版本只下一次
             try:
-                tables = {}
-                for name, url in WEEKLY_URLS.items():
-                    response = await client.get(url)
-                    response.raise_for_status()
-                    tables[name] = response.json()
+                tables = {name: (await _fetch(client, url)).json() for name, url in WEEKLY_URLS.items()}
                 weekly = build_weekly(tables["mission_table"], tables["campaign_table"], tables["climb_tower_table"], tables["stage_table"].get("stages", {}))
                 cached["weekly"] = {"version": version, **weekly}
                 done.append(f"weekly: {len(weekly['missions'])} mission kinds")
-            except (httpx.HTTPError, ValueError) as e:  # 保留旧的每周部分；下次再请求
+            except (httpx.HTTPError, TimeoutError, ValueError) as e:  # 保留旧的每周部分；下次再请求
                 done.append(f"weekly unavailable ({type(e).__name__})")
+            except BROKEN as e:  # 表换了写法，再下一遍也一样读不懂：保留旧的，等下一个游戏版本
+                logger.warning(f"Arknights calendar: weekly tables of {version} not understood: {type(e).__name__}")
+                cached["weekly"] = {**(cached.get("weekly") or {}), "version": version}
+                done.append(f"weekly unreadable ({type(e).__name__})")
         if now - (cached.get("wiki") or {}).get("fetched", 0) >= WIKI_INTERVAL:
             since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - 86400))
             failure = ""
             for _ in range(WIKI_ATTEMPTS):
                 try:
                     async with httpx.AsyncClient(timeout=WIKI_TIMEOUT, headers={"User-Agent": USER_AGENT}) as wiki_client:
-                        response = await wiki_client.get(WIKI_API, params={"action": "ask", "query": WIKI_QUERY.format(since=since), "format": "json"})
-                        response.raise_for_status()
+                        response = await _fetch(wiki_client, WIKI_API, {
+                            "action": "ask", "query": WIKI_QUERY.format(since=since), "format": "json"})
                         found = parse_wiki(response.json(), now)
-                        response = await wiki_client.get(WIKI_API, params={"action": "ask", "query": WIKI_POOL_QUERY.format(since=since), "format": "json"})
-                        response.raise_for_status()
+                        response = await _fetch(wiki_client, WIKI_API, {
+                            "action": "ask", "query": WIKI_POOL_QUERY.format(since=since), "format": "json"})
                         found_pools = parse_wiki_pools(response.json())
                         extra = [{"id": key, "banner_file": name, "image": ""} for key, name in hand.items()]
                         await fill_banners(wiki_client, [*found, *found_pools, *extra])
@@ -336,7 +354,7 @@ async def refresh(cache_file: Path, character_table: Path) -> str:
                                       "extra_images": {e["id"]: e["image"] for e in extra if e["image"]}}
                     done.append(f"wiki: {len(cached['wiki']['activities'])} activities")
                     break
-                except (httpx.HTTPError, ValueError) as e:
+                except BROKEN as e:
                     failure = type(e).__name__
             else:  # 继续用上一次的结果；下次刷新时再请求
                 done.append(f"wiki unavailable ({failure})")

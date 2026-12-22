@@ -27,24 +27,24 @@ from nonebot.exception import MatcherException
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
 
-require("nonebot_plugin_skland")  # 要在 plugins.skland_limited 之前，它会从这里导入
+require("plugins.skland")
 require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_localstore")
 require("nonebot_plugin_orm")
 require("nonebot_plugin_apscheduler")
 
-from plugins import ef_theme
-from plugins.quick_buttons import send_buttons
-from plugins.strict_command import strict
-
 import nonebot_plugin_localstore as store
 from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import get_session
-from nonebot_plugin_skland.model import Character, CharacterDefault
 from sqlalchemy import select
+
+from plugins import ef_theme
+from plugins.quick_buttons import send_buttons
 from plugins.shared import write_json
+from plugins.skland.model import Character, CharacterDefault
 from plugins.skland_roles import member_numbers, owner_id_of
+from plugins.strict_command import strict
 
 from . import arknights, endfield
 from .pictures import render_board, render_overview

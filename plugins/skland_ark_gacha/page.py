@@ -9,8 +9,6 @@
   限定、联动、跨年欢庆、归航和新手寻访每个卡池自己计，卡池结束就清零。
 每个六星记下它用了多少抽，共用保底的卡池接着前面卡池垫的抽数算。
 六星概率：连续 50 抽没有六星之后每抽加 2%（第 51 抽 4%，第 99 抽必出）。
-
-上游页面的“欧非称号”不画：机器人有自己的 /mrfz欧非榜。
 """
 
 from __future__ import annotations
@@ -19,11 +17,13 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from html import escape
+from operator import itemgetter
 
 from plugins import ark_theme
+from plugins.skland.services.gacha import ARK_SIX, ArkPool, Pull
 
 CN = timezone(timedelta(hours=8))
-SIX, FIVE = 5, 4  # 官方的稀有度从 0 算起
+FIVE = 4  # 官方的稀有度从 0 算起
 SOFT_PITY, STEP, BASE = 50, 2, 2  # 连续 50 抽没有六星后每抽加 2%，基础 2%
 HARD_PITY = 99
 
@@ -43,14 +43,13 @@ CHAIN_LABEL = {"standard": "标准寻访保底", "kernel": "中坚寻访保底"}
 LUCKY, UNLUCKY = 10, 70  # 不超过 10 抽出的标“超欧”，70 抽以上的标“超非”
 COLUMN_COUNTS = (1, 3)  # 一列放得下就一列，放不下直接排三列（不排两列：图短一些）
 UNLISTED_OPEN = 14 * 86400  # 游戏表里还没有的卡池：最后一抽在两周内就当它还开着
-MAX_UP = 3  # 上游把自选池（中坚甄选、跨年欢庆）的整张可选名单当成 UP：超过这么多就不算有 UP
 
 
-def rule_of(pool) -> int:
+def rule_of(pool: ArkPool) -> int:
     """卡池的规则类型：游戏表里有就用表里的，没有（新卡池、新手寻访）按 id 前缀认，认不出算标准寻访。"""
-    if pool.openTime:
-        return pool.gachaRuleType
-    return next((rule for prefix, rule in PREFIX_RULE if pool.gachaPoolId.startswith(prefix)), 0)
+    if pool.opened:
+        return pool.rule
+    return next((rule for prefix, rule in PREFIX_RULE if pool.pool_id.startswith(prefix)), 0)
 
 
 def kind_of(rule: int) -> str:
@@ -174,50 +173,43 @@ class Summary:
         return sum(pool.pulls for pool in self.pools)
 
 
-def _order(item) -> tuple:
-    return item[0], item[1]  # （时间，十连里的位置）：小黑盒导入的行位置为负，也是随时间递增
-
-
-def summarize(grouped, now: float) -> Summary:
-    """上游分好组的记录 -> 各卡池的六星、各类的统计和当前保底。"""
+def summarize(grouped: list[ArkPool], now: float) -> Summary:
+    """分好卡池的记录 -> 各卡池的六星、各类的统计和当前保底。"""
     views, chains = [], defaultdict(list)
-    since, imported = 0, 0
-    for pool in grouped.pools:
-        up = list(pool.up_six_chars) if len(pool.up_six_chars) <= MAX_UP else []
-        view = PoolView(pool.gachaPoolId, pool.gachaPoolName, rule_of(pool), pool.openTime, pool.endTime, up)
-        view.newest = max((group.gacha_ts for group in pool.records), default=0)
+    for pool in grouped:
+        view = PoolView(pool.pool_id, pool.name, rule_of(pool), pool.opened, pool.closed, pool.up_six)
+        view.newest = max(pull.ts for pull in pool.pulls)
         views.append(view)
-        for group in pool.records:
-            since = min(since or group.gacha_ts, group.gacha_ts)
-            for pull in group.pulls:
-                chains[view.chain].append((group.gacha_ts, pull.pos, view, pull))
-                imported += pull.pos < 0
-    left = {chain: _walk(sorted(items, key=_order)) for chain, items in chains.items()}
+        chains[view.chain] += [(pull, view) for pull in pool.pulls]
+    left = {chain: _walk(sorted(items, key=itemgetter(0))) for chain, items in chains.items()}
     for view in views:
         _mark_batches(view)
-    views.sort(key=lambda v: v.opened or v.newest, reverse=True)  # 表里还没有的卡池按它最后一抽的时间排
+    # 新开的在前；表里还没有的卡池按它最后一抽的时间排，正好和表里的卡池同一刻时排在后面
+    views.sort(key=lambda v: (v.opened or v.newest, v.opened), reverse=True)
     kinds = {}
     for key, _ in KINDS:
         pools = [view for view in views if view.kind == key]
         if pools:
             kinds[key] = KindSummary(key, pools, _pity(key, pools, left, now))
+    since = min((pull.ts for pool in grouped for pull in pool.pulls), default=0)
+    imported = sum(1 for pool in grouped for pull in pool.pulls if pull.pos < 0)
     return Summary(views, kinds, since, imported)
 
 
-def _walk(items: list) -> int:
+def _walk(items: list[tuple[Pull, PoolView]]) -> int:
     """按时间走完一条保底，把六星记到各自的卡池；返回最后已垫的抽数。"""
     missed, fives, seen = 0, Counter(), set()
-    for ts, _, view, pull in items:
+    for pull, view in items:
         if id(view) not in seen:
             seen.add(id(view))
             view.carried = missed
         missed += 1
         view.pulls += 1
         if pull.rarity == FIVE:
-            fives[pull.char_id] += 1
-        elif pull.rarity == SIX:
-            up = (pull.char_id in view.up_six) if view.up_six else None
-            view.sixes.append(Six(pull.char_id, pull.char_name, ts, missed, up, bool(pull.is_new), list(fives.items())))
+            fives[pull.item_id] += 1
+        elif pull.rarity == ARK_SIX:
+            up = (pull.item_id in view.up_six) if view.up_six else None
+            view.sixes.append(Six(pull.item_id, pull.name, pull.ts, missed, up, pull.is_new, list(fives.items())))
             missed, fives = 0, Counter()
         view.left = missed
     return missed
@@ -267,7 +259,8 @@ img { display: block; }
 .who .avatar .lv { position: absolute; right: -7px; bottom: -7px; min-width: 26px; height: 18px; padding: 0 4px; background: #101012;
   border: 1px solid var(--ak-blue); font-family: var(--ak-num); font-weight: 700; font-size: 14px; line-height: 16px; text-align: center; color: #fff; }
 .who h1 { margin-top: 0; font-size: 26px; line-height: 1.15; }
-.who p { margin-top: 4px; display: flex; gap: 6px; }
+.who p { margin-top: 5px; display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+.who .uid { font-family: var(--ak-num); font-size: 16px; letter-spacing: .5px; }
 
 /* note bar */
 .note { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 14px; margin-top: 10px; padding: 6px 12px; background: var(--ak-panel);
@@ -482,7 +475,9 @@ def note(summary: Summary) -> str:
     return f'<div class="note"><b>记录自 {since} 起</b><span>{more}</span></div>'
 
 
-def head(summary: Summary, sheet, *, avatar_url: str, level: int | str, nickname: str, server: str) -> str:
+def head(
+    summary: Summary, sheet, *, avatar_url: str, level: int | str, nickname: str, server: str, uid: str,
+) -> str:
     split = "".join(f"<span>{TITLES[key]}<i>{kind.pulls}</i></span>" for key, kind in summary.kinds.items())
     part = f"<i>{escape(sheet.part)}</i>" if sheet.part else ""
     level_html = f'<span class="lv">{escape(str(level))}</span>' if level != "" else ""
@@ -490,12 +485,15 @@ def head(summary: Summary, sheet, *, avatar_url: str, level: int | str, nickname
         f'<div class="ak-head gh"><span class="ak-corner tl"></span>'
         f'<div class="k"><span>Arknights · Headhunting Record</span><span class="sheet"><b>{escape(sheet.title)}</b>{part}</span></div>'
         f'<div class="who"><div class="avatar">{_img(avatar_url) if avatar_url else ""}{level_html}</div>'
-        f'<div><h1>{escape(nickname)}</h1><p><span class="ak-tag b">{escape(server)}</span></p></div></div>'
+        f'<div><h1>{escape(nickname)}</h1><p><span class="ak-tag b">{escape(server)}</span>'
+        f'<span class="uid">UID {escape(uid)}</span></p></div></div>'
         f'<div class="code">TOTAL<b>{summary.pulls}<small>抽</small></b><div class="split">{split}</div></div></div>'
     )
 
 
-def page_html(summary: Summary, sheet, *, avatar, avatar_url: str, level, nickname: str, server: str, now: float) -> str:
+def page_html(
+    summary: Summary, sheet, *, avatar, avatar_url: str, level, nickname: str, server: str, uid: str, now: float,
+) -> str:
     """一张图：`sheet` 是 skland_ef_theme.gacha.Sheet（kind 为 KINDS 的键，各列的 Section.pools 是 PoolView）。"""
     columns = "".join(
         '<div class="col">' + "".join(f"<h3>{escape(section.title)}</h3>" + "".join(pool_card(pool, avatar, now) for pool in section.pools) for section in column.sections) + "</div>"
@@ -507,7 +505,7 @@ def page_html(summary: Summary, sheet, *, avatar, avatar_url: str, level, nickna
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{RARITY_VARS}{CSS}'
         f":root {{ --col: {sheet.col_width}px; }}</style></head><body class=\"ak\">"
         f'<div class="page{narrow}" style="width: {sheet.page_width}px; padding: {sheet.padding}px;">'
-        + head(summary, sheet, avatar_url=avatar_url, level=level, nickname=nickname, server=server)
+        + head(summary, sheet, avatar_url=avatar_url, level=level, nickname=nickname, server=server, uid=uid)
         + note(summary) + tiles + f'<div class="cols">{columns}</div>'
         + ark_theme.foot(f"数据来源 森空岛 · 生成时间 {datetime.fromtimestamp(now, CN):%Y-%m-%d %H:%M}")
         + "</div></body></html>"

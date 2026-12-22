@@ -4,7 +4,7 @@
 
 - [架构](#架构)
 - [目录结构](#目录结构)
-- [上游插件的校验](#上游插件的校验)
+- [固定的依赖版本](#固定的依赖版本)
 - [修改帮助图](#修改帮助图)
 - [图片清晰度与体积](#图片清晰度与体积)
 - [测试](#测试)
@@ -17,9 +17,9 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  nonebot-adapter-qq  -->  pl
                                                        OneBot v11 事件与接口  |
                                                                               v
                                                          NoneBot2 (bot.py, systemd)
-                                                           +-- 上游插件: nonebot-plugin-skland ...
-                                                           +-- 本地插件: plugins/
-                                                           +-- SQLite (data/)，无头 Chromium 出图
+                                                           +-- plugins/: 森空岛 (skland/)、资料库、榜单、日历 ...
+                                                           +-- 通用插件: nonebot-plugin-orm、user、htmlrender ...
+                                                           +-- SQLite (data/) 或 PostgreSQL，无头 Chromium 出图
 ```
 
 插件都是按 OneBot v11 写的。`plugins/official_bridge` 把官方平台的事件转成 OneBot v11 事件交给插件，
@@ -34,7 +34,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  nonebot-adapter-qq  -->  pl
 
 - `plugins/quick_buttons.py`：按钮放不下或被平台拒收时，改发调用方给的文字（`fallback`）。
   按钮菜单和带 `recall_text` 的文字菜单的撤回也在这里。
-- 少数插件用 `sys.modules` 查找桥接层，从不直接导入它：`skland_bind_sign` 私聊扫码认回绑定，`skland_health` 迁移期间的等待名单，
+- 少数插件用 `sys.modules` 查找桥接层，从不直接导入它：`skland_away` 问谁还在场，`skland_health` 和 `skland_bind_sign` 封禁成员，
   以及 `endfield_guide` 收集战绩和配装时，一个人绑着几个号只算一次，记在官方机器人认的那个号下。
 - `plugins/skl_help/help.html` 里用注释标出只在某种情况下出现的内容，见 [修改帮助图](#修改帮助图)。
 
@@ -42,7 +42,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  nonebot-adapter-qq  -->  pl
 
 ```
 bot.py                         入口，按顺序加载插件
-requirements.txt               直接依赖，固定版本
+requirements.txt               代码直接用到的包，固定版本
 requirements-official.txt      官方机器人要的依赖：nonebot-adapter-qq 和客户端驱动
 requirements.lock              线上机器人正在用的全部包版本，安装时用 -c 约束
 .env.example                   配置示例
@@ -60,42 +60,46 @@ plugins/
   ef_theme/                    共用的终末地风格样式和字体
   ark_theme/                   共用的明日方舟风格样式
   endfield_wiki/               终末地资料库（AKEData 同步、检索、资料卡）
+  arknights_wiki/              明日方舟干员资料卡（数据和图来自 PRTS）和练度统计；/干员 两款游戏一起查也在这里
   endfield_guide/              高难关卡资料、竞速榜、干员统计
-  endfield_roster/             终末地角色卡（/zmd开盒）
-  arknights_roster/            明日方舟角色卡和分页干员列表（/mrfz开盒）、肉鸽战绩
+  endfield_roster/             终末地角色卡、分页干员列表和未拥有的干员（/zmd开盒）
+  open_box.py                  两款游戏的开盒共用：读筛选词和页码，翻页和筛选按钮
+  arknights_roster/            明日方舟角色卡和分页干员列表（/mrfz开盒，query.py 认筛选词，roster.py 选出干员）、
+                               肉鸽战绩（rogue.py）
   arknights_recruit/           公开招募计算（/公招）
-  arknights_garrison/          卫戍协议战绩（/卫，数据用上游的 GarrisonView，读到的对局存进 history.sqlite3 按整个赛季统计，图自己画）
+  arknights_garrison/          卫戍协议战绩（/卫，读到的对局存进 history.sqlite3，按整个赛季统计）
                                和卫戍榜（每天 10:30 统计，结果在 data/arknights_garrison/board.json）；server.py 是全服统计（/卫戍统计）
   skland_gacha_rank/           两款游戏的欧非榜（全部绑定用户一起排名，统计结果缓存在 data/skland_gacha_rank/ 下的 snapshot.json 和 arknights_snapshot.json）
   heybox_import/               从小黑盒导入早期抽卡记录
   weekly_report/               本周任务（/本周任务，发指令时生成）
   game_calendar/               两款游戏的活动日历和活动开启通知
-  skland_health/               账号体检；每晚签到（00:05 一轮签完两款）和森空岛请求的超时重试；backup.py 是删除前的备份（backups/skland-health/ 下只追加的 .jsonl）；
+  skland/                      森空岛层：请求、登录、重试和限速（api/、pace.py），接口的回答（schemas/，一个接口一个文件），
+                               数据表（model.py、db_handler.py、migrations/），凭证刷新、账号和角色的同步、绑定、签到、
+                               抽卡统计（services/，gacha.py 是记录页和欧非榜共用的），角色和签到的指令（commands/），
+                               回复里的下一步按钮（next_steps.py），用模板画的图（render.py、templates/）
+  skland_health/               账号体检；每晚签到（00:05 一轮签完两款）；backup.py 是删除前的备份（backups/skland-health/ 下只追加的 .jsonl）；
                                inactive.py 是 14 天规则的判断
   skland_away.py               疑似已离开的成员（不在机器人任何群里、也不是好友）：先停掉为他跑的定时任务，周一体检时解绑
   skland_activity/             活跃档：每晚的抽卡同步、竞速和配装按最近玩得多不多决定读不读一个成员（tiers.py 打分定档，
                                status.py 读角色状态，记录在 data/skland_activity/activity.sqlite3）
   skland_sanity/               /理智 查询
   skl_help/                    帮助图：help.html 按配置生成图片（render.py）；分类按钮和 /帮助 分类名 的文字版（guide.py）
-  skland_ef_theme/             抽卡记录等页面的终末地风格模板，上游图片模板的小修正
-  skland_compact_images/       上游插件渲染的图片统一转成 WebP，超长页面适当缩小；同时出图的数量有上限
+  skland_ef_theme/             终末地抽卡记录的指令、排版和模板（/zmd抽卡记录、/zmd抽卡记录更新）
   render_image_cache/          渲染页面里的游戏图片（头像、图标、横幅）存到本地，下次直接读，出图更快
-  skland_ark_assets/           上游明日方舟卡片和抽卡记录用的图片本地缓存，缺的先补齐，免得外站慢时出图超时
+  skland_ark_assets/           明日方舟干员的头像存在本地，画图前补上缺的，免得外站慢时出图超时
+  ark_images.py                明日方舟图片的下载：各处共用名额，同一张图只下一次
+  ark_tables.py                明日方舟的游戏数据：干员图鉴、卡池表、卡池详情
   skland_auto_gacha/           终末地抽卡记录每天自动同步
-  skland_ef_pools/             用 AKEData 的数据生成终末地卡池表；全新部署第一次启动、还没有表时，先用上游从 GitHub 下载的表
+  skland_ef_pools/             用 AKEData 的数据生成终末地卡池表；banners.json 是以往卡池的横幅图地址，游戏的卡池页已经查不到
   skland_ark_gacha/            明日方舟抽卡记录：按卡池类型看已保存的记录（自己画的明日方舟风格页面）、手动更新、每天自动同步
-  skland_bind_sign/            绑定规则和保护、/skl添加账号、绑定后的签到和抽卡同步通知；私聊扫码认回原有绑定
-  skland_buttons/              给上游的肉鸽战绩、/skl角色 加快捷按钮
-  skland_index_tolerance/      选账号序号时接受「01」和全角数字
+  skland_bind_sign/            /skl绑定、/skl添加账号、/skl解绑，绑定后的签到、卫戍榜更新和抽卡同步通知
   skland_roles.py              取成员默认角色的公共查询
-  skland_pools.py              上游没有收录的卡池类型（重构寻访）、游戏卡池页的内容接口地址
-  skland_limited.py            限定池的 UP 判定和 UP 平均（抽卡记录和欧非榜共用）
+  skland_pools.py              终末地卡池表的读取，游戏卡池页的接口地址
+  skland_exits.py              机器有几个出口 IP 时，每晚的全员任务按出口分开发请求，各自限速
   sqlite_foreign_keys/         给 SQLite 打开外键约束，解绑时角色和抽卡记录跟着账号一起删
   log_privacy/                 日志不记聊天内容，只留消息编号、发送者和群号；群里的消息只记指令
-  skland_shortcuts/            指令别名，上游提示语改成这里的指令名；没绑定、没有默认角色时说明接着发什么
-  skland_resource_resilience/  上游资源下载的超时和重试；启动时先读本地数据，资源检查放到启动以后
-  command_tolerance/           指令进来前统一写法：去掉开头的文字版「@机器人」、「角色2」换成 -r 2、去掉末尾的空白
-  forward_reply_owner/         群里不发上游「…过多，将以多张图片形式发送」这类预告
+  skland_resource_resilience/  明日方舟和终末地的游戏数据、图片：启动时先读本地，联网检查放到启动以后，每天更新
+  command_tolerance/           指令进来前统一写法：去掉开头的文字版「@机器人」、「角色2」换成 -r 2；指令自己没接住的错误回一句
   strict_command.py            指令严格匹配的规则
   shared.py                    共用的小工具：原子写 JSON、取当前的 OneBot 机器人、私聊通知超级用户、
                                机器人离开群的判断、群里没开主动发言的拒收判断
@@ -104,14 +108,22 @@ local_plugins/                 只在本机用的插件：放进来的包会被 
 
 运行时生成、不进仓库的目录：`data/`（数据库和各插件的数据）、`cache/`、`config/`、`backups/`（账号体检的备份）。
 
-## 上游插件的校验
+## 固定的依赖版本
 
-好几个本地插件是包着上游函数工作的，启动时会核对上游文件的 SHA-256，所以 `requirements.txt` 固定了 nonebot-plugin-skland 的版本。
-升级上游后要是对不上，对应的插件会拒绝启动，或者退回上游原来的行为。这时要重新看过上游的改动，再更新代码里的校验值。
+`requirements.txt` 和 `requirements-official.txt` 列出代码直接用到的每一个包，`requirements.lock` 是线上机器人正在用的完整版本表，
+安装时带上 `-c requirements.lock`。大多数包固定版本只是为了和线上一样；下面几个的内部函数被这里的代码换掉或直接用到，
+升级前要先看过对应的代码：
 
-间接依赖也要固定。`skland_shortcuts`、`forward_reply_owner` 这些依赖 nonebot-plugin-alconna 的内部行为，
-版本对不上时可能启动就报错，也可能悄悄失效。`requirements.lock` 是线上机器人正在用的完整版本表，安装时带上 `-c requirements.lock`。
-nonebot-plugin-htmlrender 固定在 0.6.7，不要升级。
+| 包 | 哪里用到它的内部 | 版本不对时 |
+|---|---|---|
+| nonebot-plugin-htmlrender、playwright | `render_image_cache`、`ef_theme` 换掉开页函数，共用浏览器和截图会话 | 启动报错，或者出不了图 |
+| nonebot-adapter-qq | `official_bridge` 换掉它连网关、收事件和写日志的函数 | 启动报错，或者收不到消息 |
+| nonebot-plugin-uninfo | `official_bridge` 换掉它取头像的函数 | 启动报错，或者绑定二维码中间没有头像 |
+| nonebot-plugin-user | `skland/commands/closed.py` 挡住它自带的 `/user`、`/bind` | 它新加的指令会直接回应成员 |
+| httpx | `shared.py` 让所有客户端共用一份证书配置 | 日志里一条警告，不换，每次建客户端慢一点。装了 h2 也一样 |
+| nonebot2 | `skland_resource_resilience` 用它没有公开的启动完成钩子 | 启动报错 |
+
+Python 也只在 3.12 上跑过：`bot.py` 的垃圾回收阈值是按它调的。
 
 ## 修改帮助图
 
@@ -139,8 +151,11 @@ nonebot-plugin-htmlrender 固定在 0.6.7，不要升级。
 清晰度和体积在这几处调：
 
 - 自己画的页面：`plugins/ef_theme/__init__.py` 的 `PAGE_SCALE` 和 `PAGE_QUALITY`
-- `/zmd开盒`、`/mrfz开盒`：`plugins/endfield_roster/__init__.py`、`plugins/arknights_roster/__init__.py` 顶部的常量
-- 上游渲染的图片：`plugins/skland_compact_images/__init__.py` 的 `QUALITY`
+- `/zmd开盒`、`/mrfz开盒`：`plugins/endfield_roster/page.py`、`plugins/arknights_roster/operators.py` 顶部的常量，共用的说法在 `plugins/open_box.py`
+- `/skl角色`、`/zmd抽卡记录`：`plugins/skland/render.py` 的 `QUALITY`
+
+`/skl角色` 的图按 Akrobat 和 Bender 两种字体排，这两种字体不随仓库分发。把 `Akrobat-Bold.otf` 和 `Bender.otf` 放进
+`plugins/skland/templates/` 就会用上，没有时用自带的 Barlow Condensed。
 
 ## 测试
 

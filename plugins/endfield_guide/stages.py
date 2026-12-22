@@ -19,6 +19,7 @@ from PIL import Image
 CN = timezone(timedelta(hours=8))
 USER_AGENT = "QQBot-EndfieldWiki/1.0 (non-commercial group bot; data from AKEData)"
 COVER_TIMEOUT = 180  # 关卡封面下载速度约 1 MB/s
+COVER_LIMIT = 600  # 秒：一张封面从头到尾的上限；对方一点一点地发时上面那个不算超时，夜间的采集会一直等着
 COVER_WAIT = 8  # 指令等待未缓存封面的秒数
 COVER_QUALITY = 82
 POSTER_WIDTH, STAGE_WIDTH, TOWER_WIDTH = 520, 760, 480
@@ -70,7 +71,8 @@ class Covers:
         return self.folder / f"cover_{name}.webp"
 
     async def _fetch(self, url: str, name: str, width: int) -> None:
-        async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=COVER_TIMEOUT, follow_redirects=True) as client:
+        async with asyncio.timeout(COVER_LIMIT), httpx.AsyncClient(
+                headers={"User-Agent": USER_AGENT}, timeout=COVER_TIMEOUT, follow_redirects=True) as client:
             response = await client.get(url)
             response.raise_for_status()
         self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)

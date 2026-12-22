@@ -1,13 +1,13 @@
-"""指令进来之前统一写法，让各个指令不用各自处理。
+"""指令进来之前统一写法，出错时替它回一句，让各个指令不用各自处理。
 
 - 写在纯文字 "@<机器人名>" 后面的指令：群友互相复制消息或手打 @ 时，"@Priestess /cmd ..." 会作为
   普通文字发出，而不是真正的 @ 消息段，没有任何指令会响应。如果开头是对本机器人的文字 @（它的 QQ
   昵称或在该群的群名片），且后面跟着指令，就把这段文字 @ 去掉。
 - 选角色的中文写法：指令后面的 "角色2" / "角色 2"（紧挨着指令也行）换成各指令认的 " -r 2"（/skl角色 卡片上的序号）。
   森空岛账号管理的指令（/skl角色、/skl切换终末地角色 2 ……）本身带“角色”二字，不换。
-- 去掉最后一个词后面的空白：按整句匹配的快捷指令（"/zmd抽卡记录 限定池"、"/mrfz抽卡记录 常驻池"、"-r 2"）
-  带了空格就认不出；结尾的 @机器人 被适配器删掉后，它前面的空格还留着。规则同桥接的 without_trailing_space
-  （结尾连着几段文字时逐段去；官方机器人上桥接已去过一次，再去一次没有影响）；只改 event.get_message()，原文留给按钮比对用。
+- 指令自己没接住的错误：回一句“出错了”，成员不会对着没有回应的指令干等。
+
+前两样只改 event.get_message()，原文留给按钮比对用。
 """
 
 from __future__ import annotations
@@ -17,19 +17,22 @@ import time
 
 from nonebot import get_driver, logger
 from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, MessageEvent
-from nonebot.message import event_preprocessor
+from nonebot.exception import AdapterException
+from nonebot.matcher import Matcher
+from nonebot.message import event_preprocessor, run_postprocessor
 from nonebot.plugin import PluginMetadata
 
 __plugin_meta__ = PluginMetadata(
     name="Command tolerance",
-    description="识别开头的文字版「@机器人」，让其后的指令照常生效。",
+    description="识别开头的文字版「@机器人」，让其后的指令照常生效；指令出错时回一句话。",
     usage="无指令。",
     type="application",
 )
 
 CARD_TTL = 3600
+FAILED = "处理这条指令时出错了，请稍后再试"
 ROLE_WORD = re.compile(r"\s*角色\s*(\d+)(?=\s|$)")
-ACCOUNT_COMMANDS = re.compile(r"^\s*/\s*(?:森空岛|skl|skd|sk|skland)", re.I)
+ACCOUNT_COMMANDS = re.compile(r"^\s*/\s*(?:森空岛|sk|切换)", re.I)
 _nicknames: dict[str, str] = {}
 _cards: dict[tuple[str, int], tuple[float, str]] = {}
 
@@ -54,7 +57,6 @@ async def _tolerate(bot: Bot, event: MessageEvent) -> None:
     去掉打字的 @机器人名 之前，那时文字还不是以 / 开头，就不改写了。"""
     await _strip_text_mention(bot, event)
     _role_in_words(event)
-    _without_trailing_space(event)
 
 
 async def _strip_text_mention(bot: Bot, event: MessageEvent) -> None:
@@ -91,13 +93,12 @@ def _role_in_words(event: MessageEvent) -> None:
             segment.data["text"] = ROLE_WORD.sub(r" -r \1", str(segment.data.get("text", "")))
 
 
-def _without_trailing_space(event: MessageEvent) -> None:
-    """"/zmd抽卡记录 限定池 " -> "/zmd抽卡记录 限定池"：最后一段是文字就去掉末尾空白，去空了且还有别的段就删掉这段，
-    新的最后一段是文字的话接着去。"""
-    message = event.get_message()
-    while message and message[-1].type == "text":
-        text = str(message[-1].data.get("text", "")).rstrip()
-        if text or len(message) == 1:
-            message[-1].data["text"] = text
-            return
-        message.pop()
+@run_postprocessor
+async def _say_failed(matcher: Matcher, bot: Bot, event: MessageEvent, exception: Exception | None) -> None:
+    """block 为假的只是旁听消息，不是谁发的指令，出错不回话。消息本身发不出去的，再发一条也发不出去。"""
+    if exception is None or isinstance(exception, AdapterException) or not matcher.block:
+        return
+    try:
+        await bot.send(event, FAILED, at_sender=True)
+    except AdapterException as e:
+        logger.warning(f"Command tolerance: the failure was not reported ({type(e).__name__})")

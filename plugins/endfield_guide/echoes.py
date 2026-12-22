@@ -20,24 +20,25 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from itertools import batched
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
 
 import httpx
 from nonebot import logger
 from nonebot.exception import MatcherException
 from nonebot_plugin_orm import AsyncSession, get_session
-from nonebot_plugin_skland.model import Character, CharacterDefault, SkUser
 from nonebot_plugin_user.models import Bind
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import make_transient_to_detached
 
 import plugins.skland_activity as activity
 from plugins import skland_exits as exits
 from plugins.endfield_wiki.data import TIERS, split_stage_name
+from plugins.shared import prepare_text, tell_superusers, write_json
+from plugins.skland.model import Character, CharacterDefault, SkUser
 from plugins.skland_activity.status import RecordError, Unreadable, signed_get
 from plugins.skland_away import paused_owners
-from plugins.shared import prepare_text, tell_superusers, write_json
 from plugins.skland_roles import owner_id_of
 
 from .builds import CARD_URL, BuildStore, extract, role_roster
@@ -49,6 +50,7 @@ REQUEST_GAP = 2.0  # 同一个 worker 两次请求之间的间隔
 WORKERS = 10  # 每个出口同时拉取的群友数：10 个时森空岛没有变慢，和两款抽卡同步三项同时开也没有限流
 SAVE_SECONDS = 300  # 采集中途隔多久保存一次通关记录：整份约 20 MB
 CARD_RETRY_PAUSE = 120  # 名片读不了的群友等这一轮跑完、再隔这么久重读一遍：森空岛名片接口出错多是几分钟一阵
+ROLES_RETRY = 15  # 一批群友的角色没从数据库读出来，隔多少秒再读一次
 ECHO_SCHEMA = 2  # 2：同一关在多个赛季重复出现时保留最快的通关（1 保留的是最新的）
 OUTAGE_MIN = 20  # 一轮拉取失败的人数超过 max(OUTAGE_MIN, 人数 × OUTAGE_SHARE) 算森空岛故障：失败的群友保留上一轮的记录
 OUTAGE_SHARE = 0.1
@@ -175,10 +177,18 @@ class _RoleQueue:
                 if batch is None:
                     return None
                 owners = [b for qq, b in batch if qq not in self.optout]
-                async with get_session() as session:
-                    index = await _load_roles(session, owners, self.all_roles)
+                try:
+                    index = await self._read(owners)
+                except (SQLAlchemyError, OSError) as e:  # 数据库断开一下，不能让整轮采集就此停住
+                    logger.warning(f"War Echoes: roles not read ({type(e).__name__}), again in {ROLES_RETRY} s")
+                    await asyncio.sleep(ROLES_RETRY)
+                    index = await self._read(owners)
                 self.pending.extend((qq, b, index.get(b) or _Roles()) for qq, b in batch)
             return self.pending.popleft()
+
+    async def _read(self, owners: list[int]) -> dict[int, _Roles]:
+        async with get_session() as session:
+            return await _load_roles(session, owners, self.all_roles)
 
 
 def _prepare_snapshot(path: Path, data: dict) -> Path:
@@ -571,7 +581,7 @@ class EchoStore:
         """返回待保存的名片快照，读取失败时按 what 计数并返回异常。"""
         user, char = pairs[0]
         try:
-            detail = (await _fetch(CARD_URL, user, char)).get("detail") or {}
+            detail = await _card_detail(user, char)
             rosters = await self._other_rosters(pairs[1:], (build_members.get(qq) or {}).get("rosters") or {}, stats)
             rosters[str(char.id)] = role_roster(detail)
             return {"ts": time.time(), "chars": extract(detail), "rosters": rosters}
@@ -616,7 +626,7 @@ class EchoStore:
             key = str(char.id)
             await asyncio.sleep(REQUEST_GAP)
             try:
-                rosters[key] = role_roster((await _fetch(CARD_URL, user, char)).get("detail") or {})
+                rosters[key] = role_roster(await _card_detail(user, char))
                 stats["other_roles"] += 1
             except MatcherException:
                 raise
@@ -712,6 +722,20 @@ async def _fetch(base_url: str, user: SkUser, char: _Role) -> dict:
     return await signed_get(f"{base_url}?" + urlencode({"roleId": char.role_id, "serverId": char.channel_master_id, "userId": user.skland_user_id}), user)
 
 
+def _part(answer: dict, key: str) -> Any:
+    """回答里的一个列表或对象。整个回答是空的算没有内容（没打过战争回响、隐藏了名片）；
+    有别的内容却少了这一项，是森空岛改了写法，按没读到算：不然每个人的记录都会当成清空了。"""
+    if answer and key not in answer:
+        raise Unreadable(f"no {key}")
+    return answer.get(key, [])
+
+
+async def _card_detail(user: SkUser, char: _Role) -> dict:
+    detail = _part(await _fetch(CARD_URL, user, char), "detail") or {}
+    _part(detail, "chars")
+    return detail
+
+
 def _faster(new: dict, old: dict | None) -> bool:
     """最快的通关胜出；没有用时的记录排在后面；并列时先创下的胜出。"""
     if old is None:
@@ -727,7 +751,7 @@ def _extract(echoes: dict) -> dict:
     同一关会在多个赛季/轮换中出现，各有自己的 bestRecord。
     """
     records = {}
-    for season in sorted(echoes.get("seasons", []), key=lambda s: int(s.get("id") or 0)):
+    for season in sorted(_part(echoes, "seasons"), key=lambda s: int(s.get("id") or 0)):
         for week in season.get("weeks", []):
             for group in week.get("dungeonGroups", []):
                 name = group.get("name", "")
@@ -813,7 +837,7 @@ def _stage_key(name: str, group: dict, dungeon: dict, difficulty: str) -> tuple[
 def _extract_monument(indie_hard: dict) -> dict:
     """影拓丰碑的最佳通关记录，键为 "关卡|普通" / "关卡|苦难"；分级的丰碑是 "关卡|Ⅷ" 这样的级别。"""
     records = {}
-    for series in indie_hard.get("indieHardGroups", []):
+    for series in _part(indie_hard, "indieHardGroups"):
         name = str(series.get("name", ""))
         groups = [group for group in series.get("dungeonGroups") or [] if isinstance(group, dict)]
         if not any(_dungeons(group) for group in groups):  # 森空岛换了写法：记下字段名（只有游戏数据）

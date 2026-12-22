@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from html import escape
 from pathlib import Path
 
 import httpx
-import nonebot_plugin_localstore as store
-import nonebot_plugin_skland
 from nonebot import logger
-from nonebot_plugin_skland.schemas import OperatorCatalogEntry
-from nonebot_plugin_skland.schemas.arknights.models.chars import Character
-from nonebot_plugin_skland.schemas.arknights.rogue import Char as RogueChar
 
 from plugins import ark_images, ark_theme
+from plugins.ark_tables import OperatorCatalogEntry
+from plugins.skland.config import CACHE_DIR
+from plugins.skland.schemas.ark_card import Character
+from plugins.skland.schemas.rogue import Char as RogueChar
 
 WIDTH = 1320
 LEVEL = "LV"
@@ -22,9 +22,8 @@ SKILL_LEVEL = "技能 {}"
 MASTERY = "M{}"
 NO_MASTERY = "-"
 FOOT = "数据来源 森空岛<br>生成时间 {}"
-RES = Path(nonebot_plugin_skland.__file__).parent / "resources" / "images"
-CACHE = store.get_cache_dir("nonebot_plugin_skland")
-AVATAR_URL = "https://web.hycdn.cn/arknights/game/assets/char/avatar/{}.png"  # 与上游 charId_to_avatarUrl 拼出的地址相同
+ICONS = Path(__file__).with_name("icons")
+AVATAR_URL = "https://web.hycdn.cn/arknights/game/assets/char/avatar/{}.png"
 AVATAR_TIMEOUT = 6  # 每个头像的秒数；仍缺的头像就不画，照常出图
 PROFESSION_ICON = {"先锋": "pioneer", "近卫": "warrior", "重装": "tank", "狙击": "sniper",
                    "术师": "caster", "医疗": "medic", "辅助": "support", "特种": "special"}
@@ -58,23 +57,23 @@ def _local(path: Path) -> str:
 
 
 def _res(path: str) -> str:
-    return _local(RES / path)
+    return _local(ICONS / path)
 
 
 def _avatar(char_id: str, skin_id: str = "") -> str:
-    """皮肤的缓存头像，没有就用干员的（文件名规则同上游 charId_to_avatarUrl）。"""
+    """皮肤的缓存头像，没有就用干员的。游戏资源的文件名把编号里第一个 @（没有就是第一个 #）写成下划线。"""
     for key in (skin_id, char_id):
         if not key:
             continue
         name = next((key.replace(symbol, "_", 1) for symbol in ("@", "#") if symbol in key), key)
-        if url := _local(CACHE / "avatar" / f"{name}.png"):
+        if url := _local(CACHE_DIR / "avatar" / f"{name}.png"):
             return url
     return ""
 
 
 async def fill_avatars(char_ids: set[str], *, cached: dict[str, str] | None = None) -> int:
     """补齐默认头像并返回新增数量，指定 cached 时顺便收集可用的本地地址。"""
-    folder = CACHE / "avatar"
+    folder = CACHE_DIR / "avatar"
     missing = {}
     owners: dict[Path, str] = {}
     for char_id in char_ids:
@@ -95,7 +94,8 @@ async def fill_avatars(char_ids: set[str], *, cached: dict[str, str] | None = No
     async def fetch(path: Path, url: str) -> bool:
         nonlocal save_error
         try:
-            saved = await ark_images.fetch_png(client, path, url)
+            async with asyncio.timeout(AVATAR_TIMEOUT):  # httpx 的超时只管每次读，对方断断续续地发就会一直等
+                saved = await ark_images.fetch_png(client, path, url)
         except OSError as e:
             save_error = type(e).__name__
             return False
@@ -113,7 +113,7 @@ async def fill_avatars(char_ids: set[str], *, cached: dict[str, str] | None = No
 
 
 def _skill_icon(skill_id: str) -> str:
-    return _local(CACHE / "skill" / f"skill_icon_{skill_id}.png")
+    return _local(CACHE_DIR / "skill" / f"skill_icon_{skill_id}.png")
 
 
 def _img(url: str, cls: str = "") -> str:
@@ -141,7 +141,7 @@ def skills(levels: list[int], main_level: int) -> str:
 def portrait(
     char: Character | RogueChar, entry: OperatorCatalogEntry | None = None, *, compact: bool, show_level: bool = True,
 ) -> str:
-    """肉鸽自带职业和稀有度，账号卡和干员列表从图鉴取。"""
+    """肉鸽自带职业和稀有度，账号卡和干员列表从图鉴取。compact 时缺的图标不留空格子。"""
     if isinstance(char, RogueChar):
         avatar = _avatar(char.id)
         rarity = char.rarity + 1
@@ -151,13 +151,10 @@ def portrait(
         avatar = _avatar(char.charId, char.skinId)
         rarity = _rarity(entry)
         profession = PROFESSION_ICON.get(entry.profession, "") if entry else ""
-        potential = (
-            _res(f"ark_card/potential/potential_{char.potentialRank}.png") if char.potentialRank or not compact else ""
-        )
+        potential = _res(f"ark_card/potential/potential_{char.potentialRank}.png")
     color = ark_theme.RARITY_COLOR.get(rarity, "#777")
     prof = _res(f"profession/icon_profession_{profession}.png") if profession else ""
-    show_elite = char.evolvePhase or not compact or isinstance(char, RogueChar)
-    elite = _res(f"ark_card/elite/elite_{char.evolvePhase}.png") if show_elite else ""
+    elite = _res(f"ark_card/elite/elite_{char.evolvePhase}.png")
     icons = "".join(
         _img(url, cls) for url, cls in ((prof, "pf"), (elite, "el"), (potential, "pt")) if url or not compact
     )

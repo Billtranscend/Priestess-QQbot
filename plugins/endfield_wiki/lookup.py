@@ -150,8 +150,10 @@ class Resolver:
 
     def weapon_for(self, query: str) -> Result | None:
         """基质查询只认武器和干员的专武，不能用推荐武器代替。"""
+        if len(query) > MAX_NAME:
+            return None
         query = normalize(query)
-        if not query:
+        if not query or len(query) > MAX_NAME:
             return None
         owner = _signature_owner(query)
         found = self._find(owner, ("operator",)) if owner else self._find(query, ("operator", "weapon"))

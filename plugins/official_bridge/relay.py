@@ -228,7 +228,7 @@ class Relay:
                 if len(self._private_platform) > 200:
                     self._private_platform.pop(next(iter(self._private_platform)))
         if self._sockets:
-            frame = _frame(bison_steps.tight_uid(payload))
+            frame = _frame(bison_steps.bare_uid(payload))
             for socket in self._sockets.values():
                 self._spawn(self._send(socket, frame))
 

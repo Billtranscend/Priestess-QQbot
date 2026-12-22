@@ -1,0 +1,144 @@
+{
+  "rerun_chr_aglina": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20261124/1ea35b0b5698df8a0e53b8a2523889d5.png"
+  },
+  "rerun_chr_tangtang": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20261027/5656b1c55aeeea42a675bf57c3fa083d.png"
+  },
+  "rerun_chr_wulfa": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20261215/e27884484dd60ec2e5240cf5a16caec3.png"
+  },
+  "rerun_chr_yvonne": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260922/04a59148784b1c3e05090ac930c2c3ac.png"
+  },
+  "rerun_wpn_aglina": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20261124/78c2abe23a2de578e31c2334f66edb5b.png",
+    "up6_banner": "https://web.hycdn.cn/upload/image/20261124/0ef05a761faec9d07abedec930512f3b.png"
+  },
+  "rerun_wpn_wulfa": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20261215/84386423074f59b7d17b13c30c2a9e23.png",
+    "up6_banner": "https://web.hycdn.cn/upload/image/20261215/7b3d9ec55a18ffb375d31ce941570870.png"
+  },
+  "rerun_wpn_yvonne": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260922/c596acbd5d8b31ac687d3da2cccfd5fe.png",
+    "up6_banner": "https://web.hycdn.cn/upload/image/20260901/534f2026b2069103411b92bb37919343.png"
+  },
+  "special_1_0_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260109/63d80a250a50a5ce2affa145c7c6dca5.png",
+    "rotate_image": "https://web.hycdn.cn/upload/image/20260109/da81a738dacad066cae94f0963850bb1.png"
+  },
+  "special_1_0_2": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260109/04a59148784b1c3e05090ac930c2c3ac.png",
+    "rotate_image": "https://web.hycdn.cn/upload/image/20260109/b0c5bc38006c26250b30ef92819f8e54.png"
+  },
+  "special_1_0_3": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260109/1ea35b0b5698df8a0e53b8a2523889d5.png",
+    "rotate_image": "https://web.hycdn.cn/upload/image/20260109/d9517bef6052244a06ab40e4e8a71b43.png"
+  },
+  "special_1_1_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260312/5656b1c55aeeea42a675bf57c3fa083d.png"
+  },
+  "special_1_1_2": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260327/83fae8f29906e940fb25abde56502395.png"
+  },
+  "special_1_2_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260416/8cefd630ecdab64ff592a8c10a9b6826.png"
+  },
+  "special_1_3_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260604/1ce33340237315b267bce5309a4859b9.png"
+  },
+  "special_1_3_2": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260625/b70c6c5a26a6451c656a71d94d1ec04a.png"
+  },
+  "special_1_4_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260715/2434c4ccb05296730e4c6e62c16c40e0.png"
+  },
+  "special_1_4_2": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260807/ed22963cdca672f2442d66a593fdd42f.png"
+  },
+  "special_1_5_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260901/2d0a3e3e341ace481221bbaf658179ab.png"
+  },
+  "special_1_6_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20261014/a1bd22f339908924a02b98e0d262819f.png"
+  },
+  "special_1_6_2": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20261104/c73787596dab3ca77d8ab3fae0af85e8.png"
+  },
+  "special_1_7_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20261124/fe25f42c873b657d014fef682fbb7ed2.png"
+  },
+  "weaponbox_1_6_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20261015/07f26f930b13ef7b46da1ee3421c4194.png",
+    "up6_banner": "https://web.hycdn.cn/upload/image/20261013/476fb5e51b9e66a5cbe48210505cd55e.png"
+  },
+  "weaponbox_1_6_2": {
+    "up6_banner": "https://web.hycdn.cn/upload/image/20261104/c67f6de4e46dd42cf6fdc917a8ed95a4.png"
+  },
+  "weaponbox_1_7_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20261124/106c34a614f34ccc94b640a513159682.png",
+    "up6_banner": "https://web.hycdn.cn/upload/image/20261124/9907dc7a17708c6b3225c15eca7d32f1.png"
+  },
+  "weaponbox_constant_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260109/74d3edde0bae5ef518521cb0b21db17a.png",
+    "up6_banner": "https://web.hycdn.cn/upload/image/20260109/74d3edde0bae5ef518521cb0b21db17a.png"
+  },
+  "weaponbox_constant_2": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260109/1e6d16b9276d98c1fdf1d0a5d0ac4a66.png",
+    "up6_banner": "https://web.hycdn.cn/upload/image/20260109/1e6d16b9276d98c1fdf1d0a5d0ac4a66.png"
+  },
+  "weaponbox_constant_3": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260109/a6c9860df8009e7e5f93daca39b3edaf.png",
+    "up6_banner": "https://web.hycdn.cn/upload/image/20260109/a6c9860df8009e7e5f93daca39b3edaf.png"
+  },
+  "weaponbox_constant_4": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260109/2e2eedec2f6285234afcb9949ee33833.png",
+    "up6_banner": "https://web.hycdn.cn/upload/image/20260109/2e2eedec2f6285234afcb9949ee33833.png"
+  },
+  "weaponbox_constant_5": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260109/1fba39b9d2e544f0c0a15bcbca493d35.png",
+    "up6_banner": "https://web.hycdn.cn/upload/image/20260109/1fba39b9d2e544f0c0a15bcbca493d35.png"
+  },
+  "weponbox_1_0_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260109/135231fa890599b4c89cb57c8556202e.png"
+  },
+  "weponbox_1_0_2": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260109/c596acbd5d8b31ac687d3da2cccfd5fe.png"
+  },
+  "weponbox_1_0_3": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260109/78c2abe23a2de578e31c2334f66edb5b.png"
+  },
+  "weponbox_1_1_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260312/07bcf8220af199599326cc8c22edc6e2.png"
+  },
+  "weponbox_1_1_2": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260327/84386423074f59b7d17b13c30c2a9e23.png"
+  },
+  "weponbox_1_2_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260416/2674696a6695c12d0322ec15bc0183c3.png"
+  },
+  "weponbox_1_2_2": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260513/135231fa890599b4c89cb57c8556202e.png"
+  },
+  "weponbox_1_2_3": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260513/78c2abe23a2de578e31c2334f66edb5b.png"
+  },
+  "weponbox_1_3_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260604/5c481c5c40ce2c06d0c35b5a00ece576.png"
+  },
+  "weponbox_1_3_2": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260625/5fb36d6de4d7c53f2aa3c9cdedba3367.png"
+  },
+  "weponbox_1_4_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260715/31ef641b1f64da95323da869a9d3239f.png",
+    "up6_banner": "https://web.hycdn.cn/upload/image/20260715/31ef641b1f64da95323da869a9d3239f.png"
+  },
+  "weponbox_1_4_2": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260807/db2663c5e8f8730d35b9eb14ab6210fb.png",
+    "up6_banner": "https://web.hycdn.cn/upload/image/20260807/db2663c5e8f8730d35b9eb14ab6210fb.png"
+  },
+  "weponbox_1_5_1": {
+    "up6_image": "https://web.hycdn.cn/upload/image/20260901/7b9fbfa75e080683418b68fe6aca7293.png",
+    "up6_banner": "https://web.hycdn.cn/upload/image/20260901/152dcb260d3f485b4fa8364f560793c8.png"
+  }
+}

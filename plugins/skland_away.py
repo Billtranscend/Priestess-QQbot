@@ -19,11 +19,11 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from nonebot import get_driver, logger
-from nonebot_plugin_skland.model import SkUser
 from nonebot_plugin_user.models import Bind
 from sqlalchemy import select
 
 from plugins.shared import write_json
+from plugins.skland.model import SkUser
 
 AWAY_DAYS = 0  # 发现后多少天才解绑：0 = 遇到的第一次每周体检（包括当场发现的那次）
 AWAY_FILE = Path(__file__).resolve().parents[1] / "data" / "skland_health" / "away.json"

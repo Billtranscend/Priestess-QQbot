@@ -8,7 +8,11 @@ from collections.abc import Collection
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
+
+if TYPE_CHECKING:
+    from plugins.skland.schemas.ef_gacha import EfCharGachaInfo, EfWeaponGachaInfo
 
 TZ = ZoneInfo("Asia/Shanghai")
 LOGIN_EXPIRED = "login_expired"  # 同步结果：每晚的同步因登录已过期而失败
@@ -60,6 +64,16 @@ class Queue:
             raise RuntimeError("unsafe queue path")
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.parent.chmod(0o700)
+        try:
+            self._open()
+        except sqlite3.OperationalError:  # 被占用、磁盘满：文件没有坏
+            raise
+        except sqlite3.DatabaseError:  # 坏了就留在一边，从空的开始：每晚那一轮会把所有人排进来
+            path.replace(path.with_name(f"{path.name}.bad"))
+            self._open()
+
+    def _open(self) -> None:
+        path = self.path
         if not path.exists():
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             os.close(fd)
@@ -67,6 +81,8 @@ class Queue:
             raise RuntimeError("queue owner mismatch")
         path.chmod(0o600)
         with self.connection() as db:
+            if (found := db.execute("PRAGMA quick_check(1)").fetchone()) != ("ok",):
+                raise sqlite3.DatabaseError(found and found[0])
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS pending (
                     user_id INTEGER PRIMARY KEY, generation INTEGER NOT NULL,
@@ -184,11 +200,12 @@ class Queue:
         return "failed", attempts >= 2
 
 
-def record_values(character_id, record):
+def record_values(character_id: int, record: EfCharGachaInfo | EfWeaponGachaInfo) -> dict[str, Any]:
+    """接口给的一抽，存进数据库的样子。"""
     return dict(
         character_id=character_id, item_type=record.item_type,
         pool_id=record.poolId, pool_name=record.poolName,
         char_id=record.item_id, char_name=record.item_name,
         rarity=record.rarity, is_new=record.isNew, is_free=record.is_free_pull,
-        gacha_ts=record.gacha_ts_sec, pos=record.seq_id_int, pool_version=getattr(record, "poolVersion", None),
+        gacha_ts=record.gacha_ts_sec, pos=record.seq_id_int, pool_version=record.poolVersion,
     )

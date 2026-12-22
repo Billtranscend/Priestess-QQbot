@@ -1,4 +1,4 @@
-"""成员的各项功能使用哪个森空岛角色，基于 nonebot-plugin-skland 的数据模型。
+"""成员的各项功能使用哪个森空岛角色。
 
 一个成员（nonebot-plugin-user 的 id，即 `SkUser.owner_id`）可以绑定多个森空岛账号，每个账号下
 又有多个角色。本项目的排行榜、统计和理智查询按每个成员每个游戏只用一个角色：成员的默认角色
@@ -8,13 +8,13 @@
 
 from __future__ import annotations
 
-from nonebot_plugin_skland.account import exclusive_account_operation
-from nonebot_plugin_skland.db_handler import get_default_character, get_user_characters, set_default_character
-from nonebot_plugin_skland.exception import AccountOperationInProgress
-from nonebot_plugin_skland.model import Character, CharacterDefault, SkUser
 from nonebot_plugin_user.models import Bind
 from sqlalchemy import Select, false, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
+
+from plugins.skland.db_handler import get_default_character, get_user_characters, set_default_character
+from plugins.skland.model import Character, CharacterDefault, SkUser
+from plugins.skland.services.accounts import managing
 
 PLATFORM = "QQClient"
 
@@ -77,7 +77,7 @@ async def default_role(session, owner_id: int, app_code: str = "endfield") -> tu
 
 
 async def other_roles(session, owner_id: int, app_code: str = "endfield") -> list[tuple[int, Character]]:
-    """成员某个游戏里默认角色以外的角色和它们的序号；只有一个角色时为空。序号是角色在上游
+    """成员某个游戏里默认角色以外的角色和它们的序号；只有一个角色时为空。序号是角色在
     get_user_characters 里的位置，同 /skl角色 卡片和 /skl切换…角色。"""
     roles = await get_user_characters(owner_id, app_code, session)
     if len(roles) < 2:
@@ -88,16 +88,14 @@ async def other_roles(session, owner_id: int, app_code: str = "endfield") -> lis
 
 async def switch_default(session, owner_id: int, character_id: int, app_code: str = "endfield") -> bool:
     """把成员某个游戏的默认角色换成这个角色并提交，同 /skl切换…角色。换了为 True；已经是默认、
-    成员正在绑定解绑或更新角色、角色已不属于他时不换，为 False。"""
+    角色已不属于他时不换，为 False。成员正在绑定、解绑或更新角色时抛 AccountOperationInProgress。"""
     try:
-        async with exclusive_account_operation(owner_id):
+        with managing(owner_id):
             current = await default_role(session, owner_id, app_code)
             if current is not None and current[1].id == character_id:
                 return False
             await set_default_character(owner_id, app_code, character_id, session)
             await session.commit()
-    except AccountOperationInProgress:
-        return False
     except (IntegrityError, ValueError):
         await session.rollback()
         return False

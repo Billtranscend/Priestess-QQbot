@@ -10,45 +10,42 @@ import asyncio
 import functools
 import re
 import sqlite3
-import hashlib
 import time
 from collections.abc import Awaitable, Callable, Container
 from datetime import datetime, timezone
-from importlib.metadata import version
 from pathlib import Path
 
+from apscheduler.triggers.cron import CronTrigger
 from nonebot import get_driver, logger, require
 from nonebot.plugin import PluginMetadata
-from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import event, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import select, update
 
-require("nonebot_plugin_skland")
+require("plugins.skland")
 require("nonebot_plugin_apscheduler")
 require("nonebot_plugin_orm")
+
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import get_session
-from nonebot_plugin_skland.api import SklandAPI, SklandLoginAPI
-from nonebot_plugin_skland.exception import RequestException
-from nonebot_plugin_skland.model import SkUser, Character, GachaRecord
-from nonebot_plugin_skland.schemas import EndfieldPoolType
-from nonebot_plugin_skland.services import binding
-from nonebot_plugin_skland.services.gacha import get_all_ef_gacha_records
 
 import plugins.skland_activity as activity
 from plugins import skland_exits as exits
-from plugins.shared import SSL_CONTEXT, begin_write, insert_new, retry_deadlock
+from plugins.shared import begin_write, insert_new, retry_deadlock
+from plugins.skland.api import SklandAPI, SklandLoginAPI
+from plugins.skland.errors import RequestException
+from plugins.skland.model import Character, GachaRecord, SkUser
+from plugins.skland.schemas.ef_gacha import EndfieldPoolType
 from plugins.skland_away import paused_owners
 
-from .core import DAY_STARTS, FULL_CHECK_DAYS, Queue, TZ, full_check_turn, login_expired, record_values
+from .core import DAY_STARTS, FULL_CHECK_DAYS, TZ, Queue, full_check_turn, login_expired, record_values
 
 # 抽卡记录 API 每页 5 行，最新的在前。每晚把每个成员的全部记录读一遍，成员多时
 # 要十万次以上请求、8 小时以上，而新增的抽卡只有几百次。所以每个卡池从最新一页
 # 往回读，读到第一条已存的记录为止。一个角色的记录在所有卡池都读完后一次性保存，所以存下的
 # 始终是从最新往旧、连续完整的一段。
 # 兜底：每个成员每 30 天有一天（full_check_turn）完整读一遍，读到的超出最新那一段的记录记为 `missed`（不为 0 时记 WARNING）。
-WORKERS = 10  # 同时同步的成员数，每个出口各这么多。10 个时森空岛没有变慢，和明日方舟同步、竞速榜采集三项同时开也没有限流
+WORKERS = 10  # 同时同步的成员数，每个出口各这么多；问森空岛的速度由 skland_exits 封顶
 REQUEST_GAP = 2  # 同一个 worker 两个成员之间的秒数
+PAUSE_SECONDS = 300  # 队列写不进去（磁盘满等）时歇这么久：每 10 秒重来一次，只会反复同步排在最前面的那几个人
 POOL_GAP = 0.5  # 每晚同步时同一个角色两个卡池之间的秒数
 
 Stored = dict[tuple[int, int], int | None]  # 一个角色已存的官方行：（时间，位置）→ 卡池期次
@@ -65,10 +62,10 @@ def newest_stretch(records, known: Container) -> list:
 
 
 async def new_ef_gacha_records(pool, server_id: str, role_token: str, known: Container, fetch=None) -> list:
-    """从最新一页往回翻，直到某页含有已存的行（或记录到头）。
+    """从最新一页往回翻，直到某页含有 known 里的行（或记录到头）；known 为空就是读全部。
 
-    下一页从这一页过滤前的最后一条往下读（page.next_seq）：一整页都是被上游过滤掉的非抽卡条目时
-    （寻访情报书、保底赠送的武器），照样翻到下一页，而不是当成到头了。游标不往下走时和上游的完整读取一样报错。
+    下一页从这一页过滤前的最后一条往下读（page.next_seq）：一整页都是被过滤掉的非抽卡条目时
+    （寻访情报书、保底赠送的武器），照样翻到下一页，而不是当成到头了。没有下一页的位置、或者位置不往下走时报错。
     """
     fetch = fetch or SklandAPI.get_ef_gacha_history
     found, seq_id = [], None
@@ -78,9 +75,9 @@ async def new_ef_gacha_records(pool, server_id: str, role_token: str, known: Con
         fresh = [r for r in rows if (r.gacha_ts_sec, r.seq_id_int) not in known]
         found.extend(fresh)
         following = page.next_seq
-        if len(fresh) < len(rows) or not page.hasMore or not following:
+        if len(fresh) < len(rows) or not page.hasMore:
             return found
-        if seq_id is not None and int(following) >= int(seq_id):
+        if not following or (seq_id is not None and int(following) >= int(seq_id)):
             raise RequestException("获取终末地抽卡记录失败：分页游标未前进")
         seq_id = following
 
@@ -99,29 +96,7 @@ _queue: Queue | None = None
 _busy = asyncio.Lock()
 _active: asyncio.Task | None = None
 _stopping = False
-
-
-# 编写本插件时所依据的上游源码。
-_HASHES = {
-    "services/binding.py": "846e7b85cc5aa66105542a8fe87934762db6fb2a5991f48a2f08109684c7cea8",  # skland_bind_sign 替换其中的 commit_account_binding
-    "account.py": "7a59c624c0b9d9b570d998fab6e483ec905fe37b25db9a7e86ccd3fa81be3cd1",  # skland_health 复用其中的同步角色和默认角色
-    "services/gacha.py": "cb6ddcc782860b3a1d170adb9f2f17cfc082964d3c8997925b7b34918b441fce",
-    "model.py": "94ec29e96e1855101b15cff39b0cd0f1ebd1cc7b8b2b0259e29b7a19ff50c370",
-    "api/login.py": "fd35e3557de88bdb932ae71d9f37925489016e3535d2d273563bd798f0a12dc3",
-    "api/request.py": "da7182e873a4c9ee9f40db7fbf620fe725dee846829f1da34b5fb35d4551118e",
-}
-
-
-def verify_upstream():
-    if version("nonebot-plugin-skland") != "0.7.4":
-        raise RuntimeError("Skland auto-gacha requires audited version 0.7.4")
-    root = Path(binding.__file__).parents[1]
-    for name, expected in _HASHES.items():
-        if hashlib.sha256((root / name).read_bytes()).hexdigest() != expected:
-            raise RuntimeError("Skland auto-gacha source compatibility check failed: " + name)
-
-
-verify_upstream()
+_resume_at = 0.0  # 暂停到这个时刻（time.monotonic）
 
 
 async def stored_rows(role_ids: list[int]) -> dict[int, Stored]:
@@ -157,16 +132,11 @@ async def read_pools(read: Callable[[EndfieldPoolType], Awaitable[list]], gap: f
 async def read_role(role, grant: str, known: Stored, full: bool = False, gap: float = POOL_GAP) -> tuple[dict, dict]:
     """读一个角色的记录，返回（没存过的行，要补卡池期次的已存行）。
 
-    每个卡池从最新一页读到第一条已存的为止，一个角色共用一个连接；
-    full（每周一次）或还没存过官方行时读全部（上游的完整读取每个卡池自己开连接）。
+    每个卡池从最新一页读到第一条已存的为止；full（每周一次）或还没存过官方行时读全部。
     """
     role_token = await SklandLoginAPI.get_role_token_by_uid(role.uid, grant)
-    if full or not known:
-        pools = await read_pools(lambda pool: get_all_ef_gacha_records(role.channel_master_id, pool, role_token), gap)
-    else:
-        async with exits.client(verify=SSL_CONTEXT) as client:
-            fetch = functools.partial(SklandAPI.get_ef_gacha_history, client=client)
-            pools = await read_pools(lambda pool: new_ef_gacha_records(pool, role.channel_master_id, role_token, known, fetch), gap)
+    until = {} if full else known
+    pools = await read_pools(lambda pool: new_ef_gacha_records(pool, role.channel_master_id, role_token, until), gap)
     records, versions, missed = {}, {}, 0
     for fetched in pools:
         if full and known:
@@ -273,31 +243,10 @@ def login_lost(owner_id: int) -> bool:
         return False
 
 
-# ── 上游用 ORM 保存时与后台同步撞车 ──────────────────────
-# 上游的同步在开始时判断哪些是新的，到最后才用 ORM 保存；这期间队列已经存进表的同一批抽卡
-# 会让它撞上唯一键，直接出错。这里把这期间已经进表的行从待插入的记录里去掉。
-
-
-@event.listens_for(Session, "before_flush")
-def _skip_saved_records(session, flush_context, instances) -> None:
-    pending: dict[int, list[GachaRecord]] = {}
-    for obj in session.new:
-        if isinstance(obj, GachaRecord) and obj.character_id is not None:
-            pending.setdefault(obj.character_id, []).append(obj)
-    for character_id, records in pending.items():
-        with session.no_autoflush:
-            saved = set(session.execute(select(GachaRecord.gacha_ts, GachaRecord.pos).where(GachaRecord.character_id == character_id)).all())
-        duplicates = [r for r in records if (int(r.gacha_ts), int(r.pos)) in saved]
-        for record in duplicates:
-            session.expunge(record)
-        if duplicates:
-            logger.info("auto-efgacha manual_overlap skipped={} kept={}", len(duplicates), len(records) - len(duplicates))
-
-
 async def _save_role(owner_id: int, role, token: str, records: dict, versions: dict) -> int | str:
     """保存一个角色拉到的新行、补上已存行缺的卡池期次，返回新增条数；拉取期间解绑或换了绑定时什么都不写，返回原因。"""
     async with get_session() as session:
-        await begin_write(session)  # 这次短暂的保存与手动 -u/解绑/重新绑定的事务排队串行
+        await begin_write(session)  # 这次短暂的保存与手动更新、解绑、重新绑定的事务排队串行
         current = (await session.execute(
             select(SkUser.owner_id, SkUser.access_token, Character.app_code, Character.role_id, Character.channel_master_id)
             .join(Character.account).where(Character.id == role.id).with_for_update())).first()
@@ -377,7 +326,7 @@ async def _skip(item) -> str | None:
 
 async def _work(address: str | None) -> None:
     """一个 worker：反复取下一个没人在处理的成员来同步，直到队列里没有到期的任务项。"""
-    exits.send_from(address)
+    exits.send_from(address, paced=True)  # 每晚同步前要先问每个角色的在线状态，这些请求算在森空岛的限额里
     while not _stopping and (item := _queue.next(_working)) is not None:
         _working.add(item[0])
         try:
@@ -408,8 +357,8 @@ async def _work(address: str | None) -> None:
 
 
 async def drain_queue() -> None:
-    global _active
-    if _queue is None or _busy.locked() or _stopping:
+    global _active, _resume_at
+    if _queue is None or _busy.locked() or _stopping or time.monotonic() < _resume_at:
         return
     async with _busy:
         _active = asyncio.current_task()
@@ -425,6 +374,7 @@ async def drain_queue() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            _resume_at = time.monotonic() + PAUSE_SECONDS
             logger.error("auto-efgacha worker_failed error_type={}", type(exc).__name__)
         finally:
             _active = None
@@ -433,9 +383,13 @@ async def drain_queue() -> None:
 @get_driver().on_startup
 async def start_auto_gacha():
     global _queue, _stopping
-    verify_upstream()
-    _queue = Queue(STATE)
-    _queue.initialize_day(datetime.now(timezone.utc))
+    try:
+        _queue = Queue(STATE)
+        _queue.initialize_day(datetime.now(timezone.utc))
+    except sqlite3.Error as exc:  # 同步停到下次启动，别的功能照常
+        _queue = None
+        logger.error("auto-efgacha off error_type={}", type(exc).__name__)
+        return
     _stopping = False
     scheduler.add_job(daily_tick, TRIGGER, id=DAILY_ID, replace_existing=True,
                       max_instances=1, coalesce=True, misfire_grace_time=86400)

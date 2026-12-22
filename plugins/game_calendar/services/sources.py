@@ -24,6 +24,7 @@ FAILED = "终末地日历：{source} 已连续 24 小时刷新失败，我会继
 CONFLICTS = "终末地日历：下面这些时间解包和 ef-cal 对不上，我先按解包显示："
 NAMES = {"official": OFFICIAL, "ef-cal": "ef-cal"}
 WHO = "Endfield calendar"
+SOURCE_LIMIT = 300  # 秒：读一个来源的上限，平时几秒。httpx 的超时管不住一点一点发数据的服务器
 RETRY_SECONDS = 10  # 官方公告偶尔回 522 或超时：同一次刷新里隔一会儿再取一次
 _lock = asyncio.Lock()
 
@@ -161,13 +162,14 @@ async def _refresh(client: httpx.AsyncClient, snapshot: Snapshot, data: dict, no
     messages = []
     for source in ("ef-cal", "official"):
         try:
-            if source == "ef-cal":
-                snapshot.community = await api.community(client, now)
-            else:
-                notices = {a.cid: a for a in await _notices(client)}
-                _carry(notices, snapshot.notices)
-                if not _parse(notices, snapshot, data, now):
-                    raise Incomplete
+            async with asyncio.timeout(SOURCE_LIMIT):
+                if source == "ef-cal":
+                    snapshot.community = await api.community(client, now)
+                else:
+                    notices = {a.cid: a for a in await _notices(client)}
+                    _carry(notices, snapshot.notices)
+                    if not _parse(notices, snapshot, data, now):
+                        raise Incomplete
         except MatcherException:
             raise
         except Exception as e:

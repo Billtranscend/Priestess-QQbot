@@ -6,7 +6,6 @@
 - bot_left_group：通知是“机器人自己不在这个群了”（被移出，或群已解散），各插件据此清掉该群的数据；
 - unprompted_refused：主动发到群里的消息被拒，因为这个群没开「机器人主动在群聊内发言」；
 - heybox_hint / heybox_hints_left：抽卡记录页面上提醒成员可以从小黑盒补全更早的记录；
-- private_answer：群里的一条指令正把回复私聊发给本人（plugins/skland_bind_sign 设，skland_shortcuts 的发送钩子照着改发送对象）；
 - begin_write / dialect_insert：主库是 SQLite 还是 PostgreSQL 时各用各的写法；
 - SSL_CONTEXT / share_default_ssl：所有 httpx 客户端共用一份证书配置；
 - insert_new：把一个角色还没有的抽卡记录一次批量插入（两款游戏的同步共用）。
@@ -24,7 +23,6 @@ import os
 import ssl
 import time
 from collections.abc import Iterable
-from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +60,7 @@ def _ssl_skip_reason() -> str:
 
 
 def share_default_ssl() -> bool:
-    """让不传 verify 的 httpx 客户端（上游森空岛、NoneBot 的 httpx 驱动等）也用 SSL_CONTEXT，证书包和校验方式不变。
+    """让不传 verify 的 httpx 客户端（下载游戏数据的、NoneBot 的 httpx 驱动等）也用 SSL_CONTEXT，证书包和校验方式不变。
 
     换的是 httpx 的私有函数，只认核对过的版本和签名；装了 h2 时也不换：http2 客户端会把共用配置的 ALPN 改成含 h2。
     """
@@ -77,13 +75,9 @@ def share_default_ssl() -> bool:
     return True
 
 
-private_answer: ContextVar[Any] = ContextVar("private_answer", default=None)  # 有 route(api, data) 方法的对象
-
-
 def bot_left_group(event: Event) -> bool:
     """群成员减少的通知里，离开的是机器人自己。"""
     return getattr(event, "notice_type", None) == "group_decrease" and str(getattr(event, "user_id", "")) == str(getattr(event, "self_id", None))
-
 
 
 async def begin_write(session) -> None:
@@ -123,7 +117,7 @@ async def insert_new(session, character_id: int, rows: Iterable[dict]) -> int:
 
     同步拉到的几乎全是已经存过的记录：先查出已有的（时间，位置），只插新的。插入时仍然遇到重复就跳过，以防万一。
     """
-    from nonebot_plugin_skland.model import GachaRecord  # 用到时才导入：这里是普通模块，不能先于森空岛插件导入它
+    from plugins.skland.model import GachaRecord  # 用到时才导入：这里是普通模块，不能先于森空岛插件导入它
 
     have = set((await session.execute(select(GachaRecord.gacha_ts, GachaRecord.pos).where(GachaRecord.character_id == character_id))).tuples())
     new = [row for row in rows if (row["gacha_ts"], row["pos"]) not in have]

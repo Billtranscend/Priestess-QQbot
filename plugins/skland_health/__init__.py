@@ -1,4 +1,4 @@
-"""每周的森空岛绑定体检（周一 04:00，Asia/Shanghai），以及签到的网络重试。
+"""每周的森空岛绑定体检（周一 04:00，Asia/Shanghai），以及每晚签到。
 
 对每个已绑定的森空岛账号（一个成员可以有多个）：
   1. 验证登录（请求绑定列表；过期时刷新 cred_token / 重新授权 cred）。森空岛明确说登录不能用了
@@ -28,7 +28,7 @@
 每删一个账号或角色，提交之前先把删掉的行追加进这次运行的 backups/skland-health/<UTC 时间>.jsonl（一行一次删除，
 带上这次删除的原因和登录时森空岛每一步的回答，权限 0600，见 backup.py），保留 BACKUP_DAYS 天；
 写回数据库用 deploy/restore_health_backup.py。森空岛标着删除或封禁的角色直接清除，不写备份。
-解绑整个账号时拿着上游的账号锁、先重读一次凭证：成员正在绑定，或检查期间重新扫码换了登录，这次不删。
+解绑整个账号时拿着账号锁、先重读一次凭证：成员正在绑定，或检查期间重新扫码换了登录，这次不删。
 
 /森空岛体检             （超级用户）试运行，报告会移除什么
 /森空岛体检 清理        （超级用户）运行并移除
@@ -37,14 +37,8 @@
                         进封禁名单（谁也不能再绑定），绑着的账号连同角色、抽卡记录和回响榜、配装里的记录删掉，不写备份。
                         启动时也会把封禁名单上还绑着的账号删掉（erase_blocked）。
 
-每晚的签到任务用 httpx 默认的 5 秒超时，超时就报告为角色失败；
-ark_sign / endfield_sign / refresh_token、绑定列表 / 用户 id 查询，以及图片类指令（卡片、肉鸽、抽卡页面）
-背后的只读查询，都套上了网络错误重试。登录相关的调用（二维码、授权码、cred）不按指令期望的方式报告
-网络错误：它们也会重试，之后以 RequestException 抛出，这样连不上森空岛的绑定会回答“绑定失败”，
-而不是悄无声息地结束。
-
-每晚签到在这里：00:05 一轮签完两款游戏（换掉了上游 00:15 明日方舟、00:20 终末地两个任务），按批读取账号，
-每个账号刷了凭证就单独保存。见文件末尾的 run_daily_sign（/全体签到 也用它，plugins/skland_shortcuts）。超级用户自己的账号在 00:05 那轮
+每晚签到在这里：00:05 一轮签完两款游戏，按批读取账号，
+每个账号刷了凭证就单独保存。见文件末尾的 run_daily_sign（/全体签到 也用它，plugins/skland/commands/sign.py）。超级用户自己的账号在 00:05 那轮
 说登录已过期时私聊告诉他一次，重新签上之前不再说；周检解绑了他自己登录过期的账号，报告里单独说一句。
 """
 
@@ -53,7 +47,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import functools
 import hashlib
 import json
 import sqlite3
@@ -82,50 +75,43 @@ from plugins.strict_command import strict
 
 require("nonebot_plugin_apscheduler")
 require("nonebot_plugin_orm")
-require("nonebot_plugin_skland")
+require("plugins.skland")
 
-from apscheduler.jobstores.base import JobLookupError
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import get_scoped_session, get_session
-from nonebot_plugin_skland import tasks
-from nonebot_plugin_skland.api import SklandAPI, SklandLoginAPI
-from nonebot_plugin_skland.api.login import skland_app_code
-from nonebot_plugin_skland.account import (
-    _persistent_role_snapshot,
-    apply_planned_defaults,
-    build_bound_roles_plan,
-    exclusive_account_operation,
-    reconcile_account_characters,
-)
-from nonebot_plugin_skland.db_handler import get_account_characters
-from nonebot_plugin_skland.exception import AccountOperationInProgress, RequestException
-from nonebot_plugin_skland.model import Character, CharacterDefault, GachaRecord, SkUser
-from nonebot_plugin_skland.player_data import ark_card_data
-from nonebot_plugin_skland.schemas import CRED, BindingAccountSnapshot, BindingApp, SignCacheEntry
 from nonebot_plugin_user.models import Bind
-from nonebot_plugin_skland.services import sign as sign_service
-from nonebot_plugin_skland.services.auth import CredentialState
 from sqlalchemy import bindparam, delete, func, or_, select, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
-from . import backup, inactive
 from plugins import skland_exits as exits
 from plugins.shared import block_skland, blocked_skland, tell_superusers, write_json
+from plugins.skland.api import APP_CODE, HEADERS, SklandLoginAPI, signed_headers
+from plugins.skland.db_handler import get_account_characters
+from plugins.skland.errors import AccountOperationInProgress, says_expired
+from plugins.skland.model import Character, CharacterDefault, GachaRecord, SkUser
+from plugins.skland.pace import BLOCK_SECONDS, ExitStopped, Pace, gateway_page, paced_by
+from plugins.skland.schemas.account import CRED, BindingAccountSnapshot, BindingApp
+from plugins.skland.schemas.sign import SignCacheEntry
+from plugins.skland.services import sign
+from plugins.skland.services.accounts import listed_key, lock_account, managing, save_roles, stored_key, stored_role
+from plugins.skland.services.auth import CredentialState
 from plugins.skland_away import AWAY_DAYS, away_owners, days_left, overdue, paused_owners, still_away, superuser_owners
 from plugins.skland_roles import sign_roles
 
+from . import backup, inactive
+
 __plugin_meta__ = PluginMetadata(
     name="Skland health check",
-    description="每周一 04:00 清理失效的森空岛绑定（含不在机器人任何群、也不是好友的成员），并为签到增加网络重试。",
+    description="每周一 04:00 清理失效的森空岛绑定（含不在机器人任何群、也不是好友的成员），并在每晚签到。",
     usage="/森空岛体检 [清理 [不限]]、/封禁 @成员|号码|群名片（超级用户）",
     type="application",
 )
 
 BASE = "https://zonai.skland.com/api/v1"
-HEALTH_CLIENT = exits.Requests(address=None, timeout=20)  # 体检固定走默认出口，不继承签到任务的地址。
+HEALTH_CLIENT = exits.Requests(address=None, timeout=20, paced=True)  # 体检固定走默认出口，不继承签到任务的地址。
 BINDING_URL = f"{BASE}/game/player/binding"
 ARK_ATTENDANCE_URL = f"{BASE}/game/attendance"
 EF_ATTENDANCE_URL = "https://zonai.skland.com/web/v1/game/endfield/attendance"
@@ -141,10 +127,9 @@ WORKERS = 5
 SIGN_WORKERS = 20  # 每个出口同时签到的账号数；请求速度由下面的 API_PER_MINUTE 封顶，账号多不会更快被拦
 SIGN_READ_SIZE = 200  # 每个出口只预取一批，避免后面账号的凭证在排队时过期
 API_PER_MINUTE = exits.API_PER_MINUTE
-BLOCK_SECONDS = 190  # 拦截持续 180 秒
-SLOWEST = 4  # 每次被拦把间隔乘 1.5，最多放宽到原来的这么多倍
-STUCK_BLOCKS = 3  # 连着被拦这么多次、中间没有一个请求得到答复，这个出口这一轮就不再发请求
 BEIJING = timezone(timedelta(hours=8))
+SIGN_AT = (0, 5)
+CATCH_UP_AFTER = 60  # 启动后多少秒补签，等机器人先连上 QQ
 WARM_AT = (23, 30)
 WARM_UNTIL = (0, 4)
 WARM_WORKERS = 20  # 每个出口同时刷新的账号数，刷新慢时也跟得上限速
@@ -207,13 +192,12 @@ async def _http(method: str, url: str, **kwargs: Any) -> dict:
 
 async def _signed_get(url: str, user: SkUser, extra: dict | None = None) -> dict:
     cred = CRED(cred=user.cred, token=user.cred_token)
-    headers = await SklandAPI.get_sign_header(cred, url, method="get")
-    return await _http("GET", url, headers={**headers, **(extra or {})})
+    return await _http("GET", url, headers={**signed_headers(cred, url), **(extra or {})})
 
 
 async def _refresh_token(user: SkUser) -> tuple[object, str] | None:
     """续期 cred_token：成功返回 None，否则返回森空岛的（错误码，说法）。"""
-    payload = await _http("GET", REFRESH_URL, headers={**SklandLoginAPI._headers, "cred": user.cred})
+    payload = await _http("GET", REFRESH_URL, headers={**HEADERS, "cred": user.cred})
     token = (payload.get("data") or {}).get("token")
     if payload.get("code") == 0 and token:
         user.cred_token = token
@@ -226,12 +210,12 @@ async def _regrant(user: SkUser) -> tuple[bool, str, str]:
     if not user.access_token:
         return False, "没有保存登录凭证", "grant"
     grant = await _http(
-        "POST", GRANT_URL, json={"appCode": skland_app_code, "token": user.access_token, "type": 0}, headers={**SklandLoginAPI._headers}
+        "POST", GRANT_URL, json={"appCode": APP_CODE, "token": user.access_token, "type": 0}, headers=HEADERS
     )
     code = (grant.get("data") or {}).get("code")
     if grant.get("status") != 0 or not code:
         return False, str(grant.get("msg") or grant.get("message") or grant.get("status")), "grant"
-    payload = await _http("POST", CRED_URL, json={"code": code, "kind": 1}, headers={**SklandLoginAPI._headers})
+    payload = await _http("POST", CRED_URL, json={"code": code, "kind": 1}, headers=HEADERS)
     data = payload.get("data") or {}
     if payload.get("code") != 0 or not data.get("cred") or not data.get("token"):
         return False, str(payload.get("message") or payload.get("code")), "cred"
@@ -239,15 +223,10 @@ async def _regrant(user: SkUser) -> tuple[bool, str, str]:
     return True, "", ""
 
 
-def _says_expired(said: str) -> bool:
-    """森空岛明确说登录不能用了（“登录已过期，请重新登录”之类）；限流、繁忙这类回答不算。"""
-    return any(word in said for word in ("过期", "失效", "重新登录", "未登录", "没有保存登录凭证"))
-
-
 _trace: contextvars.ContextVar[dict | None] = contextvars.ContextVar("skland_health_trace", default=None)
 
 
-async def _login(user: SkUser) -> tuple[str, list | None]:
+async def login(user: SkUser) -> tuple[str, list | None]:
     """返回 ("ok", 绑定列表；回答里没有列表时为 None) 或 (原因, None)。森空岛要求时续期 cred_token / cred。
     体检时（_trace 里有字典）记下每一步森空岛的回答（错误码和说法的开头，不含号码），删账号时写进备份。"""
     trace = _trace.get()
@@ -270,10 +249,10 @@ async def _login(user: SkUser) -> tuple[str, list | None]:
                 continue
             trace[step] = said[:24]
             # 授权成功就说明登录还在，换 cred 那一步的报错永远不算过期；限流、繁忙之类的回答说明不了什么，下次再查
-            if step != "grant" or not _says_expired(said):
+            if step != "grant" or not says_expired(said):
                 return f"续期没有成功：{said[:24]}", None
             # 授权说登录已过期：绑定列表说 cred 失效（10002），或续期也被拒得明白，才是定论
-            if code == 10002 or refused[0] in (10000, 10002) or _says_expired(refused[1]):
+            if code == 10002 or refused[0] in (10000, 10002) or says_expired(refused[1]):
                 return EXPIRED, None
             return DOUBTFUL, None
         break
@@ -292,31 +271,27 @@ async def _role_state(user: SkUser, char: Character) -> tuple[str, object]:
     return ("ok" if code == 0 else f"{char.app_code} {code} {str(payload.get('message') or '')[:24]}"), code
 
 
-def _role_key(app_code: str, server_id: str, role_id: str) -> tuple[str, str, str]:
-    return app_code, server_id, role_id
-
-
 def _listed(user: SkUser, apps: list | None, stored: list[Character]) -> tuple[BindingAccountSnapshot, set[int], set[int], bool] | None:
     """这次读到的绑定列表 -> （补回了不可用的已存角色的快照，列表里根本没有的角色 id，标着删除或封禁的角色 id，
     清除标着的之后还有没有角色）；没有列表或读不懂时为 None。
 
-    补回之后，按这个快照同步（上游的 reconcile）只会加角色、改昵称和等级，不会删任何已存角色；
+    补回之后，按这个快照同步（save_roles）只会加角色、改昵称和等级，不会删任何已存角色；
     标着删除或封禁的由体检自己清除（计数、受上限约束）。
     """
     if apps is None:
         return None
     try:
         snapshot = BindingAccountSnapshot.from_apps(user.skland_user_id, type_validate_python(list[BindingApp], apps))
-        available = {_role_key(r.app_code, r.server_id, r.game_role_id) for r in snapshot.roles if r.is_available}
-        marked = {_role_key(r.app_code, r.server_id, r.game_role_id) for r in snapshot.roles if not r.is_available}
-        gone = [c for c in stored if _role_key(c.app_code, c.channel_master_id, c.role_id) not in available]
-        gone_keys = {_role_key(c.app_code, c.channel_master_id, c.role_id) for c in gone}
-        snapshot.roles = [r for r in snapshot.roles if _role_key(r.app_code, r.server_id, r.game_role_id) not in gone_keys]
-        snapshot.roles += [_persistent_role_snapshot(c) for c in gone]
+        available = {listed_key(r) for r in snapshot.roles if r.is_available}
+        marked = {listed_key(r) for r in snapshot.roles if not r.is_available}
+        gone = [c for c in stored if stored_key(c) not in available]
+        gone_keys = {stored_key(c) for c in gone}
+        snapshot.roles = [r for r in snapshot.roles if listed_key(r) not in gone_keys]
+        snapshot.roles += [stored_role(c) for c in gone]
     except Exception as e:  # 森空岛改了格式、这个账号没有记下森空岛用户 id、或已存的角色缺字段：这次不同步，也不按列表判断
         _list_errors[type(e).__name__] += 1
         return None
-    unavailable = {c.id for c in gone if _role_key(c.app_code, c.channel_master_id, c.role_id) in marked}
+    unavailable = {c.id for c in gone if stored_key(c) in marked}
     missing = {c.id for c in gone} - unavailable
     return snapshot, missing, unavailable, bool(available or any(c.role_id for c in gone if c.id in missing))  # 空的终末地占位不算有效角色
 
@@ -329,31 +304,26 @@ def _available(user: SkUser, apps: list | None) -> set[tuple[str, str, str]] | N
         snapshot = BindingAccountSnapshot.from_apps(user.skland_user_id, type_validate_python(list[BindingApp], apps))
     except Exception:
         return None
-    return {_role_key(r.app_code, r.server_id, r.game_role_id) for r in snapshot.roles if r.is_available and r.game_role_id}
+    return {listed_key(r) for r in snapshot.roles if r.is_available and r.game_role_id}
 
 
 async def _sync_roles(user: SkUser, snapshot: BindingAccountSnapshot, session) -> bool:
-    """按快照更新这个账号的角色和默认角色（上游 sync_account 的做法，但用已经读到的列表、不删角色）。
+    """按快照更新这个账号的角色和默认角色。
 
-    成员这时正在绑定或解绑（上游的同一把锁）、或者会删到任何角色时什么都不写，返回 False。
+    成员这时正在绑定或解绑、或者会删到任何角色时什么都不写，返回 False。
     """
-    owner_id, account_id = user.owner_id, user.id
+    listed = {listed_key(role) for role in snapshot.roles if role.is_available}
     try:
-        async with exclusive_account_operation(owner_id):
-            plan = await build_bound_roles_plan(owner_id, session, mode="overview", pending_snapshot=snapshot,
-                                                pending_account_id=account_id, account_identity_overrides={account_id: snapshot.skland_user_id})
-            await reconcile_account_characters(user, snapshot, session)
-            if any(isinstance(row, (Character, GachaRecord)) for row in session.deleted):
-                raise ValueError("the role sync would remove a role")
-            await apply_planned_defaults(owner_id, plan.planned_defaults, session)
+        with managing(user.owner_id):
+            if any(stored_key(role) not in listed for role in await get_account_characters(user.id, session)):
+                return False
+            await save_roles(user, snapshot, session)
             await session.commit()
     except AccountOperationInProgress:
         return False
-    except (IntegrityError, ValueError):
+    except IntegrityError:
         await session.rollback()
         return False
-    with contextlib.suppress(Exception):
-        await ark_card_data.invalidate_account(account_id)
     return True
 
 
@@ -368,13 +338,6 @@ async def _lock_role(session, character_id: int) -> None:
     """删之前按抽卡同步保存时的顺序（角色、再账号，同一句 FOR UPDATE）锁住要删的行（PostgreSQL；SQLite 锁整个库，
     这句不加锁）：不会和正在保存的同步互相等死，备份读到的也是要删的全部记录，包括刚保存进来的。"""
     await session.execute(select(Character.id, SkUser.id).join(Character.account).where(Character.id == character_id).with_for_update())
-
-
-async def _lock_account(session, account_id: int) -> None:
-    """整个账号：先按编号锁它的每个角色，最后才锁账号。一句连表的 FOR UPDATE 会锁一个角色、账号、再下一个角色，
-    这时另一个角色的保存（先锁角色再锁账号）正好能和它互相等。"""
-    await session.execute(select(Character.id).where(Character.account_id == account_id).order_by(Character.id).with_for_update())
-    await session.execute(select(SkUser.id).where(SkUser.id == account_id).with_for_update())
 
 
 async def _remove_role(char: Character, session, export: dict) -> None:
@@ -392,7 +355,7 @@ async def _remove_role(char: Character, session, export: dict) -> None:
 async def _remove_user(user: SkUser, session, export: dict) -> None:
     """解绑一个森空岛账号，连同它的角色及其记录。"""
     account_id = user.id
-    await _lock_account(session, account_id)
+    await lock_account(session, account_id)
     role_ids = select(Character.id).where(Character.account_id == account_id)
     records = (await session.scalars(select(GachaRecord).where(GachaRecord.character_id.in_(role_ids)))).all()
     export["skland_gacha_record"] += [_row(r) for r in records]
@@ -403,8 +366,6 @@ async def _remove_user(user: SkUser, session, export: dict) -> None:
     await session.execute(delete(Character).where(Character.account_id == account_id))
     await session.execute(delete(SkUser).where(SkUser.id == account_id))
     await session.flush()
-    with contextlib.suppress(Exception):
-        await ark_card_data.invalidate_account(account_id)
 
 
 async def _erase_role(char: Character, session) -> None:
@@ -418,15 +379,13 @@ async def _erase_role(char: Character, session) -> None:
 
 async def _erase_user(user: SkUser, session) -> None:
     """解绑这个账号，连同它的角色、默认角色和抽卡记录（未提交），不写备份；提交由调用方做。"""
-    await _lock_account(session, user.id)
+    await lock_account(session, user.id)
     role_ids = select(Character.id).where(Character.account_id == user.id)
     await session.execute(delete(GachaRecord).where(GachaRecord.character_id.in_(role_ids)))
     await session.execute(delete(CharacterDefault).where(CharacterDefault.character_id.in_(role_ids)))
     await session.execute(delete(Character).where(Character.account_id == user.id))
     await session.execute(delete(SkUser).where(SkUser.id == user.id))
     await session.flush()
-    with contextlib.suppress(Exception):
-        await ark_card_data.invalidate_account(user.id)
 
 
 async def _drop_role(char: Character, session, export: Counter, why: dict | None = None) -> None:
@@ -450,8 +409,7 @@ async def _drop_user(user: SkUser, session, export: Counter, why: dict | None = 
 async def ensure_defaults(session, owner_ids: list[int] | None = None) -> int:
     """给每个成员在其有角色的每个游戏里设一个默认角色；返回设置了多少个。
 
-    上游只在某个游戏绑定第一个角色时才自己选默认角色。默认角色随角色一起消失时（上面被移除，
-    或者在 0.7.2 迁移中两个角色都标成默认而丢失），成员的指令就会要求先 `sk char set`。
+    绑定时只给还没有默认角色的游戏选一个。默认角色随角色一起消失时（上面被移除），成员的指令就会要求他先选一个。
     一次查出所有还缺默认角色的（成员, 游戏）的候选角色，每组取排在最前的一个。
     """
     has_default = select(CharacterDefault.owner_id).where(CharacterDefault.owner_id == SkUser.owner_id, CharacterDefault.app_code == Character.app_code)
@@ -604,7 +562,7 @@ async def _inactive_state(user: SkUser, session, now: float, listed: set[tuple[s
     listed 是这次绑定列表里可用的角色：没读到列表，或者列表里有数据库还没存的角色（新绑的、这次没同步上的），
     只看存着的角色会漏掉刚玩过的那个，所以不判。"""
     roles = [c for c in await get_account_characters(user.id, session) if c.app_code in CHECKED_APPS and c.role_id]
-    if not roles or listed is None or not listed <= {_role_key(c.app_code, c.channel_master_id, c.role_id) for c in roles}:
+    if not roles or listed is None or not listed <= set(map(stored_key, roles)):
         return inactive.UNCLEAR, 0, []
     pulls = await _last_official_pulls(session, roles)
     if inactive.pulled_lately(list(pulls.values()), now):
@@ -647,17 +605,17 @@ async def _settle_inactive(apply: bool, stats: Counter, touched: set[int]) -> No
 
 
 async def _erase_inactive(account_id: int, owner_id: int, skland_user_id: str | None, stats: Counter) -> bool:
-    """在上游的账号锁里重新登录、重新读绑定列表、重新问一遍，还是每个角色都超过 14 天没登录才清：
+    """在账号锁里重新登录、重新读绑定列表、重新问一遍，还是每个角色都超过 14 天没登录才清：
     账号连同角色、默认角色和全部抽卡记录，不留备份。扫描之后换了人（编号被别的账号用了、交给了别人、
     换了森空岛账号）或者成了超级用户的，都不清。"""
     try:
-        async with exclusive_account_operation(owner_id):
+        with managing(owner_id):
             async with get_session(autoflush=False, expire_on_commit=False) as session:
                 user = await session.get(SkUser, account_id)
                 if user is None or user.owner_id != owner_id or user.skland_user_id != skland_user_id or owner_id in await superuser_owners(session):
                     stats["inactive_spared"] += 1
                     return False
-                state, apps = await _login(user)
+                state, apps = await login(user)
                 found = (await _inactive_state(user, session, time.time(), _available(user, apps)))[0] if state == "ok" else inactive.UNCLEAR
                 if found != inactive.INACTIVE:
                     stats["inactive_spared"] += 1  # 这期间登录过游戏，或者这次问不清
@@ -699,7 +657,7 @@ async def _check_account(account_id: int, session, apply: bool, away: dict[int, 
         """记一次移除（char 为空时是整个账号），删了返回 True。清理时先删、追加备份、提交，都成了才记：
         备份写不成或提交失败会抛出，这次没删，也就不记。超过这种原因本次的上限时不删，记成 held_<stat>。
 
-        解绑整个账号时拿着上游的账号锁，并先重读一次凭证：成员这时正在绑定或解绑，或者从开始检查到现在
+        解绑整个账号时拿着账号锁，并先重读一次凭证：成员这时正在绑定或解绑，或者从开始检查到现在
         重新扫码换了登录，这次都不删（下次再看）。"""
         if stat in _limits and _taken[stat] >= _limits[stat]:
             stats[f"held_{stat}"] += 1
@@ -713,7 +671,7 @@ async def _check_account(account_id: int, session, apply: bool, away: dict[int, 
                 await session.commit()
                 touched.add(owner_id)
             elif apply:
-                async with exclusive_account_operation(owner_id):
+                with managing(owner_id):
                     if not await _unchanged(session, user):
                         _taken[stat] -= 1
                         stats["rebound_skipped"] += 1
@@ -740,7 +698,7 @@ async def _check_account(account_id: int, session, apply: bool, away: dict[int, 
         await remove("left_accounts", "账号：不在机器人所在的任何群，也不是机器人好友")
         return
     try:
-        state, apps = await _login(user)
+        state, apps = await login(user)
         if session.dirty:
             await session.commit()  # 续期后的 token 马上保存：后面还有同步和角色检查要等网络
         now, account_key = time.time(), f"account:{account_id}"
@@ -1046,10 +1004,10 @@ async def _weekly() -> None:
 
 
 async def _erase_account(account_id: int, owner_id: int, done: Counter) -> set[int]:
-    """在上游的账号锁里删掉这个账号，连同角色、默认角色和抽卡记录，不留备份；删了多少计入 done。
+    """在账号锁里删掉这个账号，连同角色、默认角色和抽卡记录，不留备份；删了多少计入 done。
     只返回已提交删除的方舟角色号。账号正忙时计入 done["busy"]，这次不删。"""
     try:
-        async with exclusive_account_operation(owner_id):
+        with managing(owner_id):
             async with get_session(autoflush=False, expire_on_commit=False) as session:
                 user = await session.get(SkUser, account_id)
                 if user is None:
@@ -1151,224 +1109,11 @@ async def _(arg: Message = CommandArg()) -> None:
     await checkup.finish(summary(await run(apply, unlimited)))
 
 
-# ── 签到的网络重试 ─────────────────────────────────────────────
-
-
-class SklandUnreachable(RequestException):
-    """在指令把错误写进回复的地方，读起来是普通文字（NoneBot 的异常打印出来是 repr）。"""
-
-    def __str__(self) -> str:
-        return str(self.args[0])
-
-
-class _ExitStopped(Exception):
-    """本轮已停用这个出口，尚未发出的请求留给其他出口。"""
-
-
-async def _before_attempt(attempt: int) -> None:
-    """终末地签到和换授权码不占限速额度，但也不能从已停用的出口发出。"""
-    pace = _paced_by.get()
-    if pace is not None and pace.stuck:
-        raise _ExitStopped
-    if attempt:
-        if pace is None:
-            await asyncio.sleep(2 * attempt)
-        else:
-            await pace.wait(2 * attempt)
-
-
-def _retry_network(bound):
-    """森空岛调用因网络失败时重试（插件把这类失败报告为 RequestException）。
-
-    httpx 默认超时是 5 秒，而超时异常不带文字，所以不包这一层的话，指令会回答“…失败:”，冒号后面什么都没有。
-    试三次之后，会告诉成员发生了什么。
-    """
-
-    @functools.wraps(bound)
-    async def wrapper(*args, **kwargs):
-        for attempt in range(3):
-            await _before_attempt(attempt)
-            try:
-                return await bound(*args, **kwargs)
-            except RequestException as e:
-                cause = e.__cause__ or e.__context__
-                if not isinstance(cause, httpx.HTTPError):
-                    raise
-                if attempt == 2:
-                    logger.warning(f"Skland call {bound.__name__} unreachable after 3 tries: {type(cause).__name__}")
-                    raise SklandUnreachable("连接森空岛失败（网络超时或中断），请稍后重试") from cause
-
-    wrapper._network_retry = True
-    return wrapper
-
-
-def _report_network(bound, attempts: int):
-    """登录调用遇到网络失败时，重试之后转成插件自己的 RequestException。
-
-    登录调用会把 httpx 的错误直接放出来，而指令只处理 RequestException：成员刚扫完二维码就
-    连接超时，绑定会以一段 traceback 结束，没有任何回复。
-    """
-
-    @functools.wraps(bound)
-    async def wrapper(*args, **kwargs):
-        for attempt in range(attempts):
-            await _before_attempt(attempt)
-            try:
-                return await bound(*args, **kwargs)
-            except httpx.HTTPError as e:
-                if attempt == attempts - 1:
-                    logger.warning(f"Skland login call {bound.__name__} unreachable after {attempts} tries: {type(e).__name__}")
-                    raise SklandUnreachable("连接森空岛失败（网络超时或中断），请稍后重试") from e
-
-    wrapper._network_reported = True
-    return wrapper
-
-
 # ── 每晚签到 ─────────────────────────────────────────────────────
-
-
-class Pace:
-    """签到轮和预刷新要共用每分钟的请求限额，光靠同时处理几个账号管不住请求速度。"""
-
-    def __init__(self, **per_minute: int) -> None:
-        self._interval = {lane: 60 / rate for lane, rate in per_minute.items()}
-        self._next = dict.fromkeys(per_minute, 0.0)
-        self._ready = dict.fromkeys(per_minute, 0.0)
-        self._until = 0.0
-        self.counts: Counter[str] = Counter()
-        self.reset()
-
-    def reset(self) -> None:
-        """新一轮从正常速度开始，上一轮的停顿和已排好的请求仍然有效。"""
-        self._factor = 1.0
-        self.counts.clear()
-        self.blocks = 0
-        self._streak = 0
-        self._stopped = asyncio.Event()
-
-    def refused(self) -> None:
-        """同一次拦截可能有好几个在途的请求陆续被拒，只算一次。"""
-        now = asyncio.get_running_loop().time()
-        if now < self._until:
-            return
-        self.blocks += 1
-        self._streak += 1
-        self._until = now + BLOCK_SECONDS
-        self._factor = min(SLOWEST, self._factor * 1.5)
-        if self.stuck:
-            self._stopped.set()
-
-    def answered(self) -> None:
-        if not self.stuck:
-            self._streak = 0
-
-    @property
-    def stuck(self) -> bool:
-        """每次只放过去几个请求就又停三分钟，剩下的账号要排上几个小时。"""
-        return self._streak >= STUCK_BLOCKS
-
-    async def wait(self, seconds: float) -> None:
-        """停用出口时同时唤醒正在排队和等待网络重试的任务。"""
-        try:
-            await asyncio.wait_for(self._stopped.wait(), timeout=seconds)
-        except TimeoutError:
-            return
-        raise _ExitStopped
-
-    async def take(self, *lanes: str) -> None:
-        """一次占齐需要的道，先排好放行时刻再让出执行权。"""
-        if self.stuck:
-            raise _ExitStopped
-        loop = asyncio.get_running_loop()
-        at = max(loop.time(), self._until, *(self._next[lane] for lane in lanes))
-        for lane in lanes:
-            self._next[lane] = at + self._interval[lane] * self._factor
-
-        # 停顿或事件循环繁忙会让排好队的请求同时醒来，实际放行也要隔够时间。
-        while True:
-            now = loop.time()
-            ready = max(at, self._until, *(self._ready[lane] for lane in lanes))
-            if ready <= now:
-                break
-            await self.wait(ready - now)
-        for lane in lanes:
-            self._ready[lane] = now + self._interval[lane] * self._factor
-            self._next[lane] = max(self._next[lane], self._ready[lane])
-            self.counts[lane] += 1
 
 
 _pace = Pace(api=API_PER_MINUTE, refresh=API_PER_MINUTE)  # refresh 道与 api 道同速，只用来数这一轮刷新了几次
 _extra_paces: dict[str, Pace] = {}  # 按地址跨轮保留，预刷新遇到的停顿在签到时仍然有效。
-_paced_by: contextvars.ContextVar[Pace | None] = contextvars.ContextVar("skland_paced_by", default=None)
-
-
-def _gateway_page(e: Exception) -> bool:
-    """签到直接解析拦截页，刷新则把 HTTP 错误包了一层。登录过期的 401 仍有 JSON。"""
-    if isinstance(e, json.JSONDecodeError):
-        return True
-    for cause in (e.__cause__, e.__context__):
-        if isinstance(cause, httpx.HTTPStatusError):
-            try:
-                cause.response.json()
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                return True
-    return False
-
-
-def _network_failure(e: Exception) -> bool:
-    return isinstance(e, httpx.HTTPError) or isinstance(e.__cause__ or e.__context__, httpx.HTTPError)
-
-
-def _paced(bound: Callable[..., Awaitable[Any]], *lanes: str) -> Callable[..., Awaitable[Any]]:
-    """只在全员任务的 worker 里限速，每次网络重试都要重新排队。"""
-    @functools.wraps(bound)
-    async def wrapper(*args: Any, **kwargs: Any) -> Any:
-        pace = _paced_by.get()
-        if pace is None:
-            return await bound(*args, **kwargs)
-        await pace.take(*lanes)
-        try:
-            result = await bound(*args, **kwargs)
-        except Exception as e:
-            if _gateway_page(e):
-                pace.refused()
-            elif not _network_failure(e):  # 重复签到、登录过期也是平台的答复
-                pace.answered()
-            raise
-        pace.answered()
-        return result
-
-    return wrapper
-
-
-def _install_network_retries() -> None:
-    """上游方法只包一次，/web/v1 的终末地签到不占 /api/v1 的额度。"""
-    # cred 失效后拿 access token 完整换一次，发的也是 /api/v1。
-    lanes = {"ark_sign": ("api",), "refresh_token": ("api", "refresh"), "get_cred": ("api",)}
-    for owner, name in (
-        (SklandAPI, "ark_sign"), (SklandAPI, "endfield_sign"), (SklandLoginAPI, "refresh_token"),
-        (SklandAPI, "get_binding"), (SklandAPI, "get_user_ID"),  # 绑定过程中和卡片都会读取
-        # 图片类指令背后的只读查询
-        (SklandAPI, "endfield_card"), (SklandAPI, "ark_card"), (SklandAPI, "get_rogue"), (SklandAPI, "endfield_war_echoes"),
-        (SklandAPI, "get_gacha_categories"), (SklandAPI, "get_gacha_history"),
-        (SklandAPI, "get_ef_gacha_history"), (SklandAPI, "get_ef_gacha_content"),
-    ):
-        method = getattr(owner, name)
-        if not getattr(method, "_network_retry", False):
-            if name in lanes:
-                method = _paced(method, *lanes[name])
-            setattr(owner, name, staticmethod(_retry_network(method)))
-    # 二维码循环每两秒轮询一次 get_scan_status，它把 RequestException 当作“还没扫码”。
-    for name, attempts in (("get_scan", 3), ("get_scan_status", 1), ("get_token_by_scan_code", 3), ("get_grant_code", 3),
-                           ("get_cred", 3), ("get_role_token_by_uid", 3), ("get_ak_cookie", 3)):
-        method = getattr(SklandLoginAPI, name)
-        if not getattr(method, "_network_reported", False):
-            if name in lanes:
-                method = _paced(method, *lanes[name])
-            setattr(SklandLoginAPI, name, staticmethod(_report_network(method, attempts)))
-
-
-_install_network_retries()
 
 
 # 解绑后 id 可能复用，核对所有者和旧凭证与写入必须是同一条语句。预刷新只更新 token。
@@ -1403,13 +1148,9 @@ async def _save_tokens(session: AsyncSession, label: str, change: dict[str, str 
         return False
 
 
-def _sign_failed(result: object) -> bool:
-    return isinstance(result, str) and "请勿重复签到" not in result
-
-
 def _retryable(entry: SignCacheEntry) -> bool:
     result = entry.get("result")
-    return _sign_failed(result) and not _says_expired(result)
+    return sign.sign_failed(result) and not says_expired(result)
 
 
 def _other_failures(signed: dict[str, list]) -> int:
@@ -1422,19 +1163,18 @@ def _merge_sign_entries(first: list[SignCacheEntry], second: list[SignCacheEntry
     merged = {entry["character_id"]: entry for entry in first}
     for entry in second:
         key = entry["character_id"]
-        if key not in merged or (entry["result"] != NOT_SIGNED and _sign_failed(merged[key]["result"])):
+        if key not in merged or (entry["result"] != NOT_SIGNED and sign.sign_failed(merged[key]["result"])):
             merged[key] = entry
     return list(merged.values())
 
 
 def _sign_failures(entries: list) -> str:
-    """结束日志里没签上的角色数，按登录过期和其他原因分开；没有就是空串。
-    和上游 _format_sign_result 同一个判断：结果是字符串、又不是“请勿重复签到”的算失败。"""
+    """结束日志里没签上的角色数，按登录过期和其他原因分开；没有就是空串。"""
     said = [entry.get("result") for entry in entries]
-    failed = [text for text in said if _sign_failed(text)]
+    failed = [text for text in said if sign.sign_failed(text)]
     if not failed:
         return ""
-    expired = sum(map(_says_expired, failed))
+    expired = sum(map(says_expired, failed))
     counts = {"login expired": expired, "other": len(failed) - expired}
     return f", {len(failed)} failed (" + ", ".join(f"{reason} {n}" for reason, n in counts.items() if n) + ")"
 
@@ -1460,18 +1200,27 @@ async def run_daily_sign(*games: str, tell: bool = False) -> SignRound:
     预刷新和签到都按账号 id 分配出口，每个出口最多 SIGN_WORKERS 个账号同时签，等网络时不占数据库连接，
     先方舟后终末地，第二款游戏用第一款签到时刚刷新的 token，同一个账号不会被两轮同时刷新；处理完一个账号就保存。
     每个出口用自己的 Pace 限制包括刷新在内的 /api/v1 请求，出错或因登录过期以外的原因失败的账号最后重签一遍。
-    疑似已离开的成员不签。上游的钩子按一款游戏调用，那时只签那一款。
-
-    插件在 scoped session 上运行两个任务，而在指令之外，这个会话是整个进程共用的同一个：
-    先跑完的任务会在另一个任务还在用时把它关掉，后者因 DetachedInstanceError 而死，当天剩下的
-    角色都签不上。它还只在最后才提交，所以一个刷新过的 token 会让数据库在整个运行期间都处于
-    写锁定状态，那几分钟里其他所有写操作都会因 "database is locked" 失败。
+    疑似已离开的成员不签。
     结果按账号原来的顺序分别写进各游戏的签到缓存（/全体签到详情 照这个顺序列出）。
     tell 为真时（00:05 的定时任务），超级用户自己的账号说登录已过期，就私聊告诉他（见 _tell_own_expiry）。
     """
     games = games or SIGN_GAMES
     async with _signing:  # /全体签到 赶上每晚那一轮：等它签完再签（都是“请勿重复签到”），同一个账号不会被两轮同时刷新
         return await _sign_round(games, tell)
+
+
+DB_WAITS = (5, 15, 40)  # 数据库连不上时，隔这么多秒再读
+
+
+async def _once_reachable[T](read: Callable[[], Awaitable[T]]) -> T:
+    """数据库重启或一时连不上时等一等再读，免得当晚谁都没签上；等完还不行就照常抛出。"""
+    for wait in DB_WAITS:
+        try:
+            return await read()
+        except (DBAPIError, OSError) as e:
+            logger.warning(f"Nightly sign-in: accounts not read ({type(e).__name__}), again in {wait} s")
+        await asyncio.sleep(wait)
+    return await read()
 
 
 async def _sign_accounts(tell: bool = False) -> tuple[list[int], set[int], set[int]]:
@@ -1526,47 +1275,53 @@ class _SignRole:
     nickname: str
 
 
-@dataclass
+@dataclass(repr=False)  # 默认表示会带上继承来的凭证
 class _SignAccount(CredentialState):
-    """上游签到会就地更新凭证，两款游戏共用同一份普通值。"""
+    """签到会就地更新凭证，两款游戏共用同一份普通值。"""
 
     id: int
     owner_id: int
     roles: list[_SignRole] = field(default_factory=list)
 
-    __repr__ = object.__repr__  # 父类的默认表示里有凭证。
-
 
 _AccountRead = _SignAccount | None | type[Exception]
+
+
+async def _select_accounts(
+    wanted: dict[int, set[int] | None], games: tuple[str, ...],
+) -> dict[int, _AccountRead]:
+    accounts: dict[int, _AccountRead] = dict.fromkeys(wanted)
+    async with get_session() as session:
+        if games:
+            rows = await session.execute(sign_roles(wanted, games))
+            for key, owner, cred, token, access, *role in rows:
+                account = accounts[key]
+                if not isinstance(account, _SignAccount):
+                    account = accounts[key] = _SignAccount(access, cred, token, key, owner)
+                account.roles.append(_SignRole(*role))
+        else:
+            query = select(SkUser.id, SkUser.owner_id, SkUser.cred, SkUser.cred_token).where(SkUser.id.in_(wanted))
+            for key, owner, cred, token in await session.execute(query):
+                accounts[key] = _SignAccount(None, cred, token, key, owner)
+    return accounts
 
 
 async def _read_accounts(
     wanted: dict[int, set[int] | None], games: tuple[str, ...] = (),
 ) -> dict[int, _AccountRead]:
     """只在出队前读这一批，预刷新不读角色和授权用的 access_token。"""
-    accounts: dict[int, _AccountRead] = dict.fromkeys(wanted)
     try:
-        async with get_session() as session:
-            if games:
-                rows = await session.execute(sign_roles(wanted, games))
-                for key, owner, cred, token, access, *role in rows:
-                    account = accounts[key]
-                    if not isinstance(account, _SignAccount):
-                        account = accounts[key] = _SignAccount(access, cred, token, key, owner)
-                    account.roles.append(_SignRole(*role))
-            else:
-                query = select(SkUser.id, SkUser.owner_id, SkUser.cred, SkUser.cred_token).where(SkUser.id.in_(wanted))
-                for key, owner, cred, token in await session.execute(query):
-                    accounts[key] = _SignAccount(None, cred, token, key, owner)
+        return await _once_reachable(lambda: _select_accounts(wanted, games))
     except MatcherException:
         raise
     except Exception as e:
         # 单个账号读不出来时拆开重读。连接或数据库出错时拆批只会增加负担，留给补签处理。
         if len(wanted) == 1 or isinstance(e, (DBAPIError, PoolTimeout, OSError)):
             return dict.fromkeys(wanted, type(e))
+        accounts: dict[int, _AccountRead] = {}
         for part in batched(wanted.items(), (len(wanted) + 1) // 2):
             accounts.update(await _read_accounts(dict(part), games))
-    return accounts
+        return accounts
 
 
 @dataclass
@@ -1600,7 +1355,7 @@ async def _run_workers(
 ) -> None:
     """只在各自的 worker 任务里同时设置限速器和请求来源。"""
     async def worker(route: Exit, queue: _AccountQueue) -> None:
-        _paced_by.set(route.pace)
+        paced_by.set(route.pace)
         exits.send_from(route.address)
         await consume(queue)
 
@@ -1651,7 +1406,7 @@ async def _sign_batch(
     work = [SignWork() for _ in todo]
 
     async def consume(queue: _AccountQueue) -> None:
-        pace = _paced_by.get()
+        pace = paced_by.get()
         while queue.indices and not pace.stuck:
             if not queue.ready:
                 await queue.fill(todo, games, retry)
@@ -1732,7 +1487,7 @@ async def _sign_round(games: tuple[str, ...], tell: bool) -> SignRound:
     """run_daily_sign 的正文，拿着 _signing 跑。"""
     loop = asyncio.get_running_loop()
     started = loop.time()
-    todo, own, present = await _sign_accounts(tell)
+    todo, own, present = await _once_reachable(lambda: _sign_accounts(tell))
     paused = len(present) - len(todo)
     batch = await _sign_batch(todo, games)
     signed = batch.signed
@@ -1757,7 +1512,10 @@ async def _sign_round(games: tuple[str, ...], tell: bool) -> SignRound:
         report.broken += len(roles) - len(report.entries[game])
     for game in games:
         entries = report.entries[game]
-        sign_service.write_sign_cache(game, entries)
+        try:
+            sign.write_sign_cache(game, entries)
+        except Exception as e:  # 磁盘满等：已经签上了，只是 /全体签到详情 看不到
+            logger.error(f"Nightly sign-in ({game}): results not saved ({type(e).__name__})")
         last = game == games[-1]  # 出错的次数两款合计，只记在最后一行
         logger.info(
             f"Nightly sign-in ({game}): {len(entries)} roles done" + _sign_failures(entries)
@@ -1801,9 +1559,9 @@ async def _tell_own_expiry(own: set[int], todo: list[int], signed: list[dict[str
             continue
         roles = [entry for game in entries.values() for entry in game]
         said = [entry.get("result") for entry in roles]
-        if any(not isinstance(text, str) or "请勿重复签到" in text for text in said):  # 有角色签上了：登录好着
+        if not all(map(sign.sign_failed, said)):  # 有角色签上了：登录好着
             told.discard(account_id)
-        elif account_id not in told and any(isinstance(text, str) and _says_expired(text) for text in said):
+        elif account_id not in told and any(isinstance(text, str) and says_expired(text) for text in said):
             names = "、".join(dict.fromkeys(entry["nickname"] for entry in roles))
             if await tell_superusers(f"你的森空岛账号（角色：{names}）登录已过期，今晚的自动签到没签上。私聊发 /skl绑定 重新扫码就好，抽卡记录都还在。",
                                      "Nightly sign-in"):
@@ -1818,7 +1576,7 @@ def _save_told(told: set[int]) -> None:
 
 
 def _unsigned_entry(account: _SignAccount, character: _SignRole) -> SignCacheEntry:
-    """被拦或没轮到的角色的占位，保留上游缓存要求的全部角色字段；合并两遍结果时用，最后不写进签到结果。"""
+    """被拦或没轮到的角色的占位，带上签到结果要求的全部角色字段；合并两遍结果时用，最后不写进签到结果。"""
     return {
         "owner_id": account.owner_id, "character_id": character.id, "nickname": character.nickname,
         "role_id": character.role_id, "server_id": character.channel_master_id,
@@ -1830,20 +1588,20 @@ async def _sign_role(
     account: _SignAccount, character: _SignRole, job: SignWork, label: str, cache_only: bool,
 ) -> SignCacheEntry | None:
     """出口停用后不再开始新角色；被停用打断的角色记成没处理，可以换出口重签（重复签到无害）。"""
-    pace = _paced_by.get()
+    pace = paced_by.get()
     if cache_only or (pace is not None and pace.stuck):
         job.missed.add(character.id)
         return _unsigned_entry(account, character)
 
     try:
-        entry = await sign_service.sign_character(account, character, character.app_code)
+        entry = await sign.sign_character(account, character, character.app_code)
     except MatcherException:
         raise
-    except _ExitStopped:
+    except ExitStopped:
         job.missed.add(character.id)
         return _unsigned_entry(account, character)
     except Exception as e:
-        if pace is not None and _gateway_page(e):
+        if pace is not None and gateway_page(e):
             entry = _unsigned_entry(account, character)
         else:
             job.errors.add(character.id)
@@ -1898,7 +1656,7 @@ async def _sign_games(
     return entries
 
 
-async def _sign_account(account_id: int, game: str, broken: list[int], label: str = "Nightly sign-in") -> list:
+async def sign_account(account_id: int, game: str, broken: list[int], label: str = "Nightly sign-in") -> list:
     """只签一款游戏的角色（绑定后的那次签到用它）。"""
     job = SignWork()
     accounts = await _read_accounts({account_id: None}, (game,))
@@ -1956,7 +1714,7 @@ async def warm_tokens() -> Counter[str]:
             await asyncio.sleep(wait)
 
         async def consume(queue: _AccountQueue) -> None:
-            pace = _paced_by.get()
+            pace = paced_by.get()
             while queue.indices and loop.time() < deadline and not _signing.locked() and not pace.stuck:
                 if not queue.ready:
                     await queue.fill(todo)
@@ -1964,7 +1722,7 @@ async def warm_tokens() -> Counter[str]:
                 account_id = todo[queue.indices.popleft()]
                 try:
                     saved = await _warm_account(queue.ready.pop(account_id))
-                except _ExitStopped:
+                except ExitStopped:
                     stats["left"] += 1
                     break
                 except MatcherException:
@@ -1989,17 +1747,27 @@ async def warm_tokens() -> Counter[str]:
     return stats
 
 
-tasks._run_daily_sign = run_daily_sign
-# 上游的两个签到任务（00:15 明日方舟、00:20 终末地）换成 00:05 一轮：两个任务同时跑时，同一个账号会被两边同时刷新 token
-for _job in ("daily_arksign", "daily_efsign"):
-    try:
-        scheduler.remove_job(_job)
-    except JobLookupError:  # 上游改了任务名：它的任务就还在，每晚会多签一轮
-        logger.warning(f"Nightly sign-in: upstream job {_job} not found, check nonebot_plugin_skland.tasks")
-scheduler.add_job(run_daily_sign, "cron", kwargs={"tell": True}, hour=0, minute=5, timezone="Asia/Shanghai", id="skland_nightly_sign",
-                  misfire_grace_time=1800, replace_existing=True)
+scheduler.add_job(run_daily_sign, "cron", kwargs={"tell": True}, hour=SIGN_AT[0], minute=SIGN_AT[1], timezone="Asia/Shanghai",
+                  id="skland_nightly_sign", misfire_grace_time=1800, replace_existing=True)
 scheduler.add_job(warm_tokens, "cron", hour=WARM_AT[0], minute=WARM_AT[1], timezone="Asia/Shanghai",
                   id="skland_token_warmup", misfire_grace_time=300, replace_existing=True)
+
+
+def _sign_missed(now: datetime) -> bool:
+    """今天该签的那一轮没有写完结果：到点时机器人没在运行，或签到中途停了。"""
+    due = now.astimezone(BEIJING).replace(hour=SIGN_AT[0], minute=SIGN_AT[1], second=0, microsecond=0)
+    results = [sign.results_file(game) for game in SIGN_GAMES]
+    return now >= due and any(not path.exists() or path.stat().st_mtime < due.timestamp() for path in results)
+
+
+@get_driver().on_startup
+async def _catch_up_sign() -> None:
+    """定时任务只记在内存里，错过了不会自己补。已经签上的角色再签一次没有影响。"""
+    now = datetime.now(BEIJING)
+    if _sign_missed(now):
+        logger.warning("Nightly sign-in: today's round is missing or unfinished, starting it now")
+        scheduler.add_job(run_daily_sign, "date", kwargs={"tell": True}, run_date=now + timedelta(seconds=CATCH_UP_AFTER),
+                          id="skland_sign_catch_up", replace_existing=True)
 
 
 # ---------------------------------------------------------------- /封禁

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 from plugins.shared import write_json
@@ -162,7 +163,7 @@ def wearers(members: dict, names: set[str], exclude: set[str] = frozenset(), top
 class BuildStore:
     def __init__(self, data_file: Path) -> None:
         self.data_file = data_file
-        self._cache: tuple | None = None
+        self._summed: dict[Callable, tuple] = {}
 
     def load(self) -> dict:
         try:
@@ -193,14 +194,17 @@ class BuildStore:
         return wearers(self.load().get("members") or {}, names, exclude)
 
     def holdings(self, exclude: set[str] = frozenset()) -> tuple[int, dict[str, tuple[int, float]]]:
-        return holdings(self.load().get("members") or {}, exclude)
+        return self._sum(holdings, exclude)
 
     def stats(self, exclude: set[str] = frozenset()) -> dict:
-        """汇总结果；文件或退出名单变化时重新计算。"""
+        return self._sum(aggregate, exclude)
+
+    def _sum[T](self, compute: Callable[[dict, set[str]], T], exclude: set[str]) -> T:
+        """汇总结果；文件或退出名单变化时重新计算。文件有好几 MB，就算在别的线程里解析，别的指令也得等它。"""
         try:
-            key = (self.data_file.stat().st_mtime, frozenset(exclude))
+            key = self.data_file.stat().st_mtime, frozenset(exclude)
         except OSError:
-            return {"operators": {}, "sets": {}}
-        if self._cache is None or self._cache[0] != key:
-            self._cache = (key, aggregate(self.load().get("members") or {}, exclude))
-        return self._cache[1]
+            return compute({}, exclude)
+        if self._summed.get(compute, (None,))[0] != key:
+            self._summed[compute] = key, compute(self.load().get("members") or {}, exclude)
+        return self._summed[compute][1]
