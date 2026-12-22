@@ -27,7 +27,6 @@ from nonebot.plugin import PluginMetadata
 from nonebot_plugin_alconna import UniMessage
 
 from plugins.quick_buttons import pages_of, rows_fit, send_buttons
-from plugins.shared import user_group_line
 from plugins.strict_command import strict
 
 from . import guide as help_guide
@@ -100,7 +99,7 @@ def in_words(asked: str) -> tuple[str, list[tuple[str, str]]] | None:
         return None
     try:
         page = help_render.page(**help_render.settings(driver.config))
-        return help_guide.answer(_guide(page), asked, user_group_line(driver.config))
+        return help_guide.answer(_guide(page), asked)
     except Exception as e:  # 还有图片可以发
         logger.warning(f"Skland help in words not built, the image is sent: {type(e).__name__}: {e}")
         return None

@@ -91,7 +91,7 @@ plugins/
   skland_pools.py              上游没有收录的卡池类型（重构寻访）、游戏卡池页的内容接口地址
   skland_limited.py            限定池的 UP 判定和 UP 平均（抽卡记录和欧非榜共用）
   sqlite_foreign_keys/         给 SQLite 打开外键约束，解绑时角色和抽卡记录跟着账号一起删
-  log_privacy/                 日志不记聊天内容，只留消息编号、发送者和群号
+  log_privacy/                 日志不记聊天内容，只留消息编号、发送者和群号；群里的消息只记指令
   skland_shortcuts/            指令别名，上游提示语改成这里的指令名；没绑定、没有默认角色时说明接着发什么
   skland_resource_resilience/  上游资源下载的超时和重试；启动时先读本地数据，资源检查放到启动以后
   command_tolerance/           指令进来前统一写法：去掉开头的文字版「@机器人」、「角色2」换成 -r 2、去掉末尾的空白
@@ -120,7 +120,6 @@ nonebot-plugin-htmlrender 固定在 0.6.7，不要升级。
 | 标记 | 保留的条件 |
 |---|---|
 | `<!--bison-->…<!--/bison-->` | `HELP_BISON=true`。Bison 的指令不属于这个项目，没装 Bison 时不应该出现 |
-| `<!--group-->…<!--/group-->` | 设了 `HELP_USER_GROUP`。里面的 `USER_GROUP`、`USER_GROUP_NAME` 换成群号和群名 |
 
 文中的 `BOT_NAME` 会换成 `.env` 的 `HELP_BOT_NAME`，默认「机器人」。机器人启动时比较这次生成的页面和上次的是否一样，
 不一样才重新出图，所以改完重启就行。

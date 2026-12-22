@@ -26,6 +26,9 @@ Environment=TZ=Asia/Shanghai
 ExecStart=/opt/priestess-qqbot/.venv/bin/python /opt/priestess-qqbot/bot.py
 Restart=on-failure
 RestartSec=5
+# 机器人定期报告自己还在转；3 分钟没有报告就当卡死，结束并重启，日志里会留下停在哪一行
+WatchdogSec=180
+LimitCORE=0
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true

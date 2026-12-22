@@ -222,7 +222,6 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 | `ONEBOT_ACCESS_TOKEN` | 一串随机字符。机器人总会在 `HOST:PORT` 上开一个 OneBot v11 的入口，设了它别人就连不上 |
 | `HELP_BOT_NAME` | 帮助图里「@机器人」处显示的名字 |
 | `HELP_BISON` | 搭配了 nonebot-bison 时设为 `true`，帮助图里列出 Bison 的订阅指令 |
-| `HELP_USER_GROUP` | 用户群的「群号 群名」（群名可以不写）。设了以后，帮助图的使用须知、`/帮助` 的文字和进群介绍里会请人加群 |
 | `OFFICIAL_BRIDGE_MENTION_MARKUP` | 设为 `true` 时，群里的 @ 是真正的 @，能点，对方也有提醒。带 @ 的文字改用 markdown 发，图片上的 @ 挪到后面的按钮消息或者单独一条。机器人要有 markdown 权限。不设时 @ 只是文字 |
 | `OFFICIAL_BRIDGE_ONEBOT_CLIENTS` | 经官方机器人服务的其他 OneBot v11 程序，见下一节 |
 | `GC_TUNING` | 不写时开着：调高 Python 垃圾回收的阈值，启动 3 分钟后冻结启动时就有的对象，主线程能省下不少 CPU；日志每小时一行 `GC: …`，记回收次数、耗时和内存。设为 `false` 用回默认做法（那一行照记） |

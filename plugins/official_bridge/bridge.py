@@ -643,8 +643,8 @@ class Bridge:
         record = self.ledger.get(mid) if mid is not None else None
         author_id = ((record.event or {}).get("sender") or {}).get("user_id") if record is not None else None
         who = "nothing" if record is None else "the bot" if str(author_id) == str(self.self_id) else "a member" if author_id else "nobody known"
-        logger.info(f"official bridge: a message quotes another (by ref: {found}; event copy: {copy}; on record as {who}; "
-                    f"{len(elements)} quoted part(s), attachments {kinds})")
+        logger.debug(f"official bridge: a message quotes another (by ref: {found}; event copy: {copy}; on record as {who}; "
+                     f"{len(elements)} quoted part(s), attachments {kinds})")
         return MessageSegment.reply(mid) if mid is not None else None
 
     @staticmethod

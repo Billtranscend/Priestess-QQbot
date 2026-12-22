@@ -465,7 +465,7 @@ class EchoStore:
         # 会话只用一位群友，回滚失败也不会把坏事务带给下一位。每个出口至多占 WORKERS 条连接。
         async def worker(address: str | None) -> None:
             nonlocal done, saved
-            exits.send_from(address)
+            exits.send_from(address, paced=True)
             while item := await queue.take():
                 qq, bind_id, roles = item
                 async with get_session(expire_on_commit=False, autoflush=False) as session:

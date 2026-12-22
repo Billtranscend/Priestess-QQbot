@@ -77,9 +77,9 @@ def parse(page: str) -> Guide:
     return guide
 
 
-def overview(guide: Guide, group_line: str = "") -> str:
-    """第一条回复：标题，提示点按钮查看各分类；本部署有用户群时最后请人加群（group_line）。"""
-    return "\n".join([f"**{guide.heading}**", f"点下面的分类查看指令；「{PICTURE}」是全部内容的一张图。", *([group_line] if group_line else [])])
+def overview(guide: Guide) -> str:
+    """第一条回复：标题，以及提示点按钮查看各分类。"""
+    return "\n".join([f"**{guide.heading}**", f"点下面的分类查看指令；「{PICTURE}」是全部内容的一张图。"])
 
 
 def section_words(section: Section) -> str:
@@ -176,7 +176,7 @@ def section_buttons(section: Section) -> list[tuple[str, str]]:
     return [(key, key) for key in keys] + BACK
 
 
-def answer(guide: Guide, asked: str, group_line: str = "") -> tuple[str, list[tuple[str, str]]] | None:
+def answer(guide: Guide, asked: str) -> tuple[str, list[tuple[str, str]]] | None:
     """对后面跟着 `asked` 的 /skl帮助 该说什么，以及下面挂的按钮；该发图片时返回 None。
 
     指名要图片、或者页面里没有分类时发图片；分类和使用须知是文字，不带参数时是总览和分类按钮。
@@ -191,4 +191,4 @@ def answer(guide: Guide, asked: str, group_line: str = "") -> tuple[str, list[tu
         return section_words(section), section_buttons(section)
     if not guide.sections:
         return None
-    return overview(guide, group_line), menu(guide)
+    return overview(guide), menu(guide)

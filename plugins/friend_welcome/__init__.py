@@ -14,14 +14,13 @@
 
 from __future__ import annotations
 
-from nonebot import get_driver, logger, on_command, on_notice
+from nonebot import logger, on_command, on_notice
 from nonebot.adapters import Bot, Event
 from nonebot.adapters.onebot.v11.event import FriendAddNoticeEvent, GroupIncreaseNoticeEvent
 from nonebot.plugin import PluginMetadata
 from nonebot.rule import Rule
 
 from plugins.quick_buttons import send_buttons, send_hints
-from plugins.shared import user_group_line
 from plugins.strict_command import strict
 
 __plugin_meta__ = PluginMetadata(
@@ -48,12 +47,6 @@ GROUP_WELCOME = (
 GROUP_SUGGESTED = [("查看帮助", "/帮助"), ("绑定账号", "/skl绑定")]
 
 
-def group_welcome() -> str:
-    """机器人进群时说的话；本部署有用户群时，最后另起一段请人加群。"""
-    line = user_group_line(get_driver().config)
-    return "\n".join(GROUP_WELCOME + (("", line) if line else ()))
-
-
 def _greeting_due(event: Event) -> bool:
     """有人加了好友，或者机器人自己被加进群。"""
     return isinstance(event, FriendAddNoticeEvent) or (isinstance(event, GroupIncreaseNoticeEvent) and event.user_id == event.self_id)
@@ -70,12 +63,11 @@ async def greet_newcomer(event: FriendAddNoticeEvent) -> None:
 
 @greet.handle()
 async def greet_group(bot: Bot, event: GroupIncreaseNoticeEvent) -> None:
-    words = group_welcome()
     # 无文字兜底：按钮被拒时下面自己发同样的文字，而且发不出就算了（进群时说的话不是回答指令）
-    if await send_buttons(words, [GROUP_SUGGESTED], bot=bot, event=event):
+    if await send_buttons("\n".join(GROUP_WELCOME), [GROUP_SUGGESTED], bot=bot, event=event):
         return
     try:
-        await bot.call_api("send_group_msg", group_id=event.group_id, message=words)
+        await bot.call_api("send_group_msg", group_id=event.group_id, message="\n".join(GROUP_WELCOME))
     except Exception as e:  # 群里不允许机器人发言，事件也没法回复：什么都不说
         logger.info(f"Group welcome not sent ({type(e).__name__})")
 

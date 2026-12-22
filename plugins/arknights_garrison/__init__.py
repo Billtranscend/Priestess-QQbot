@@ -637,7 +637,7 @@ async def _collect(multi_only: bool) -> tuple[int, int]:
             standings.append(row)
 
     async def worker(address: str | None) -> None:
-        exits.send_from(address)
+        exits.send_from(address, paced=True)
         while not queue.empty():
             owner, characters = queue.get_nowait()
             said: Counter[str] = Counter()

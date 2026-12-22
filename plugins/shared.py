@@ -11,7 +11,6 @@
 - SSL_CONTEXT / share_default_ssl：所有 httpx 客户端共用一份证书配置；
 - insert_new：把一个角色还没有的抽卡记录一次批量插入（两款游戏的同步共用）。
 - blocked_skland：封禁的森空岛账号（不能再绑定，启动时清掉还绑着的）；封禁的用户编号在 plugins/official_bridge。
-- user_group / user_group_line：本部署的用户群（HELP_USER_GROUP），以及请人加群的那句话。
 """
 
 from __future__ import annotations
@@ -145,21 +144,6 @@ def unprompted_refused(e: Exception) -> bool:
     桥接回的是 OneBot 的 ActionFailed，错误码在 info 里（它没有 retcode 属性）。
     """
     return (getattr(e, "info", None) or {}).get("retcode") == UNPROMPTED_REFUSED
-
-
-USER_GROUP_LINE = "遇到问题或有建议，欢迎加入用户群：{}"
-
-
-def user_group(config: Any) -> tuple[str, str]:
-    """本部署的用户群：群号和群名。.env 里写 HELP_USER_GROUP="群号 群名"，群名可以不写；没设时两样都是空的。"""
-    number, _, name = str(getattr(config, "help_user_group", "") or "").strip().partition(" ")
-    return number, name.strip()
-
-
-def user_group_line(config: Any) -> str:
-    """请人加用户群的一句话；没设用户群时是空的。"""
-    number, _ = user_group(config)
-    return USER_GROUP_LINE.format(number) if number else ""
 
 
 def write_json(path: Path, value: Any, **options: Any) -> None:

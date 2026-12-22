@@ -1,7 +1,10 @@
 import asyncio
+import faulthandler
 import gc
 import os
+import socket
 import time
+from collections.abc import Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,6 +14,8 @@ from nonebot.adapters.onebot.v11 import Adapter as OneBotV11Adapter
 from nonebot.adapters.qq import Adapter as QQAdapter
 
 from plugins.shared import share_default_ssl
+
+faulthandler.enable()  # 卡死被 systemd 结束时，先把各线程停在哪一行写进日志
 
 nonebot.init(
     localstore_use_cwd=True,
@@ -111,11 +116,37 @@ async def _watch_gc() -> None:
         young = now
 
 
-@driver.on_startup
-async def _start_gc_watch() -> None:
-    task = asyncio.get_running_loop().create_task(_watch_gc())
+async def _report_alive(every: float) -> None:
+    """定期告诉 systemd 事件循环还在转。服务单元的 WatchdogSec 时间内一次都没收到，systemd 就当机器人卡死，结束并重启它。"""
+    address = os.environ["NOTIFY_SOCKET"]
+    if address.startswith("@"):  # 抽象套接字：真实地址以零字节开头
+        address = "\0" + address[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+        notify.setblocking(False)
+        while True:
+            try:
+                notify.sendto(b"WATCHDOG=1", address)
+            except OSError as e:
+                logger.warning(f"Watchdog: systemd not told ({type(e).__name__}), trying again in {every:.0f} s")
+            await asyncio.sleep(every)
+
+
+def _in_background(job: Coroutine[None, None, None]) -> None:
+    task = asyncio.get_running_loop().create_task(job)
     _background.add(task)
     task.add_done_callback(_background.discard)
+
+
+@driver.on_startup
+async def _start_gc_watch() -> None:
+    _in_background(_watch_gc())
+
+
+@driver.on_startup
+async def _start_watchdog() -> None:
+    if limit := int(os.environ.get("WATCHDOG_USEC", 0)) / 1_000_000:  # 没有设 WatchdogSec 时 systemd 不给这个变量
+        _in_background(_report_alive(limit / 5))
+        logger.info(f"Watchdog: systemd restarts the bot if it stops answering for {limit:.0f} s")
 
 
 def load_required_plugin(module_name: str) -> None:

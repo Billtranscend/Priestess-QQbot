@@ -1,4 +1,4 @@
-"""为森空岛请求选择当前任务的本机出口。签到和预刷新的限速由 skland_health 负责。"""
+"""为森空岛请求选择当前任务的本机出口，并给没有自己限速的全员采集限速。签到和预刷新的限速由 skland_health 负责。"""
 
 from __future__ import annotations
 
@@ -28,8 +28,13 @@ PROBE_SECONDS = 5
 # 签到和预刷新每个出口 20 个 worker，战争回响 10 个，还要给成员指令留余量。
 LIMITS = httpx.Limits(max_connections=40, max_keepalive_connections=10, keepalive_expiry=5)
 MAX_POOLS = 32  # 换出口或导入外部抽卡链接不能一直留下旧客户端。
+# 森空岛的防火墙按来源地址统计发往 /api/v1 的全部请求，刷新不单独计：每分钟 347 个持续一分钟未遇拦截，
+# 一分钟内的第 353 个被拦。余下的每分钟约 50 个留给成员自己的指令：最忙的一分钟也只有几条指令。
+API_PER_MINUTE = 300
 
 _address: ContextVar[str | None] = ContextVar("skland_exit_address", default=None)
+_paced: ContextVar[bool] = ContextVar("skland_exit_paced", default=False)
+_turns: dict[str | None, float] = {}  # 每个出口下一个限速请求的放行时刻
 
 
 def extra_addresses() -> list[str]:
@@ -87,9 +92,18 @@ async def live() -> tuple[list[str | None], int]:
     return available, down
 
 
-def send_from(address: str | None) -> None:
-    """只在当前任务选择出口，None 让系统按默认路由发送。"""
+def send_from(address: str | None, *, paced: bool = False) -> None:
+    """只在当前任务选择出口，None 让系统按默认路由发送。paced：这个任务发往森空岛的请求按 API_PER_MINUTE 排队。"""
     _address.set(address)
+    _paced.set(paced)
+
+
+async def _wait_turn(address: str | None) -> None:
+    """同一出口的限速请求隔开放行；先占好时刻再让出执行权，几个任务才不会挑中同一刻。"""
+    now = asyncio.get_running_loop().time()
+    at = max(now, _turns.get(address, now))
+    _turns[address] = at + 60 / API_PER_MINUTE
+    await asyncio.sleep(at - now)
 
 
 class _NoCookies(CookieJar):
@@ -155,6 +169,7 @@ class Requests:
     address: str | None = field(default_factory=_address.get)
     verify: Verify = True
     timeout: Any = httpx.USE_CLIENT_DEFAULT
+    paced: bool = field(default_factory=_paced.get)
 
     async def __aenter__(self) -> Requests:
         return self
@@ -171,6 +186,9 @@ class Requests:
     async def request(self, method: str, url: str | httpx.URL, **kwargs: Any) -> httpx.Response:
         target = httpx.URL(url)
         kwargs.setdefault("timeout", self.timeout)
+        # 防火墙不数 /web/v1；/api/ms 算不算还不知道，一起排队。
+        if self.paced and target.host == "zonai.skland.com" and target.path.startswith("/api/"):
+            await _wait_turn(self.address)
         key = (asyncio.get_running_loop(), self.address, target.scheme, target.netloc, self.verify)
         pool = _pools.get(key)
         retired = None
