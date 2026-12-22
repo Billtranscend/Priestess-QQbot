@@ -12,11 +12,16 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from html import unescape
 from pathlib import Path
 
 # 这些域名的图片按游戏内 id（角色、武器、物品、卡池横幅）固定不变；超过 MAX_AGE 后重新拉取
 HOSTS = ("web.hycdn.cn", "bbs.hycdn.cn", "endfieldtools.dev", "torappu.prts.wiki", "media.prts.wiki", "data.akedata.wiki")
 URL_RE = re.compile(r"^https?://(?:" + "|".join(re.escape(h) for h in HOSTS) + r")/")
+# 只匹配模板里的图片属性和背景，不动正文、链接和脚本里的普通 URL。
+_IMAGE_URL = re.compile(
+    r"""(<img\b[^<>]*?\ssrc\s*=\s*["']|background-image:\s*url\(\s*["']?)(https?://[^"'<>\s)]+)(?=["')])""", re.I
+)
 MAX_AGE = 30 * 24 * 3600  # 比这更旧的副本会重新下载（新图是新地址，用到就下；这里只管同一地址换了图，一个月内跟上）
 PRUNE_AGE = 60 * 24 * 3600  # 这么久没用过的副本在启动时删除
 TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif", "image/svg+xml": ".svg"}
@@ -59,14 +64,42 @@ class ImageCache:
     def key(url: str) -> str:
         return hashlib.sha256(url.encode()).hexdigest()
 
-    def get(self, url: str, stale_ok: bool = False) -> tuple[bytes, str] | None:
-        """磁盘上的副本；超过 MAX_AGE 的只在 stale_ok 时给（重新拉取失败时，旧图总比没有图强）。"""
+    def _path(self, url: str, stale_ok: bool = False) -> Path | None:
         p = self.index.get(self.key(url))
         if p is None:
             return None
         try:
             if not stale_ok and time.time() - p.stat().st_mtime > MAX_AGE:
                 return None
+            return p
+        except OSError:
+            return None
+
+    def localize(self, html: str, stats: PageStats) -> str:
+        """只在 file 页面直读新鲜副本，重复 URL 按浏览器的一次请求计。"""
+        files: dict[str, str] = {}
+
+        def replace(match: re.Match[str]) -> str:
+            url = unescape(match[2])
+            if not URL_RE.match(url):
+                return match[0]
+            if url not in files:
+                path = self._path(url)
+                if path is None:
+                    return match[0]
+                files[url] = path.absolute().as_uri()
+            return match[1] + files[url]
+
+        result = _IMAGE_URL.sub(replace, html)
+        stats.hits += len(files)
+        return result
+
+    def get(self, url: str, stale_ok: bool = False) -> tuple[bytes, str] | None:
+        """磁盘上的副本；超过 MAX_AGE 的只在 stale_ok 时给（重新拉取失败时，旧图总比没有图强）。"""
+        p = self._path(url, stale_ok)
+        if p is None:
+            return None
+        try:
             ctype = next(t for t, ext in TYPES.items() if ext == p.suffix)
             return p.read_bytes(), ctype
         except (OSError, StopIteration):

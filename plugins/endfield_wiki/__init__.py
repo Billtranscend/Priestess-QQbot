@@ -234,7 +234,7 @@ async def _weapon_icon(weapon: dict) -> str:
 
 
 async def _send_page(html: str) -> None:
-    image = await ef_theme.render_page(html, render.WIDTH, template_path=DATA_DIR.as_uri())
+    image = await ef_theme.render_page(html, render.WIDTH, template_path=DATA_DIR.as_uri(), cache=True)
     await UniMessage.image(raw=image).send()
 
 

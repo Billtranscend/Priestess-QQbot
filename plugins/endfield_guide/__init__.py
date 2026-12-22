@@ -263,7 +263,9 @@ async def _send_page(matcher, build, fallback: str) -> None:
     """渲染并发送菜单页；`build` 返回其 HTML。失败时改发纯文本。"""
     try:
         await _rich_css()
-        image = await ef_theme.render_page(await build(), stages.WIDTH, height=300, template_path=wiki.DATA_DIR.as_uri())
+        image = await ef_theme.render_page(
+            await build(), stages.WIDTH, height=300, template_path=wiki.DATA_DIR.as_uri(), cache=True,
+        )
         await UniMessage.image(raw=image).send()
     except MatcherException:
         raise
@@ -639,7 +641,10 @@ def _rank(n: int) -> str:
     return f'<span class="ef-rank{f" r{n}" if n <= 3 else ""}">{n}</span>'
 
 
-async def _board_page(title: str, subtitle: str, body: str, foot: str = BOARD_FOOT, kicker: str = "Endfield · Speed Ranking") -> bytes:
+async def _board_page(
+    title: str, subtitle: str, body: str, foot: str = BOARD_FOOT, kicker: str = "Endfield · Speed Ranking",
+    *, cache: bool = False,
+) -> bytes:
     html = (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ef_theme.css()}{BOARD_CSS % BOARD_WIDTH}</style></head><body class="ef">'
         + ef_theme.head(kicker, title, subtitle)
@@ -647,7 +652,7 @@ async def _board_page(title: str, subtitle: str, body: str, foot: str = BOARD_FO
         + ef_theme.foot(foot)
         + "</body></html>"
     )
-    return await ef_theme.render_page(html, BOARD_WIDTH, height=600, template_path=wiki.DATA_DIR.as_uri())
+    return await ef_theme.render_page(html, BOARD_WIDTH, height=600, template_path=wiki.DATA_DIR.as_uri(), cache=cache)
 
 
 async def _speed_card(data, pool, names, group, difficulty, requester, limit) -> str:
@@ -895,7 +900,10 @@ async def _(arg: Message = CommandArg()) -> None:
         if not roles and not clears:
             await operator_stats.finish("干员统计数据还在收集，请稍后再试")
         body = await _stats_body(roles, held, clears, used, label, players)
-        image = await _board_page("终末地 · <em>6★ 干员统计</em>", "全部绑定玩家（不分群）的持有率、持有者平均潜能和高难关卡出场率", body, STATS_FOOT, "Endfield · Operator Stats")
+        image = await _board_page(
+            "终末地 · <em>6★ 干员统计</em>", "全部绑定玩家（不分群）的持有率、持有者平均潜能和高难关卡出场率",
+            body, STATS_FOOT, "Endfield · Operator Stats", cache=True,
+        )
         await UniMessage.image(raw=image).send()
     except MatcherException:
         raise

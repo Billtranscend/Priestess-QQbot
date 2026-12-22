@@ -10,7 +10,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import re
+import time
+from collections import OrderedDict
 from pathlib import Path
+from typing import Any
 
 FONT_DIR = Path(__file__).with_name("fonts")
 
@@ -120,39 +125,98 @@ _READY = """async () => {
     image.addEventListener("load", resolve, { once: true });
     image.addEventListener("error", resolve, { once: true });
   })));
+  return !Array.from(document.images).some(image => image.complete && image.naturalWidth === 0);
 }"""
 
 
-async def wait_ready(page, timeout: float | None = SHOT_TIMEOUT) -> None:
-    """等字体和每张图片加载完（timeout 为毫秒）。
+async def wait_ready(page: Any, timeout: float | None = SHOT_TIMEOUT) -> bool:
+    """等字体和每张图片加载完，返回是否没有坏图（timeout 为毫秒）。
 
     即上游 readiness="resources" 那段脚本去掉 image.decode()：调了它，个别图片的像素会和 networkidle 截出的不同。
     """
     waiter = page.evaluate(_READY)
-    await (waiter if timeout is None else asyncio.wait_for(waiter, timeout / 1000))
+    return await (waiter if timeout is None else asyncio.wait_for(waiter, timeout / 1000))
 
 
-async def screenshot(html: str, width: int, *, height: int = 800, scale: float = PAGE_SCALE, template_path: str | None = None) -> bytes:
-    """整页截图（PNG）：load 之后等字体和图片（wait_ready）就截。
+async def screenshot(
+    html: str, width: int, *, height: int = 800, scale: float = PAGE_SCALE, template_path: str | None = None,
+) -> bytes:
+    """等字体和图片就绪后整页截图（PNG），省去 networkidle 的半秒空等。"""
+    image, _ = await _screenshot(html, width, height, scale, template_path)
+    return image
 
-    不用 networkidle：它要在最后一个请求结束后再空等 500 毫秒，截出的图并无不同。
-    """
+
+async def _screenshot(
+    html: str, width: int, height: int, scale: float, template_path: str | None,
+) -> tuple[bytes, bool]:
+    """截图时一并带回图片是否加载成功，缺图时仍发送本次截图。"""
     from nonebot_plugin_htmlrender import data_source  # 和 html_to_pic 同一个开页函数，render_image_cache 总会换上带缓存的
 
-    async with data_source.get_new_page(scale, viewport={"width": width, "height": height}) as page:
-        await page.goto(template_path or Path.cwd().as_uri())  # file:// 页面才能加载本地字体和图片
+    base = template_path or Path.cwd().as_uri()
+    opener = data_source.get_new_page
+    # 由开页函数提供可选的磁盘缓存，不依赖插件的加载顺序。
+    local = base.startswith("file://") and getattr(opener, "_image_cache", False)
+    # set_content 不清除脚本写入的全局变量。自带的页脚脚本只操作本次文档。
+    if local and re.search(r"<script\b|\son\w+\s*=", html.replace(_TAIL_SWITCH, ""), re.I):
+        local = False
+    options = {"_ef_html": html} if local else {}
+    async with opener(scale, viewport={"width": width, "height": height}, **options) as page:
+        if getattr(page, "_ef_base", None) != base:
+            await page.goto(base)
+            page._ef_base = base
+        if local:
+            html = page._render_html
         await page.set_content(html, wait_until="load")
-        await wait_ready(page)
-        return await page.screenshot(full_page=True, type="png", timeout=SHOT_TIMEOUT)
+        complete = await wait_ready(page)
+        image = await page.screenshot(full_page=True, type="png", timeout=SHOT_TIMEOUT)
+        return image, complete
 
 
-async def render_page(html: str, width: int, *, height: int = 800, scale: float = PAGE_SCALE, quality: int = PAGE_QUALITY, template_path: str | None = None) -> bytes:
-    """截图页面，返回 WebP。
+_CACHE_BYTES = 200 * 1024 * 1024
+_CACHE_TTL = 6 * 3600
+_pages: OrderedDict[bytes, tuple[float, bytes]] = OrderedDict()
 
-    以一张干员卡实测：1x 的 JPEG q85 为 380 KB；这里的设置（1.25x、q65）约 210 KB，而且更清晰。
-    """
-    image = await screenshot(html, width, height=height, scale=scale, template_path=template_path)
-    return await asyncio.to_thread(to_webp, image, quality)
+
+def _remember(key: bytes, webp: bytes) -> None:
+    if len(webp) > _CACHE_BYTES:
+        return
+    now = time.monotonic()
+    # 同时渲染相同页面时，后完成的覆盖同一个键，容量只算一次。
+    _pages[key] = (now + _CACHE_TTL, webp)
+    _pages.move_to_end(key)
+    used = 0
+    for k, (expires, data) in list(_pages.items()):
+        if expires <= now:
+            del _pages[k]
+        else:
+            used += len(data)
+    while used > _CACHE_BYTES:
+        _, (_, oldest) = _pages.popitem(last=False)
+        used -= len(oldest)
+
+
+async def render_page(
+    html: str, width: int, *, height: int = 800, scale: float = PAGE_SCALE, quality: int = PAGE_QUALITY,
+    template_path: str | None = None, cache: bool = False,
+) -> bytes:
+    """截图页面，返回 WebP。只有不含个人信息的公共页面才可开启成品缓存。"""
+    if cache:
+        digest = hashlib.sha256(html.encode())
+        digest.update(repr((width, height, scale, quality, template_path)).encode())
+        key = digest.digest()
+        entry = _pages.get(key)
+        if entry and entry[0] > time.monotonic():
+            from nonebot import logger
+
+            _pages.move_to_end(key)
+            logger.info("EF theme WebP cache hit")
+            return entry[1]
+
+    image, complete = await _screenshot(html, width, height, scale, template_path)
+    webp = await asyncio.to_thread(to_webp, image, quality)
+    if cache and complete:
+        _remember(key, webp)
+    return webp
 
 
 def fonts_css() -> str:
@@ -173,6 +237,10 @@ def head(kicker: str, title: str, subtitle: str = "", code: str = "") -> str:
 
 
 TAIL_RATIO = 1.75  # 页面高度超过宽度的这么多倍时，在 QQ 看图器里会占满手机屏幕
+_TAIL_SWITCH = (
+    "<script>(function(){var t=document.querySelector('.ef-tail');"
+    f"if(t&&document.documentElement.scrollHeight>window.innerWidth*{TAIL_RATIO})t.hidden=false;}})();</script>"
+)
 TAIL_NOTES = (
     "指令必须以 <b>/</b> 开头，全部指令发 <b>/skl帮助</b> 查看",
     "数据随游戏版本自动更新，仅供参考，请以游戏内为准",
@@ -191,8 +259,4 @@ def foot(text: str, mark: str = "PRIESTESS SYSTEM", notes: tuple[str, ...] | lis
         return line
     lines = "".join(f'<div class="ln">{note}</div>' for note in (notes or TAIL_NOTES))
     plate = f'<div class="ef-tail" hidden><div class="k">Notes</div><div class="t">{title}</div>{lines}<span class="wm">ENDFIELD</span></div>'
-    switch = (
-        "<script>(function(){var t=document.querySelector('.ef-tail');"
-        f"if(t&&document.documentElement.scrollHeight>window.innerWidth*{TAIL_RATIO})t.hidden=false;}})();</script>"
-    )
-    return plate + line + switch
+    return plate + line + _TAIL_SWITCH
