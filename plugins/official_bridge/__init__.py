@@ -11,6 +11,7 @@ bot.py 总是加载本插件。各文件分工：
 - bridge.py：OneBot v11 外壳本身，一头转事件，一头转 API 调用
 - idmap.py：OpenID 与编号的对应、群的关联、保存的成员名单
 - relay.py：通过官方机器人为其他 OneBot v11 程序（nonebot-bison）服务
+- connection.py：发往平台接口的请求复用连接
 - identity.py：官方机器人认识谁
 - state.py：以上各文件共用的东西
 
@@ -54,6 +55,7 @@ from nonebot.plugin import PluginMetadata
 from pydantic import ValidationError
 
 from .bridge import Bridge, remember_author
+from .connection import keep_connections
 from .relay import wire
 from .schemas.group_events import GROUP_CHANGES, GroupChange, ProactiveChange, ScopeChange
 from .state import background, bridges, online, config, driver, idmap, relay, strict
@@ -111,6 +113,7 @@ def bridge_for(bot: QQBot) -> Bridge:
 async def _official_connected(bot: AnyBot) -> None:
     if not isinstance(bot, QQBot):
         return
+    await keep_connections(bot.adapter)
     bridge = bridge_for(bot)
     logger.info(f"official bridge: {bot.self_id} connected, serving as OneBot {bridge.bot.self_id}")
     # 这里没有任何代码是针对官方适配器的 bot 写的，取“那个”机器人的代码（get_bot()、不限类型的
