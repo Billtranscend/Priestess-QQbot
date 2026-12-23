@@ -15,7 +15,8 @@ import re
 import sqlite3
 import time
 from collections import OrderedDict, deque
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from ipaddress import ip_address
@@ -59,6 +60,7 @@ CardButton = tuple[str, str] | tuple[str, str, bool]
 # 60 分钟 x 4 次（私聊）略少一点，免得上传慢时越过界限。
 PASSIVE = {GROUP: (3500, 5), C2C: (3500, 4)}
 INLINE_UPLOAD_MAX = 6 * 1024 * 1024  # 更大的文件走分片上传
+UPLOAD_SHARED_WAIT = 15.0  # 秒：几个群共用一次上传时最多等这么久，平常一两秒
 MEDIA_CACHE_SECONDS = 600
 MEDIA_CACHE_BYTES = 64 * 1024 * 1024
 MEDIA_CACHE_ENTRIES = 64
@@ -327,6 +329,16 @@ class _Proactive:
 
 
 @dataclass
+class Burst:
+    """同时推送到几个群的一批消息。"""
+
+    began: float = field(default_factory=time.monotonic)
+    running: int = 0  # 还有几条在发
+    arrived: list[float] = field(default_factory=list)  # 发到了的各条，是开始以后多少秒
+    uploads: int = 0  # 为它们传了几次图
+
+
+@dataclass
 class Inbound:
     kind: str
     openid: str
@@ -507,6 +519,8 @@ class Bridge:
         self._media_cache: OrderedDict[str, tuple[float, bytes]] = OrderedDict()  # 网址 -> (过期时刻, 文件内容)
         self._media_cache_bytes = 0
         self._media_tasks: dict[str, asyncio.Task[bytes | None]] = {}
+        self._uploads: dict[str | bytes, asyncio.Task[str]] = {}  # 正在交给平台、要发到群里的图：网址或内容 -> 那一次上传
+        self._burst = Burst()
         self._members_denied_until = 0.0
         self._members_read_at: dict[str, float] = {}  # 群 OpenID -> 上次排上读它的成员名单的时间
         self._members_lock = asyncio.Lock()  # 一次只读一个群的成员名单
@@ -1141,7 +1155,45 @@ class Bridge:
         finally:
             self._media_tasks.pop(url, None)
 
+    async def _upload_shared(self, openid: str, part: Part) -> tuple[str, bool]:
+        """交上要发到群里的图，返回凭据，和它是不是为别的群交的。
+
+        在哪个群交的图，别的群也能用。同一张图正在推送到几个群时只交一次，各群差不多同一刻收到。
+        回答成员的消息各交各的：人在等，不能让别的群拖住。
+        """
+        key = part.data if part.data is not None else part.url
+        if part.file_type != 1 or not key or _current.get() is not None:
+            return await self._upload(GROUP, openid, part), False
+        if (task := self._uploads.get(key)) is None:
+            task = self._uploads[key] = asyncio.create_task(self._upload(GROUP, openid, part))
+            task.add_done_callback(lambda done: (self._uploads.pop(key, None), done.cancelled() or done.exception()))
+            return await asyncio.shield(task), False  # 这个群不等了，别的群仍要用这次上传
+        done, _ = await asyncio.wait({task}, timeout=UPLOAD_SHARED_WAIT)
+        if done and not task.cancelled() and not task.exception():
+            return task.result(), True
+        return await self._upload(GROUP, openid, part), False  # 那一次没交成，或者卡住了：自己交
+
+    @contextmanager
+    def _in_burst(self, kind: str) -> Iterator[None]:
+        """推送到群里的消息，同时在发的算一批；最后一条发完时记一行，看得出各群是不是差不多同时收到。"""
+        if kind != GROUP or _current.get() is not None:
+            yield
+            return
+        burst = self._burst = self._burst if self._burst.running else Burst()
+        burst.running += 1
+        try:
+            yield
+            burst.arrived.append(time.monotonic() - burst.began)
+        finally:
+            burst.running -= 1
+            if not burst.running and len(burst.arrived) > 1:
+                logger.info(f"official bridge: {len(burst.arrived)} messages pushed to groups together: the first there "
+                            f"after {burst.arrived[0]:.1f} s, the last after {burst.arrived[-1]:.1f} s, "
+                            f"pictures uploaded {burst.uploads} times")
+
     async def _upload(self, kind: str, openid: str, part: Part) -> str:
+        if kind == GROUP and _current.get() is None:
+            self._burst.uploads += 1
         blob, url = part.data, part.url
         if blob is None and url:
             if kind == GROUP and part.file_type == 1 and _public_media_url(url):
@@ -1216,15 +1268,22 @@ class Bridge:
             for name in part.mentions:  # 图片里 @ 不了人：发完由 _mention_later 补上
                 text = text.replace(name, "")
         body: dict[str, Any] = {"msg_type": 0, "content": text.strip() or None}
-        if part.file_type:
-            # 没有文字的图片：API 接受不带文字的图片（它自己的示例就是这样），只为填字段而留的空白
-            # 会在图片下面显示成一个空行。
+        borrowed = False  # 图是为别的群交的
+
+        async def media(own: bool = False) -> Media:
+            nonlocal borrowed
             try:
-                file_info = await self._upload(kind, openid, part)
+                file_info, borrowed = (await self._upload_shared(openid, part) if kind == GROUP and not own
+                                       else (await self._upload(kind, openid, part), False))
             except Exception as e:
                 e.nothing_sent = True  # 文件没交上去，这一段还没有发：调用方可以放心去掉它再发一遍（见 send）
                 raise
-            body.update(msg_type=7, media=Media(file_info=file_info), content=body["content"] or (" " if self.media_needs_text else None))
+            return Media(file_info=file_info)
+
+        if part.file_type:
+            # 没有文字的图片：API 接受不带文字的图片（它自己的示例就是这样），只为填字段而留的空白
+            # 会在图片下面显示成一个空行。
+            body.update(msg_type=7, media=await media(), content=body["content"] or (" " if self.media_needs_text else None))
         quoted = self.ledger.get(part.reply_to) if part.reply_to else None
         reference = (quoted.ref_idx if quoted and quoted.ref_idx else None) or part.quote_ref
         if reference:
@@ -1331,6 +1390,9 @@ class Bridge:
             if getattr(e, "code", None) == URL_REFUSED and retry.get("content"):
                 # 网址会被直接拒收：消息改成不带链接的网址也能看懂。
                 retry["content"] = _URL.sub(lambda m: re.sub(r"^https?://", "", m.group(0)).replace(".", "。"), retry["content"])
+            elif borrowed and isinstance(e, QQActionFailed) and e.code != UNPROMPTED_REFUSED:
+                logger.info(f"official bridge: a picture uploaded for another group was refused ({e.code}); uploading it again")
+                retry["media"] = await media(own=True)
             elif "message_reference" in retry and isinstance(e, QQActionFailed):
                 # 只在平台明确拒绝时才去掉引用重发；超时、网络错误算失败（消息可能已经发出去了，重发会重复）
                 logger.info(f"official bridge: an answer with a quote was refused ({getattr(e, 'code', None) or type(e).__name__}); trying without the quote")
@@ -1354,19 +1416,20 @@ class Bridge:
             self._address(parts, openid)
             if self.mention_markup:
                 parts = self._words_apart(parts)
-        for part in parts:
-            # 上传前就拦下已知不能发的推送。上传或排队期间权限和可回复的消息都可能变化。
-            if kind == GROUP and self._muted(openid) and self._pick_inbound(kind, openid) is None:
-                if not await self._allowed_again(openid):
-                    raise _Muted()
-            try:
-                official_id, ref_idx = await self._post(kind, openid, part)
-            except Exception as e:
-                e.nothing_sent = getattr(e, "nothing_sent", False) and not ids  # 前面的一段已经到了的不算
-                raise
-            if official_id:
-                ids.append(official_id)
-            ref = ref or ref_idx
+        with self._in_burst(kind):
+            for part in parts:
+                # 上传前就拦下已知不能发的推送。上传或排队期间权限和可回复的消息都可能变化。
+                if kind == GROUP and self._muted(openid) and self._pick_inbound(kind, openid) is None:
+                    if not await self._allowed_again(openid):
+                        raise _Muted()
+                try:
+                    official_id, ref_idx = await self._post(kind, openid, part)
+                except Exception as e:
+                    e.nothing_sent = getattr(e, "nothing_sent", False) and not ids  # 前面的一段已经到了的不算
+                    raise
+                if official_id:
+                    ids.append(official_id)
+                ref = ref or ref_idx
         summary: dict[str, Any] = dict(
             time=int(time.time()), message_type="group" if kind == GROUP else "private",
             sender=dict(user_id=self.self_id, nickname=""), message=message, raw_message=str(message),
