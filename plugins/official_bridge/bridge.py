@@ -1219,7 +1219,12 @@ class Bridge:
         if part.file_type:
             # 没有文字的图片：API 接受不带文字的图片（它自己的示例就是这样），只为填字段而留的空白
             # 会在图片下面显示成一个空行。
-            body.update(msg_type=7, media=Media(file_info=await self._upload(kind, openid, part)), content=body["content"] or (" " if self.media_needs_text else None))
+            try:
+                file_info = await self._upload(kind, openid, part)
+            except Exception as e:
+                e.nothing_sent = True  # 文件没交上去，这一段还没有发：调用方可以放心去掉它再发一遍（见 send）
+                raise
+            body.update(msg_type=7, media=Media(file_info=file_info), content=body["content"] or (" " if self.media_needs_text else None))
         quoted = self.ledger.get(part.reply_to) if part.reply_to else None
         reference = (quoted.ref_idx if quoted and quoted.ref_idx else None) or part.quote_ref
         if reference:
@@ -1354,7 +1359,11 @@ class Bridge:
             if kind == GROUP and self._muted(openid) and self._pick_inbound(kind, openid) is None:
                 if not await self._allowed_again(openid):
                     raise _Muted()
-            official_id, ref_idx = await self._post(kind, openid, part)
+            try:
+                official_id, ref_idx = await self._post(kind, openid, part)
+            except Exception as e:
+                e.nothing_sent = getattr(e, "nothing_sent", False) and not ids  # 前面的一段已经到了的不算
+                raise
             if official_id:
                 ids.append(official_id)
             ref = ref or ref_idx

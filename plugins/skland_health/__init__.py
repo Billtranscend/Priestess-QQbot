@@ -1026,8 +1026,22 @@ async def _erase_account(account_id: int, owner_id: int, done: Counter) -> set[i
         return set()
 
 
+async def _forget_locally(numbers: set[str]) -> None:
+    """只在本机的插件（local_plugins）也可能记着成员：有 forget_members 的，请它自己清掉。只看已经加载的，绝不导入。"""
+    for name, plugin in [*sys.modules.items()]:
+        if name.startswith("local_plugins.") and name.count(".") == 1 and hasattr(plugin, "forget_members"):
+            try:
+                await plugin.forget_members(numbers)
+            except MatcherException:
+                raise
+            except Exception as e:
+                logger.warning(f"Skland blocked: a local plugin still knows them ({type(e).__name__})")
+
+
 async def _forget_on_boards(numbers: set[str], ark_roles: set[int]) -> int:
-    """清除方舟练度快照、回响榜和配装记录，只把后两项计入榜单份数。"""
+    """清除方舟练度快照、回响榜和配装记录，只把后两项计入榜单份数；本机的插件记着的也清掉。"""
+    if numbers:
+        await _forget_locally({str(number) for number in numbers})
     wiki = sys.modules.get("plugins.arknights_wiki.services")
     if wiki is not None and ark_roles:
         try:

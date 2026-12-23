@@ -51,12 +51,12 @@ from nonebot.adapters.qq import Bot as QQBot
 from nonebot.adapters.qq import event as qe
 from nonebot.adapters.qq.models import Dispatch, InvalidSession, Payload, ShardUrlGetReturn
 from nonebot.drivers import WebSocket
-from nonebot.exception import WebSocketClosed
+from nonebot.exception import MatcherException, WebSocketClosed
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
 from pydantic import ValidationError
 
-from .bridge import Bridge, remember_author
+from .bridge import BOT_STATE_ASKED, Bridge, remember_author
 from .connection import keep_connections
 from .relay import wire
 from .schemas.group_events import GROUP_CHANGES, GroupChange, ProactiveChange, ScopeChange
@@ -97,6 +97,23 @@ def numbers_named(name: str) -> set[str]:
 def unprompted_groups() -> set[int]:
     """没拒收过主动消息的活跃群的群号（开着主动发言，或还没主动发过言）：发公告时只发这些群。不联网、不写库。"""
     return {row["gid"] for row in idmap.groups() if not row["muted_at"]}
+
+
+async def takes_unprompted(group_id: int, fresh: float = BOT_STATE_ASKED) -> bool | None:
+    """这个群现在让不让机器人主动发言，查不到是 None。给插件用的：成员发指令时看一眼开关。
+
+    同一个群 fresh 秒内只问一次平台；默认很短，群主刚打开，再发一次指令就认得出来。
+    """
+    bridge = next((b for qq_id, b in bridges.items() if qq_id in online), None)
+    if bridge is None:
+        return None
+    try:
+        return await bridge.takes_unprompted(bridge._group(group_id), fresh)
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"official bridge: whether a group takes unprompted messages is unknown ({type(e).__name__})")
+        return None
 
 
 def bridge_for(bot: QQBot) -> Bridge:

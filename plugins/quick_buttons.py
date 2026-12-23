@@ -15,6 +15,7 @@
 菜单由这里统一撤回（`_track_menus`）：按钮消息，以及带 recall_text=True 在群里发的文字菜单
 （`send_menu`，fallback 的文字也走它）。提问的人发出了其中一条指令（做出了选择），回答发出后就撤回；
 群里没人理会的，MENU_IDLE_SECONDS 后撤回，没等到就停机的停机时撤回。
+下面带着按钮的答复（“办好了”之类）用 stay=True：没人点就一直留着，点了、换来新的一条才撤回。
 调用方不用自己记。每撤回一个菜单记一行日志（会话类别和原因），供统计。
 
 在私聊里，同一个机器人还可以在消息下方放推荐指令，每条显示的就是点一下发出的文字
@@ -38,7 +39,8 @@ from nonebot.adapters import Bot as AnyBot
 from nonebot.adapters import Event
 from nonebot.matcher import current_bot, current_event
 
-Button = tuple[str, str]  # 按钮上的文字，点一下发送的指令
+# 按钮上的文字，点一下发送的指令；第三项写 False 时不发送，只填进输入框，由成员接着写完
+Button = tuple[str, str] | tuple[str, str, bool]
 Rows = list[list[Button]]
 PAGE_LABEL = "第{}页"
 PREVIOUS_PAGE = "上一页"
@@ -73,7 +75,7 @@ def rows_fit(buttons: list[Button]) -> Rows:
     rows: Rows = []
     for button in buttons:
         row = rows[-1] if rows else None
-        if row is not None and len(row) < PER_ROW and max(len(label) for label, _ in [*row, button]) <= LABEL_FITS[len(row) + 1]:
+        if row is not None and len(row) < PER_ROW and max(len(b[0]) for b in [*row, button]) <= LABEL_FITS[len(row) + 1]:
             row.append(button)
         else:
             rows.append([button])
@@ -100,7 +102,7 @@ def _spaced(text: str) -> str:
 
 def _commands_in(rows: Rows) -> list[str]:
     """各按钮发出的指令，按顺序、去掉重复。"""
-    return [command for command in dict.fromkeys(_spaced(command) for row in rows for _, command in row) if command]
+    return [command for command in dict.fromkeys(_spaced(button[1]) for row in rows for button in row) if command]
 
 
 def _answered() -> tuple[AnyBot, Event] | None:
@@ -111,7 +113,8 @@ def _answered() -> tuple[AnyBot, Event] | None:
         return None
 
 
-async def send_buttons(title: str | list[str], rows: Rows, *, fallback: str = "", recall_text: bool = False) -> bool:
+async def send_buttons(title: str | list[str], rows: Rows, *, fallback: str = "", recall_text: bool = False,
+                       stay: bool = False) -> bool:
     """向正在回复的会话发送 `title`，下面挂上按钮。什么都没发出时返回 False。
 
     按钮要分几条消息时，`title` 可以是每条消息各自的文字（条数与 pages_of(rows) 相同），
@@ -120,19 +123,21 @@ async def send_buttons(title: str | list[str], rows: Rows, *, fallback: str = ""
     `fallback` 是按钮发不出时（放不下，或被平台拒收）代替调用方自己的文字菜单发出的文字（见 send_menu），
     发出了也返回 True，发送失败照常抛出；没有 fallback 时什么都不补发。
     `recall_text=True`：fallback 的文字在群里按菜单撤回。
+    `stay=True`：这是答复，不是等人选的菜单：不到时撤回，提问的人点了其中一个按钮才撤回。
     """
-    if await _send_cards(title, rows):
+    if await _send_cards(title, rows, stay):
         return True
     return bool(fallback) and await send_menu(fallback, _commands_in(rows), recall_text=recall_text)
 
 
-async def _send_cards(title: str | list[str], rows: Rows) -> bool:
+async def _send_cards(title: str | list[str], rows: Rows, stay: bool = False) -> bool:
     """发按钮消息（规则见 send_buttons）；一条都没发出时返回 False。"""
     pages, answered = pages_of(rows), _answered()
     if pages is None or answered is None:
         return False
     bot, event = answered
     group_id, user_id = getattr(event, "group_id", None), getattr(event, "user_id", None)
+    kept = {"stay": True} if stay else {}
     for number, page in enumerate(pages, 1):
         if isinstance(title, list):
             text = title[number - 1] if len(title) == len(pages) else title[0]
@@ -140,7 +145,7 @@ async def _send_cards(title: str | list[str], rows: Rows) -> bool:
             text = title if len(pages) == 1 else f"{title}（{number}/{len(pages)}）"
         buttons = [[list(button) for button in row] for row in page]
         try:
-            await bot.call_api("send_card", group_id=group_id, user_id=user_id, text=text, rows=buttons)
+            await bot.call_api("send_card", group_id=group_id, user_id=user_id, text=text, rows=buttons, **kept)
         except Exception as e:  # 按钮只是附加的：由纯文字代替
             out = number - 1
             rest = f"{out} of {len(pages)} messages of them went out" if out else "the plain text is used"
@@ -249,7 +254,8 @@ async def _track_menus(bot, exception: Exception | None, api: str, data: dict, r
     """所有插件的菜单都在这里管：回答成员消息时发出的记下来；之后提问的人发出了其中某条指令
     （做出了选择），回答它的第一条消息发出后就撤回那个菜单（别人发了不撤：可能是他自己打的同一条指令）。
     群里没人理会的，MENU_IDLE_SECONDS 后撤回。不是在回答成员的消息（如进群欢迎）时发的按钮留着；
-    调用时带 keep=True 的按钮消息（说明性的回复，下面附上要发的指令）也留着，不算菜单。
+    调用时带 keep=True 的按钮消息（说明性的回复，下面附上要发的指令）也留着，不算菜单；
+    带 stay=True 的不计时，只在提问的人点了其中一个按钮后撤回。
     文字菜单由 send_menu 交来（_text_menu）：带 recall_text=True 在群里发的。"""
     event = current_event.get(None)
     if exception is not None or not api.startswith("send_") or getattr(event, "post_type", None) != "message":
@@ -273,7 +279,7 @@ async def _track_menus(bot, exception: Exception | None, api: str, data: dict, r
             menus.append(menu)
         menu.ids.append(message_id)
         menu.commands |= offered
-        if chat[0] == "group":
+        if chat[0] == "group" and not data.get("stay"):
             _waiting[message_id] = bot, menu
             task = asyncio.create_task(_recall_when_idle(bot, message_id))
             _timers.add(task)

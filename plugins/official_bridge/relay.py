@@ -148,8 +148,20 @@ async def _send_step(bridge: Bridge, step: bison_steps.Step, group_id: Any, user
     return await _card(bridge, group_id=group_id, user_id=user_id, text=text, rows=rows)
 
 
+def _chat(action: str, params: dict[str, Any]) -> int | None:
+    """对方这次往哪个群里发；私聊是 None。"""
+    private = "private" in action or params.get("message_type") == "private"
+    return None if private else int(params.get("group_id") or 0) or None
+
+
 class Relay:
+    """本机的插件可以接手对方的一部分活：taken_over(群号) 为真的聊天（None 是私聊），成员的消息不再转给对方，
+    对方往那里发的也不送达、只当发出去了。listeners 里的函数在对方每次往群里发消息时先得知：(群号, 消息)。"""
+
+    taken_over: Callable[[int | None], bool] = staticmethod(lambda group_id: False)
+
     def __init__(self, clients: list[dict[str, Any]], bridge: Callable[[], Bridge | None]) -> None:
+        self.listeners: list[Callable[[int, Any], None]] = []
         self.clients = [c for c in clients if c.get("url")]
         self._bridge = bridge
         self._tasks: list[asyncio.Task] = []
@@ -178,6 +190,8 @@ class Relay:
     def forward(self, payload: dict[str, Any], event: Any = None) -> None:
         if not_forwarded(event):
             logger.info("official bridge relay: an /echo not forwarded")
+            return
+        if isinstance(event, MessageEvent) and self._is_taken_over(getattr(event, "group_id", None)):
             return
         if adds_subscription(event):
             self._spawn(self._forward_if_pushable(payload, event))
@@ -285,6 +299,21 @@ class Relay:
             return None
         return await _send_step(bridge, step, group_id, user_id)
 
+    def _is_taken_over(self, group_id: int | None) -> bool:
+        """插件答不上来就当没接手：成员的每一条消息都要先过这里，不能因为它出错，谁都收不到。"""
+        try:
+            return self.taken_over(group_id)
+        except Exception as e:
+            logger.warning(f"official bridge relay: whether a chat is taken over is unknown ({type(e).__name__})")
+            return False
+
+    def _tell_listeners(self, group_id: int, message: Any) -> None:
+        for listener in self.listeners:
+            try:
+                listener(group_id, message)
+            except Exception as e:  # 只是旁听，不能妨碍这一条照常发出去
+                logger.warning(f"official bridge relay: a listener failed ({type(e).__name__})")
+
     async def _answer(self, socket: Any, frame: dict[str, Any]) -> None:
         bridge = self._bridge()
         action, echo = str(frame.get("action") or ""), frame.get("echo")
@@ -293,6 +322,13 @@ class Relay:
             if bridge is None:
                 raise ActionFailed(status="failed", retcode=1400, msg="the official bot is not connected", wording="官方机器人未连接")
             params = frame.get("params") or {}
+            if action.startswith("send_"):
+                if group_id := _chat(action, params):
+                    self._tell_listeners(group_id, params.get("message"))
+                if self._is_taken_over(group_id):
+                    taken = {"status": "ok", "retcode": 0, "data": {"message_id": 0}, "echo": echo}
+                    await self._send(socket, _frame(taken))
+                    return
             asked_for = action
             action, params = first_picture_only(action, params)
             if action != asked_for:

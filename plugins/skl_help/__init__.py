@@ -22,6 +22,7 @@ from functools import lru_cache
 
 from nonebot import get_driver, logger, on_command
 from nonebot.adapters import Message
+from nonebot.matcher import current_event
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
 from nonebot_plugin_alconna import UniMessage
@@ -88,7 +89,7 @@ async def _schedule_render() -> None:
     task.add_done_callback(_tasks.discard)
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
 def _guide(page: str) -> help_guide.Guide:
     return help_guide.parse(page)
 
@@ -97,8 +98,9 @@ def in_words(asked: str) -> tuple[str, list[tuple[str, str]]] | None:
     """代替图片要说的文字，以及挂在下面的按钮；该发图片（或页面读不了）时返回 None。"""
     if asked.strip() in help_guide.PICTURE_WORDS:
         return None
+    group_id = getattr(current_event.get(None), "group_id", None)
     try:
-        page = help_render.page(**help_render.settings(driver.config))
+        page = help_render.page(**help_render.settings(driver.config, group_id))
         return help_guide.answer(_guide(page), asked)
     except Exception as e:  # 还有图片可以发
         logger.warning(f"Skland help in words not built, the image is sent: {type(e).__name__}: {e}")

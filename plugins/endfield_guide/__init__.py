@@ -39,7 +39,7 @@ from nonebot.params import Command, CommandArg
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
 
-from plugins.quick_buttons import Rows, rows_of, send_buttons
+from plugins.quick_buttons import Rows, rows_fit, rows_of, send_buttons
 from plugins.strict_command import strict
 
 require("nonebot_plugin_apscheduler")
@@ -194,6 +194,12 @@ def _current_week(endgame: dict) -> tuple[dict, dict] | None:
             if start and end and start <= now < end:
                 return season, week
     return None
+
+
+def _week_groups(endgame: dict) -> list[dict]:
+    """本期战争回响的各关；没有开放中的轮换时是空的。"""
+    current = _current_week(endgame)
+    return [endgame["tower"][g] for g in current[1]["groups"] if g in endgame["tower"]] if current else []
 
 
 def _stage_groups(endgame: dict) -> list[dict]:
@@ -371,7 +377,7 @@ async def _() -> None:
 
     await _send_page(rotation, build, "\n".join(lines))
     # 无文字兜底：图的页脚已写明 /回响竞速 和 /回响敌人
-    await send_buttons("**战争回响** 本期关卡", [[(name, f"/回响竞速 {name}") for name in names[:5]], [("本周竞速榜", "/回响竞速"), ("机制和敌人", "/回响敌人")]])
+    await send_buttons("**战争回响**", [[("本周竞速榜", "/回响竞速"), ("机制和敌人", "/回响敌人")]])
 
 
 def _monument_text(endgame: dict) -> str:
@@ -417,11 +423,8 @@ async def _(arg: Message = CommandArg()) -> None:
         return stages.series_html(ef_theme, series, art, icons, time.time(), _version(), marked)
 
     await _send_page(monument_list, page, f"影拓丰碑【{series['name']}】（按游戏内顺序）：{_numbered(series)}")
-    rows = [[("本群竞速榜", f"/丰碑竞速 {series['name']}"), ("机制和敌人", f"/敌人 {series['name']}")]]
-    if stages.tiered(series):  # 每关有八级，各给一个按钮直接看它的机制和敌人
-        rows += rows_of([(g["name"], f"/敌人 {series['name']} {g['no']}") for g in series["groups"]])  # 关卡名可能也是领袖敌人的名字
     # 无文字兜底：图的页脚已写明 /丰碑竞速 丰碑名 和 /敌人 丰碑名（或关卡名）
-    await send_buttons(f"**{series['name']}**", rows)
+    await send_buttons(f"**{series['name']}**", [[("本群竞速榜", f"/丰碑竞速 {series['name']}"), ("机制和敌人", f"/敌人 {series['name']}")]])
 
 
 @enemy.handle()
@@ -680,6 +683,8 @@ async def _speed_card(data, pool, names, group, difficulty, requester, limit) ->
     return f'<div class="ef-sec">{header}<table>{"".join(rows)}</table></div>'
 
 
+SPEED_TITLE = "**竞速榜**"
+SPEED_STAGES = "**竞速榜** 点关卡名看它的完整排名"
 SPEED_MENU = (
     "竞速榜 · 请选择要查询的榜单\n"
     "\n① 回响竞速（战争回响 · 残酷）\n"
@@ -720,6 +725,19 @@ def _monument_menu(endgame: dict) -> str:
     return "\n".join(lines)
 
 
+def _same_board(endgame: dict, group: dict) -> list[dict]:
+    """和这一关同在一张榜上的各关：整个丰碑，或本期的战争回响（以往的轮换没有榜，只有它自己）。"""
+    boards = [_week_groups(endgame), *(series["groups"] for series in endgame.get("monument", []))]
+    return next((board for board in boards if group in board), [group])
+
+
+def _stage_buttons(board: list[dict], difficulty: str | None) -> Rows:
+    """每关一个按钮，点了看它的完整排名。"""
+    return rows_fit([
+        (group["name"], " ".join(filter(None, (f"/{_speed_kind(group)}", group["name"], difficulty)))) for group in board
+    ])
+
+
 async def _send_speed(bot: Bot, event: MessageEvent, matcher, groups: list[dict], difficulty: str | None, title: str, subtitle: str) -> None:
     try:
         pool, names = await _member_pool(bot, event)
@@ -737,14 +755,22 @@ async def _send_speed(bot: Bot, event: MessageEvent, matcher, groups: list[dict]
     except Exception as e:
         logger.warning(f"Speed board failed: {type(e).__name__}: {e}")
         await matcher.finish("竞速榜生成失败，请稍后再试")
+    # 正在看单关时列同一张榜上的其他关：点过的菜单会撤回，不列的话想看下一关得重新发指令
+    board = groups if len(groups) > 1 else [g for g in _same_board(_endgame(), groups[0]) if g != groups[0]]
     # 无文字兜底：结果页后面不另发消息，按钮发不出就算了
-    await send_buttons("**竞速榜**", [[("更新我的记录", "/竞速更新"), ("其他榜单", "/竞速榜")]])
+    await send_buttons(
+        SPEED_STAGES if board else SPEED_TITLE,
+        [*_stage_buttons(board, difficulty), [("更新我的记录", "/竞速更新"), ("其他榜单", "/竞速榜")]],
+    )
+
+
+def _speed_kind(group: dict) -> str:
+    return "回响竞速" if group["mode"] == "战争回响" else "丰碑竞速"
 
 
 def _single_title(group: dict) -> tuple[str, str]:
-    kind = "回响竞速" if group["mode"] == "战争回响" else "丰碑竞速"
     series = f"【{escape(group['series'])}】" if group.get("series") else ""
-    return f"{kind} · <em>{escape(group['name'])}</em>", f"{series}本群群友最快通关用时排名"
+    return f"{_speed_kind(group)} · <em>{escape(group['name'])}</em>", f"{series}本群群友最快通关用时排名"
 
 
 @speed_board.handle()
@@ -776,10 +802,9 @@ async def _(bot: Bot, event: MessageEvent, arg: Message = CommandArg()) -> None:
     query, difficulty = _parse_board_args(arg)
     endgame = _endgame()
     if not query:
-        current = _current_week(endgame)
-        if not current:
+        groups = _week_groups(endgame)
+        if not groups:
             await echo_speed.finish("当前没有开放中的战争回响轮换，请发 /回响竞速 关卡名")
-        groups = [endgame["tower"][g] for g in current[1]["groups"] if g in endgame["tower"]]
         await _send_speed(
             bot, event, echo_speed, groups, difficulty,
             "回响竞速 · <em>本周战争回响</em>", "本群群友最快通关用时（每关前 5 名，单关完整榜发 /回响竞速 关卡名）",
