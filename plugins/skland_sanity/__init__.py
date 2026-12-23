@@ -13,10 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 require("plugins.skland")
 require("nonebot_plugin_orm")
-require("nonebot_plugin_user")
 
 from nonebot_plugin_orm import get_session
 
+from plugins.members import owner_id_of
 from plugins.skland.api import BAD_ANSWER, SklandAPI
 from plugins.skland.db_handler import keep_tokens
 from plugins.skland.errors import RequestException, SklandException
@@ -24,7 +24,7 @@ from plugins.skland.model import Character, SkUser
 from plugins.skland.replies import NOT_BOUND, reason
 from plugins.skland.schemas.account import CRED
 from plugins.skland.services.auth import refresh_credentials
-from plugins.skland_roles import default_role, owner_id_of
+from plugins.skland_roles import default_role
 from plugins.strict_command import strict
 
 __plugin_meta__ = PluginMetadata(

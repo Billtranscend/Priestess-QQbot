@@ -3,16 +3,12 @@
 账号下每个明日方舟、终末地角色都超过 DAYS 天没登录游戏，每周体检就解绑这个账号并清除它的记录，不留备份。
 最后登录时间：明日方舟看 player/info 的 status.lastOnlineTs，终末地看角色卡片的 base.lastLoginTime（都是秒）。
 用机器人不算登录；每晚签到也不会改这两个时间。最近 DAYS 天里有官方抽卡记录的角色一定登录过，不用再问。
-FROM 之前的体检只数人数、不删。
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-
 DAYS = 14
 DAY = 86400
-FROM = datetime(2026, 12, 7, tzinfo=timezone(timedelta(hours=8))).timestamp()  # 北京时间 12-07 零点起才真的清除
 INACTIVE, ACTIVE, UNCLEAR = "inactive", "active", "unclear"
 
 

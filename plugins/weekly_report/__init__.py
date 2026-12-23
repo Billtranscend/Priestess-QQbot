@@ -19,7 +19,6 @@ from nonebot.plugin import PluginMetadata
 
 from plugins.strict_command import strict
 
-require("nonebot_plugin_htmlrender")
 require("plugins.endfield_wiki")
 require("plugins.endfield_guide")
 

@@ -18,7 +18,7 @@ class SkUser(Model):
     __tablename__ = "skland_user"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    owner_id: Mapped[int] = mapped_column(index=True)  # nonebot-plugin-user 的成员编号
+    owner_id: Mapped[int] = mapped_column(index=True)  # 成员编号（plugins/members）
     access_token: Mapped[str | None] = mapped_column(Text, nullable=True)  # 重新登录、查抽卡记录都要用
     cred: Mapped[str] = mapped_column(Text)
     cred_token: Mapped[str] = mapped_column(Text)  # 约 40 分钟失效，用 cred 续期

@@ -25,8 +25,8 @@ from nonebot.adapters import Message
 from nonebot.matcher import current_event
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
-from nonebot_plugin_alconna import UniMessage
 
+from plugins import answers
 from plugins.quick_buttons import pages_of, rows_fit, send_buttons
 from plugins.strict_command import strict
 
@@ -42,7 +42,7 @@ __plugin_meta__ = PluginMetadata(
 
 driver = get_driver()
 
-STARTUP_DELAY = 20  # 秒：等启动时的其他工作先做完（htmlrender 可能在这时装浏览器）
+STARTUP_DELAY = 20  # 秒：等启动时的其他工作先做完
 RETRY_AFTER = 300  # 渲染失败后隔多少秒再试（每次尝试都要启动一个浏览器）
 
 skl_help = on_command("skl帮助", aliases={"skd帮助", "森空岛帮助", "帮助", "help"}, rule=strict, priority=5, block=True)
@@ -134,4 +134,4 @@ async def say_help(asked: str) -> None:
             image = help_render.IMAGE.read_bytes()  # 有旧图总比没有强
         except OSError:
             await skl_help.finish("帮助图暂时不可用，请联系管理员")
-    await UniMessage.image(raw=image).send()
+    await answers.send(image)

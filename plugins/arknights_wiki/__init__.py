@@ -6,7 +6,6 @@ from nonebot import require
 
 require("plugins.skland")
 require("nonebot_plugin_apscheduler")
-require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_localstore")
 
 from . import commands

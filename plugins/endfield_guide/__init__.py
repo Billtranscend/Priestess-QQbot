@@ -43,16 +43,14 @@ from plugins.quick_buttons import Rows, rows_fit, rows_of, send_buttons
 from plugins.strict_command import strict
 
 require("nonebot_plugin_apscheduler")
-require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_localstore")
 require("plugins.skland")
 require("plugins.endfield_wiki")
 
 import nonebot_plugin_localstore as store
-from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
 
-from plugins import ef_theme
+from plugins import answers, ef_theme
 from plugins import endfield_wiki as wiki
 from plugins.endfield_wiki import data as wiki_data
 from plugins.endfield_wiki.lookup import MAX_NAME, normalize, to_pinyin
@@ -273,7 +271,7 @@ async def _send_page(matcher, build, fallback: str) -> None:
         image = await ef_theme.render_page(
             await build(), stages.WIDTH, height=300, template_path=wiki.DATA_DIR.as_uri(), cache=True,
         )
-        await UniMessage.image(raw=image).send()
+        await answers.send(image)
     except MatcherException:
         raise
     except Exception as e:
@@ -749,7 +747,7 @@ async def _send_speed(bot: Bot, event: MessageEvent, matcher, groups: list[dict]
             diff = difficulty if difficulty and any(s["difficulty"] == difficulty for s in g["stages"]) else _top_difficulty(g)
             cards.append(await _speed_card(data, pool, names, g, diff, requester, limit))
         image = await _board_page(title, subtitle, "".join(cards))
-        await UniMessage.image(raw=image).send()
+        await answers.send(image)
     except MatcherException:
         raise
     except Exception as e:
@@ -930,7 +928,7 @@ async def _(arg: Message = CommandArg()) -> None:
             "终末地 · <em>6★ 干员统计</em>", "全部绑定玩家（不分群）的持有率、持有者平均潜能和高难关卡出场率",
             body, STATS_FOOT, "Endfield · Operator Stats", cache=True,
         )
-        await UniMessage.image(raw=image).send()
+        await answers.send(image)
     except MatcherException:
         raise
     except Exception as e:

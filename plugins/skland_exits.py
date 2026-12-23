@@ -23,8 +23,9 @@ EXITS_FILE = ROOT / "data" / "skland_health" / "exits.json"
 EXITS_MAX = 3
 PROBE_SECONDS = 5
 ANSWER_SECONDS = 60  # 一次请求从发出到收完的上限：httpx 的超时只管每次读，对方一点一点地发就永远等不完，整轮签到跟着卡住
-# 签到和预刷新每个出口 20 个 worker，战争回响 10 个，还要给成员指令留余量。
-LIMITS = httpx.Limits(max_connections=40, max_keepalive_connections=10, keepalive_expiry=5)
+# 总数不设上限：各项采集自己限着同时几个。设了的话，刚分到连接就被取消的请求会让 httpcore 把那个连接永远当成占着，
+# 占满以后谁都等不到连接，只有重启才好。
+LIMITS = httpx.Limits(max_connections=None, max_keepalive_connections=10, keepalive_expiry=5)
 MAX_POOLS = 32  # 换出口或导入外部抽卡链接不能一直留下旧客户端。
 # 森空岛的防火墙按来源地址统计发往 /api/v1 的全部请求，刷新不单独计：每分钟 347 个持续一分钟未遇拦截，
 # 一分钟内的第 353 个被拦。余下的每分钟约 50 个留给成员自己的指令：最忙的一分钟也只有几条指令。

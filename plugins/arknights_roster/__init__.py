@@ -26,16 +26,13 @@ from nonebot.rule import Rule
 from nonebot.typing import T_State
 
 require("plugins.skland")
-require("nonebot_plugin_htmlrender")
-require("nonebot_plugin_user")
 require("nonebot_plugin_orm")
 
-from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_orm import async_scoped_session
-from nonebot_plugin_user import UserSession, get_user
 
-from plugins import ark_theme, ef_theme
+from plugins import answers, ark_theme, ef_theme
 from plugins.ark_tables import OperatorCatalog, OperatorCatalogEntry, gacha_table_data
+from plugins.members import MemberId, member_id
 from plugins.open_box import NO_OPERATORS, PAGE, CardRequest, page_of
 from plugins.skland.api import SklandAPI
 from plugins.skland.db_handler import keep_tokens
@@ -295,7 +292,7 @@ async def _load_card(
         if rescan := rescan_text(e, own=own):
             await open_box.finish(rescan)
         if not home and isinstance(e, SklandException):
-            await UniMessage.text(request_failed(e)).send(at_sender=True)
+            await answers.send(request_failed(e), at_sender=True)
             return None
         logger.warning(f"Arknights roster request failed: {type(e).__name__}")
         await open_box.finish(CARD_FAILED if home else operators.OPERATORS_FAILED)
@@ -324,7 +321,7 @@ async def _send_page(
         found = list_operators(catalog, card, query)
         if not found:
             message = NO_OPERATORS.format(len(card.chars), query.summary)
-            await UniMessage.text(message).finish(at_sender=own, reply_to=not own)
+            await answers.finish(message, at_sender=own, reply_to=not own)
         cards, number, total = page_of(found, request.page, operators.OPERATORS_PER_PAGE)
         await _prepare_avatars(cards, card if request.home else None)
         if request.home:
@@ -334,38 +331,37 @@ async def _send_page(
                 card.status.name, query.summary, cards, count=len(found), number=number, total=total,
             )
         image = await ef_theme.render_page(html, WIDTH, height=1, scale=operators.SCALE, quality=operators.QUALITY)
-        await UniMessage.image(raw=image).send(at_sender=own, reply_to=not own)
+        await answers.send(image, at_sender=own, reply_to=not own)
     except MatcherException:
         raise
     except Exception as e:
         logger.warning(f"Arknights operator page failed: {type(e).__name__}")
         message = CARD_FAILED if request.home else operators.OPERATORS_FAILED
-        await UniMessage.text(message).send(at_sender=own, reply_to=not own)
+        await answers.send(message, at_sender=own, reply_to=not own)
         return
     await operators.BOX.offer(request, number, total, own)
 
 
 @open_box.handle()
 async def handle_roster(
-    event: MessageEvent, user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg(),
+    event: MessageEvent, owner: MemberId, session: async_scoped_session, arg: Message = CommandArg(),
 ) -> None:
     request = operators.BOX.request(event.message, arg)
     if request is None:
-        await UniMessage.text(CODE_EXPIRED).finish(at_sender=True)
+        await answers.finish(CODE_EXPIRED, at_sender=True)
     if request.platform_id is None and typed_mention(arg):
-        await UniMessage.text(MENTION_NOT_SEEN).finish(at_sender=True)
+        await answers.finish(MENTION_NOT_SEEN, at_sender=True)
     try:
         catalog = gacha_table_data.operator_catalog
         if not catalog.entries:
             catalog = gacha_table_data.load_operator_catalog()
         query = read_query(catalog, request.words)
     except (RequestException, ValueError) as e:
-        await UniMessage.text(str(e)).finish(at_sender=True)
+        await answers.finish(str(e), at_sender=True)
 
-    owner = user_session.user_id
-    target = (await get_user(user_session.platform, request.platform_id)).id if request.platform_id else owner
+    target = await member_id(request.platform_id) if request.platform_id else owner
     own = target == owner
-    selected = await check_user_character(target, user_session, session, app_code="arknights", role_index=request.role)
+    selected = await check_user_character(target, owner, session, app_code="arknights", role_index=request.role)
     if selected is None:
         return
     card = await _load_card(selected, session, request.home, own)

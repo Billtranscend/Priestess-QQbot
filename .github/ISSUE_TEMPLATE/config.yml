@@ -3,6 +3,6 @@ contact_links:
   - name: B 站等动态订阅推送
     url: https://github.com/MountainDash/nonebot-bison/issues
     about: 订阅推送由 nonebot-bison 提供，不在这个仓库里。
-  - name: QQ 开放平台的注册、审核和权限
+  - name: QQ 开放平台的注册和设置
     url: https://q.qq.com/
-    about: 机器人的注册、上线审核、IP 白名单和 markdown 等权限都在 QQ 开放平台办理，以平台的说明为准。
+    about: 机器人的注册、使用范围和 IP 白名单都在 QQ 开放平台办理，以平台的说明为准。

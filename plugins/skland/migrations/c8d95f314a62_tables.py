@@ -18,7 +18,7 @@ PACKAGE_REVISIONS = (  # 旧包在这之前的迁移，按先后
 TOO_OLD = """\
 数据库里已经有森空岛的表，但迁移的版本不到 nonebot-plugin-skland 0.7.4，没有改动它。先用 0.7.4 升级数据库，再启动机器人：
   .venv/bin/pip install nonebot-plugin-skland==0.7.4
-  .venv/bin/python -c "import nonebot; nonebot.init(localstore_use_cwd=True); \
+  .venv/bin/python -c "import nonebot; nonebot.init(driver='~none', localstore_use_cwd=True); \
 nonebot.require('nonebot_plugin_skland'); from nonebot_plugin_orm.__main__ import main; main(['upgrade'])\""""
 NO_WAY_BACK = "森空岛的表没有更早的样子可以退回：退这一步就是删掉所有成员的账号、角色和抽卡记录，这里不做。"
 

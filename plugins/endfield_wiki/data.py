@@ -5,6 +5,9 @@
 
 关卡敌人还需要数据表旁边的场景文件：刷怪配置（spawner）说明一关会刷出哪些敌人变体、
 它们出生时带哪些 buff；buff 文件则说明这些 buff 对敌人属性的影响。
+
+技能数值、后勤技能和敌人加成怎么算、怎么写，照 AKEData 网站的代码改写成 Python
+（https://github.com/NagiYume/AKEDatabase，AGPL-3.0，见 THIRD_PARTY_NOTICES）。
 """
 
 from __future__ import annotations
@@ -12,12 +15,14 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import math
 import operator
 import re
 import shutil
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -82,7 +87,9 @@ TABLES = (
     "ActivityWeeklyTaskTable",
     "ActivityWeeklyTaskMileStoneTable",
 )
-INDEX_SCHEMA = 32  # 索引结构变化时加一以强制重建（32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
+INDEX_SCHEMA = 33  # 索引结构变化时加一以强制重建（33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
+ENDMIN = "chr_9000_endmin"  # 管理员的公用条目，游戏现在的文字和数值在这里
+ENDMIN_BY_GENDER = ("chr_0002_endminm", "chr_0003_endminf")
 EXTRA_GOAL_FILES = ("GameplayConfig/SubGameInstanceDataTable.json", "GameplayConfig/ScriptTaskExtraInfoTable.json")
 # 卡池表的 `type` -> 游戏卡池页的 pool_type。新手 (1) 和 常驻 (2) 没有 UP，不收录。
 CHAR_POOL_TYPES = {0: "special", 3: "extra", 4: "rerun"}
@@ -586,6 +593,7 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
             if tname not in talents or info.get("level", 0) >= talents[tname]["level"]:
                 talents[tname] = {
                     "level": info.get("level", 0),
+                    "index": info.get("index", 0),
                     "name": tname,
                     "desc": rich_to_html(fill_placeholders(text(effect.get("desc")), effect_values(effect))),
                 }
@@ -614,12 +622,19 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
             "department": char.get("department", ""),
             "stats": stats,
             "skills": skill_rows,
-            "talents": sorted(talents.values(), key=lambda t: t["name"]),
+            "talents": sorted(talents.values(), key=lambda t: t["index"]),
             "potentials": potential_rows,
             "logistics": logistics(cid),
             "signature_weapon": signature.get(cid),
             "recommended": [w for w in recommend.get(cid, {}).get("weaponIds1", [])],
         }
+
+    if current := operators.get(ENDMIN):  # 男、女两个条目里是旧文字，天赋的数值也是空的
+        for cid in ENDMIN_BY_GENDER:
+            if own := operators.get(cid):
+                own["talents"] = current["talents"]
+                for skill, shown in zip(own["skills"], current["skills"]):
+                    skill["desc"] = shown["desc"]
 
     owner_of = {wid: cid for cid, wid in signature.items() if not cid.startswith("chr_9000")}
     weapons: dict[str, dict] = {}
@@ -914,13 +929,14 @@ def buff_effects(buff: dict, blackboard: list | None, attr_ids: dict[str, int], 
     return modifiers, overrides
 
 
-# modifierType -> 运算，按 AKEData 网站应用的顺序：先算 Base* 类型，
-# 百分比是 x(1 + 数值)，多个百分比相乘。这些数值以该网站为准核对，
-# 所以叠加方式完全照它来。
-MODIFIER_STEPS = ((5, "add"), (6, "percent"), (7, "add"), (8, "factor"), (3, "add"), (4, "factor"), (0, "add"), (1, "percent"))
-MODIFIER_KINDS = dict(MODIFIER_STEPS)
+# modifierType -> 运算，先后和叠加方式都照 AKEData 网站（ake-stats.js），群友拿那边的数字核对：
+# 同一步的百分比先加起来，再乘 (1 + 总和)；倍率一个个乘。
+OVERRIDE = 9  # 直接换成这个数，最先算
+MODIFIER_STEPS = ((5, "add"), (6, "percent"), (7, "add"), (8, "factor"), (0, "add"), (1, "percent"), (3, "add"), (4, "factor"))
+MODIFIER_KINDS = {OVERRIDE: "set", **dict(MODIFIER_STEPS)}
 LEGACY_RESISTANCES = {80, 81, 82, 83, 84, 85}  # *DmgResistScalar：该网站的加成说明里不列这些
 BALANCED_RESISTANCES = (94, 95, 96, 97, 98)  # 关卡会拉平到同一值的五种属性（超域保持原样）
+FIXED = "{} 固定为 {}"
 
 
 def hides_health_bar(buff: dict) -> bool:
@@ -936,12 +952,19 @@ def hides_health_bar(buff: dict) -> bool:
 
 def modified(value: float, modifiers: list[dict], attr: int) -> float:
     """应用某一项属性的修正项（见 MODIFIER_STEPS）。"""
+    amounts: dict[int, list[float]] = {}
+    for mod in modifiers:
+        if mod.get("attrType") == attr:
+            amounts.setdefault(mod.get("modifierType"), []).append(mod.get("attrValue", 0.0))
+    if OVERRIDE in amounts:
+        value = amounts[OVERRIDE][-1]
     for kind, step in MODIFIER_STEPS:
-        for mod in modifiers:
-            if mod.get("attrType") != attr or mod.get("modifierType") != kind:
-                continue
-            amount = mod.get("attrValue", 0.0)
-            value = value + amount if step == "add" else value * (1 + amount) if step == "percent" else value * amount
+        if step == "percent":
+            value *= max(1 + sum(amounts.get(kind, ())), 0)
+        elif step == "factor":
+            value *= math.prod(amounts.get(kind, ()))
+        else:
+            value += sum(amounts.get(kind, ()))
     return value
 
 
@@ -952,8 +975,7 @@ def _number(value: float) -> str:
 def modifier_notes(modifiers: list[dict], attr_names: dict[int, str]) -> list[str]:
     """把属性修正写成 "最大生命值 +60%" / "失衡值上限 +40"，每种属性每种类型一条。
 
-    分组和措辞与 AKEData 网站相同：同一属性的百分比连乘，
-    倍率相乘后也显示为百分比，其余的直接相加。
+    分组和措辞与 AKEData 网站相同：倍率相乘后也显示为百分比，其余的直接相加。
     """
     merged: dict[tuple[int, int], float] = {}
     for mod in modifiers:
@@ -961,10 +983,8 @@ def modifier_notes(modifiers: list[dict], attr_names: dict[int, str]) -> list[st
         if key[0] in LEGACY_RESISTANCES or key[0] not in attr_names or key[1] not in MODIFIER_KINDS:
             continue
         step = MODIFIER_KINDS[key[1]]
-        if key not in merged:
+        if key not in merged or step == "set":
             merged[key] = amount
-        elif step == "percent":
-            merged[key] = (1 + merged[key]) * (1 + amount) - 1
         elif step == "factor":
             merged[key] *= amount
         else:
@@ -972,6 +992,9 @@ def modifier_notes(modifiers: list[dict], attr_names: dict[int, str]) -> list[st
     notes = []
     for (attr, kind), amount in merged.items():
         step = MODIFIER_KINDS[kind]
+        if step == "set":
+            notes.append(FIXED.format(attr_names[attr], _number(amount)))
+            continue
         amount = amount - 1 if step == "factor" else amount
         shown = f"{_number(amount * 100)}%" if step in ("percent", "factor") else _number(amount)
         notes.append(f"{attr_names[attr]} {'+' if amount > 0 else ''}{shown}")
@@ -986,7 +1009,7 @@ def override_notes(effects: list[tuple[list[dict], dict[int, float]]], attr_name
     if len(levelled) == 1 and None not in levelled:
         notes.append(f"属性抗性统一为 {_number(levelled.pop())}")
         overrides = {attr: value for attr, value in overrides.items() if attr not in BALANCED_RESISTANCES}
-    return notes + [f"{attr_names[attr]} 固定为 {_number(value)}" for attr, value in overrides.items() if attr in attr_names]
+    return notes + [FIXED.format(attr_names[attr], _number(value)) for attr, value in overrides.items() if attr in attr_names]
 
 
 def enemy_stats(row: dict, templates: dict, level: int, effects: list[tuple[list[dict], dict[int, float]]] | tuple = ()) -> dict:
@@ -1001,12 +1024,18 @@ def enemy_stats(row: dict, templates: dict, level: int, effects: list[tuple[list
         return {}
     base = {a["attrType"]: a["attrValue"] for a in (template.get("levelIndependentAttributes") or {}).get("attrs", [])}
     base.update({a["attrType"]: a["attrValue"] for a in per_level[level - 1]["attrs"]})
-    modifiers = list(row.get("attrModifiers") or [])
-    for buff_modifiers, overrides in effects:
-        modifiers += buff_modifiers
+    from_buffs = []
+    for modifiers, overrides in effects:
+        from_buffs += modifiers
         base.update(overrides)
-    stats = {key: round(modified(base.get(attr, 0.0), modifiers, attr)) for attr, key in ((1, "hp"), (2, "atk"), (3, "def"), (20, "poise"))}
-    stats["res"] = [[label, value] for attr, label in ENEMY_RESISTANCES if (value := round(modified(base.get(attr, 0.0), modifiers, attr)))]
+
+    def value(attr: int) -> int:
+        """变体自带的修正全部算完，再算 buff 的。"""
+        own = modified(base.get(attr, 0.0), row.get("attrModifiers") or [], attr)
+        return round(modified(own, from_buffs, attr))
+
+    stats = {key: value(attr) for attr, key in ((1, "hp"), (2, "atk"), (3, "def"), (20, "poise"))}
+    stats["res"] = [[label, amount] for attr, label in ENEMY_RESISTANCES if (amount := value(attr))]
     return stats
 
 
@@ -1387,10 +1416,15 @@ def build_gacha_gifts(load, text) -> dict:
 def _equip_value(value: float, modifier: int, flat: bool) -> str:
     """修正类型（maps.MODIFIER_TYPE_MAP）：5 / 7 为加算，6 乘基础值，8 缩放受到的伤害（0.96 = 减少 4%）。"""
     if modifier == 8:
-        return f"{(1 - value) * 100:.1f}%"
+        return f"{_two_decimals((1 - value) * 100)}%"
     if modifier == 6 or not flat:
-        return f"{value * 100:.1f}%"
-    return f"{value:.1f}".removesuffix(".0")
+        return f"{_two_decimals(value * 100)}%"
+    return _two_decimals(value).removesuffix(".00")
+
+
+def _two_decimals(value: float) -> str:
+    """和 AKEData 网站一样保留两位小数：正好一半时进位（format 会取偶数）。"""
+    return str(Decimal(value).quantize(Decimal("0.01"), ROUND_HALF_UP))
 
 
 def _equip_attrs(equip: dict, maps: dict) -> list[dict]:
@@ -1464,7 +1498,7 @@ def _equip_piece(equip_id: str, equips: dict, items: dict, text, maps: dict) -> 
         "rarity": item.get("rarity", 0),
         "level": equip.get("minWearLv", 0),
         "icon": item.get("iconId") or equip_id,
-        "defense": round((equip.get("displayBaseAttrModifier") or {}).get("attrValue", 0)),
+        "defense": _equip_value((equip.get("displayBaseAttrModifier") or {}).get("attrValue", 0), 5, True),
         "domain": maps["DOMAIN_MAP"].get(equip.get("domainId", ""), ""),
         "attrs": _equip_attrs(equip, maps),
     }

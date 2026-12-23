@@ -40,27 +40,24 @@ from nonebot.plugin import PluginMetadata
 from nonebot.rule import Rule
 from nonebot.typing import T_State
 
-from plugins import ef_theme
+from plugins import answers, ef_theme
 from plugins.quick_buttons import Rows, page_row, rows_fit, rows_of, send_buttons
 from plugins.strict_command import MENTION_NOT_SEEN, command_with_mention, strict, typed_mention
 
 require("plugins.skland")
-require("nonebot_plugin_htmlrender")
-require("nonebot_plugin_user")
 require("nonebot_plugin_orm")
 require("nonebot_plugin_localstore")
 require("nonebot_plugin_apscheduler")
 require("plugins.arknights_roster")
 
 import nonebot_plugin_localstore as store
-from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import async_scoped_session, get_session
-from nonebot_plugin_user import UserSession, get_user
 from sqlalchemy import select
 
 from plugins import skland_exits as exits
 from plugins.arknights_roster.tiles import AVATAR_TIMEOUT, _avatar, fill_avatars
+from plugins.members import MemberId, member_id, member_numbers
 from plugins.shared import write_json
 from plugins.skland.api import SklandAPI
 from plugins.skland.errors import NotPlayed, SklandException, SklandUnreachable
@@ -70,7 +67,7 @@ from plugins.skland.schemas.account import CRED
 from plugins.skland.schemas.garrison import GarrisonData, GarrisonResources
 from plugins.skland.services.auth import refresh_credentials
 from plugins.skland_away import paused_owners
-from plugins.skland_roles import default_role, member_numbers
+from plugins.skland_roles import default_role
 
 from . import render, server
 from .season import History, role_key
@@ -299,9 +296,7 @@ async def _send_pictures(pages: Iterable[str], about_other: bool) -> None:
     async def send_first() -> None:
         nonlocal count, size
         image = await pending.popleft()
-        await UniMessage.image(raw=image).send(
-            at_sender=count == 0 and not about_other, reply_to=count == 0 and about_other,
-        )
+        await answers.send(image, at_sender=count == 0 and not about_other, reply_to=count == 0 and about_other)
         count += 1
         size += len(image)
 
@@ -323,7 +318,9 @@ async def _send_pictures(pages: Iterable[str], about_other: bool) -> None:
 
 
 @garrison.handle()
-async def answer(event: MessageEvent, user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg()) -> None:
+async def answer(
+    event: MessageEvent, asker: MemberId, session: async_scoped_session, arg: Message = CommandArg(),
+) -> None:
     """回复一次 /卫。"""
     at = next((seg.data.get("qq") for seg in event.message if seg.type == "at" and seg.data.get("qq") != "all"), None)
     if at is None and typed_mention(arg):
@@ -332,9 +329,9 @@ async def answer(event: MessageEvent, user_session: UserSession, session: async_
     choice = parse_choice(arg.extract_plain_text())
     if choice is None:
         await garrison.finish(USAGE)
-    target_id = (await get_user(user_session.platform, str(at))).id if at else user_session.user_id
+    target_id = await member_id(at) if at else asker
     role_index = choice.pop("role", None)
-    selected = await check_user_character(target_id, user_session, session, app_code="arknights", role_index=role_index)
+    selected = await check_user_character(target_id, asker, session, app_code="arknights", role_index=role_index)
     if selected is None:  # 未绑定或没有默认角色：原因已经发出
         return
     user, character = selected
@@ -353,8 +350,8 @@ async def answer(event: MessageEvent, user_session: UserSession, session: async_
         if menu:
             text, rows, words = _detail_menu(view, page_number or 1, role=role, other=about_other)
             if not rows:  # 没有可选的对局，或者列的是群友的：只是一段文字，不是菜单
-                await UniMessage.text(words if about_other else text).finish(
-                    at_sender=not about_other, reply_to=about_other,
+                await answers.finish(
+                    words if about_other else text, at_sender=not about_other, reply_to=about_other,
                 )
             await send_buttons(text, rows, fallback=words)
             return
@@ -703,9 +700,12 @@ async def _refresh_one(qq: str) -> str:
 
 
 async def _bound_ids() -> dict[int, set[str]]:
-    """成员 -> 他被认出的号码。"""
+    """绑着明日方舟角色的成员 -> 他被认出的号码。解绑和被封禁的人马上就不在里面，不等下一次统计。"""
+    bound = (select(SkUser.owner_id).join(Character, Character.account_id == SkUser.id)
+             .where(Character.app_code == "arknights"))
     async with get_session() as session:
-        return await member_numbers(session)
+        owners = set((await session.scalars(bound)).all())
+        return {owner: numbers for owner, numbers in (await member_numbers(session)).items() if owner in owners}
 
 
 def visible(standings: list[Standing], ids: dict[int, set[str]]) -> list[Standing]:
@@ -732,7 +732,7 @@ async def _names(bot: Bot, event: MessageEvent, rows: list[Standing]) -> tuple[d
 
 
 @garrison_board.handle()
-async def _(bot: Bot, event: MessageEvent, user_session: UserSession, arg: Message = CommandArg()) -> None:
+async def _(bot: Bot, event: MessageEvent, asker: MemberId, arg: Message = CommandArg()) -> None:
     action = arg.extract_plain_text().strip()
     qq = str(event.user_id)
     if action in ("退出", "加入"):
@@ -766,9 +766,9 @@ async def _(bot: Bot, event: MessageEvent, user_session: UserSession, arg: Messa
     try:
         names, ids = await _names(bot, event, standings)
         rows = visible(standings, ids)
-        image = await ef_theme.render_page(render.board(rows, names, user_session.user_id, counted_at, season=board_season()), render.BOARD_WIDTH, scale=render.SCALE, quality=render.QUALITY)
-        await UniMessage.image(raw=image).send(reply_to=True)
-        if any(s.owner == user_session.user_id for s in rows):  # 只给榜上有他的人（没打过、退出了的不给）
+        image = await ef_theme.render_page(render.board(rows, names, asker, counted_at, season=board_season()), render.BOARD_WIDTH, scale=render.SCALE, quality=render.QUALITY)
+        await answers.send(image, reply_to=True)
+        if any(s.owner == asker for s in rows):  # 只给榜上有他的人（没打过、退出了的不给）
             # 无文字兜底：图后附带的下一步，按钮发不出就算了
             await send_buttons("**卫戍榜**", [[("更新我的成绩", "/卫戍榜 更新")]])
     except MatcherException:
@@ -834,12 +834,12 @@ async def _server_totals(activity: str, session) -> server.Server:
 
 
 @server_stats.handle()
-async def statistics(user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg()) -> None:
+async def statistics(asker: MemberId, session: async_scoped_session, arg: Message = CommandArg()) -> None:
     """回复一次 /卫戍统计。"""
     if arg.extract_plain_text().strip():
         await server_stats.finish("用法：/卫戍统计")
     try:
-        mine = await default_role(session, user_session.user_id, "arknights")
+        mine = await default_role(session, asker, "arknights")
         uid = str(mine[1].uid) if mine else None  # 先取出来：取资源表时会提交，之后这两个对象的属性都过期了
         res = await _any_resources(mine, session)
         activity = res.current_activity_id
@@ -855,7 +855,7 @@ async def statistics(user_session: UserSession, session: async_scoped_session, a
         page = render.server_page(stats, bands, bonds, season=season_title(res))
         image = await ef_theme.render_page(page, render.BOARD_WIDTH, scale=render.SCALE, quality=render.QUALITY)
         logger.info(f"Arknights stronghold statistics: {stats.players} players, {stats.games} games, {len(image) // 1024} KB")
-        await UniMessage.image(raw=image).send(reply_to=True)
+        await answers.send(image, reply_to=True)
     except MatcherException:
         raise
     except Exception as e:

@@ -13,8 +13,7 @@ import time
 from typing import Literal
 
 from nonebot import logger, on_command, on_message
-from nonebot.adapters.onebot.v11 import Bot, Message, MessageEvent
-from nonebot_plugin_alconna import UniMessage
+from nonebot.adapters.onebot.v11 import Bot, Message, MessageEvent, MessageSegment
 from nonebot_plugin_orm import async_scoped_session, get_session
 from plugins.skland.db_handler import get_account_characters, get_accounts
 from plugins.skland.errors import (
@@ -22,11 +21,11 @@ from plugins.skland.errors import (
 )
 from plugins.skland.model import SkUser
 from plugins.skland.schemas.account import BANNED, DELETED, BindingAccountSnapshot, BoundRoleCardAccount, BoundRolesCard
-from nonebot_plugin_user import UserSession
-from nonebot_plugin_waiter.unimsg import prompt_until
 
+from plugins import answers
 from plugins import skland_ark_gacha as ark_gacha
 from plugins import skland_auto_gacha as auto_gacha
+from plugins.members import MemberId
 from plugins.shared import blocked_skland
 from plugins.skland.api import SklandLoginAPI
 from plugins.skland.replies import BUSY, NOT_BOUND, drawn, reason
@@ -35,6 +34,7 @@ from plugins.skland.services.binding import Login, login_by_scan, rows_of, save_
 from plugins.strict_command import alone
 
 from . import reports
+from .asking import ask
 from .chat import Chat
 from .followups import after_binding
 from .qrcode_card import fetch_user_avatar, render_qrcode_card
@@ -144,34 +144,30 @@ async def _needs_renewal(owner_id: int) -> bool:
 
 
 @bind_command.handle()
-async def _(bot: Bot, event: MessageEvent, user_session: UserSession, session: async_scoped_session) -> None:
+async def _(bot: Bot, event: MessageEvent, owner_id: MemberId, session: async_scoped_session) -> None:
     """第一个账号，或者登录过期了：扫码之后直接保存，不用确认。登录都还有效时不发二维码。"""
-    owner_id = user_session.user_id
     bound = bool(await get_accounts(owner_id, session))
     if bound and not await _needs_renewal(owner_id):
         await bind_command.finish(ALREADY_BOUND, at_sender=True)
-    await _bind(bot, event, user_session, session, adding=False)
+    await _bind(bot, event, owner_id, session, adding=False)
 
 
 @add_command.handle()
-async def _(bot: Bot, event: MessageEvent, user_session: UserSession, session: async_scoped_session) -> None:
+async def _(bot: Bot, event: MessageEvent, owner_id: MemberId, session: async_scoped_session) -> None:
     """再加一个账号：保存之前角色列表必须先确认。还没绑定过的引导到 /skl绑定，免得搞混。"""
-    if not await get_accounts(user_session.user_id, session):
+    if not await get_accounts(owner_id, session):
         await add_command.finish(BIND_FIRST, at_sender=True)
-    await _bind(bot, event, user_session, session, adding=True)
+    await _bind(bot, event, owner_id, session, adding=True)
 
 
 # ── 扫码 ───────────────────────────────────────────────────────
 
-async def _bind(
-    bot: Bot, event: MessageEvent, user_session: UserSession, session: async_scoped_session, *, adding: bool,
-) -> None:
-    owner_id, avatar = user_session.user_id, user_session.platform_user.avatar
+async def _bind(bot: Bot, event: MessageEvent, owner_id: int, session: async_scoped_session, *, adding: bool) -> None:
     await session.rollback()  # 等扫码和回复期间不占数据库连接
     chat = Chat(bot, event, owner_id, adding=adding)
     try:
         with managing(owner_id):
-            if (scan_code := await _scanned(chat, avatar)) is None:
+            if (scan_code := await _scanned(chat)) is None:
                 await chat.say(SCAN_LATE)
                 return
             login, snapshot = await login_by_scan(scan_code)
@@ -182,16 +178,23 @@ async def _bind(
         await chat.say(BIND_FAILED.format(reason(str(e))))
 
 
-async def _scanned(chat: Chat, avatar: str | None) -> str | None:
+async def _scanned(chat: Chat) -> str | None:
     """发二维码，等到扫了为止；扫了或者过期了就撤回。没等到是 None。"""
     scan_id = await SklandLoginAPI.get_scan()
-    picture = await fetch_user_avatar(avatar)
+    picture = await fetch_user_avatar(_avatar_url(chat))
     image = await asyncio.to_thread(render_qrcode_card, f"hypergryph://scan_login?scanId={scan_id}", picture)
     message_id = await chat.send_qr(image)
     try:
         return await _wait_for_scan(scan_id)
     finally:
         await chat.recall(message_id)
+
+
+def _avatar_url(chat: Chat) -> str:
+    """他的头像在哪里：平台按 OpenID 给的那张；不是经桥接来的人按 QQ 号取。"""
+    bridge, qq = sys.modules.get("plugins.official_bridge"), chat.event.user_id
+    official = bridge.avatar_url(chat.bot, qq) if bridge is not None else None
+    return official or f"http://q1.qlogo.cn/g?b=qq&nk={qq}&s=640"
 
 
 async def _wait_for_scan(scan_id: str) -> str | None:
@@ -271,12 +274,11 @@ async def _confirmed(chat: Chat, snapshot: BindingAccountSnapshot) -> bool:
     if (image := await drawn(card)) is None:
         await chat.say(ADDING_NOT_DRAWN)
         return False
-    answer = await prompt_until(
-        _with_card(chat.event, image, CONFIRM_ADDING), lambda message: _said(message) in ("确认", "取消"),
-        timeout=60, retry=2, retry_prompt=CONFIRM_ONLY, timeout_prompt=CONFIRM_LATE, limited_prompt=CONFIRM_USED_UP)
-    if answer is not None and _said(answer) == "取消":
+    said = await ask(_with_card(chat.event, image, CONFIRM_ADDING), lambda said: said in ("确认", "取消"),
+                     seconds=60, late=CONFIRM_LATE, again=CONFIRM_ONLY, used_up=CONFIRM_USED_UP)
+    if said == "取消":
         await chat.say(ADDING_CANCELLED)
-    return answer is not None and _said(answer) == "确认"
+    return said == "确认"
 
 
 async def _save(chat: Chat, login: Login, snapshot: BindingAccountSnapshot, kind: Kind) -> None:
@@ -339,13 +341,9 @@ async def _card(owner_id: int, **options) -> BoundRolesCard:
         return await roles_card(owner_id, session, **options)
 
 
-def _with_card(event: MessageEvent, image: bytes, text: str) -> UniMessage:
-    message = UniMessage() if event.message_type == "private" else UniMessage.at(event.get_user_id()).text("\n")
-    return message.image(raw=image).text(f"\n{text}")
-
-
-def _said(message: Message | UniMessage) -> str:
-    return message.extract_plain_text().strip()
+def _with_card(event: MessageEvent, image: bytes, text: str) -> Message:
+    message = Message() if event.message_type == "private" else MessageSegment.at(event.user_id) + "\n"
+    return message + MessageSegment.image(image) + f"\n{text}"
 
 
 def _chosen(text: str, accounts: list[BoundRoleCardAccount]) -> set[int]:
@@ -357,8 +355,7 @@ def _chosen(text: str, accounts: list[BoundRoleCardAccount]) -> set[int]:
 
 
 @unbind_command.handle()
-async def _(event: MessageEvent, user_session: UserSession, session: async_scoped_session) -> None:
-    owner_id = user_session.user_id
+async def _(event: MessageEvent, owner_id: MemberId, session: async_scoped_session) -> None:
     await session.rollback()  # 等回复期间不占数据库连接
     try:
         with managing(owner_id):
@@ -373,24 +370,22 @@ async def _unbind(event: MessageEvent, owner_id: int) -> None:
         await unbind_command.finish(NOT_BOUND, at_sender=True)
     if (image := await drawn(card)) is None:
         await unbind_command.finish(UNBINDING_NOT_DRAWN, at_sender=True)
-    answer = await prompt_until(
-        _with_card(event, image, CHOOSE_ACCOUNT),
-        lambda message: _said(message) == "取消" or bool(_chosen(_said(message), card.accounts)),
-        timeout=60, retry=2, retry_prompt=NO_SUCH_ACCOUNT, timeout_prompt=CHOICE_LATE, limited_prompt=CHOICE_USED_UP)
-    if answer is None:
+    said = await ask(_with_card(event, image, CHOOSE_ACCOUNT),
+                     lambda said: said == "取消" or bool(_chosen(said, card.accounts)),
+                     seconds=60, late=CHOICE_LATE, again=NO_SUCH_ACCOUNT, used_up=CHOICE_USED_UP)
+    if said is None:
         return
-    if _said(answer) == "取消":
+    if said == "取消":
         await unbind_command.finish(UNBINDING_CANCELLED, at_sender=True)
 
-    chosen = _chosen(_said(answer), card.accounts)
+    chosen = _chosen(said, card.accounts)
     if (image := await drawn(await _card(owner_id, mode="unbind_confirmation", unbinding=chosen))) is None:
         await unbind_command.finish(UNBINDING_NOT_DRAWN, at_sender=True)
-    warning = CONFIRM_UNBINDING_ALL if _said(answer) == "全部" else CONFIRM_UNBINDING
-    answer = await prompt_until(
-        _with_card(event, image, warning), lambda _: True, timeout=30, retry=0, timeout_prompt=UNBINDING_LATE)
-    if answer is None:
+    warning = CONFIRM_UNBINDING_ALL if said == "全部" else CONFIRM_UNBINDING
+    said = await ask(_with_card(event, image, warning), lambda _: True, seconds=30, late=UNBINDING_LATE)
+    if said is None:
         return
-    if _said(answer) != "确认":
+    if said != "确认":
         await unbind_command.finish(UNBINDING_CANCELLED, at_sender=True)
 
     await unbind(owner_id, chosen)
@@ -400,4 +395,4 @@ async def _unbind(event: MessageEvent, owner_id: int) -> None:
         await unbind_command.finish(ALL_UNBOUND, at_sender=True)
     if (image := await drawn(left)) is None:
         await unbind_command.finish(UNBOUND, at_sender=True)
-    await _with_card(event, image, UNBOUND).send(reply_to=True)
+    await answers.send(_with_card(event, image, UNBOUND), reply_to=True)

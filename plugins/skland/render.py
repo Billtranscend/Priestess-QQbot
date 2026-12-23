@@ -19,10 +19,9 @@ from typing import Any
 from jinja2 import Environment, FileSystemLoader
 from nonebot import logger
 from nonebot.matcher import current_matcher
-from nonebot_plugin_alconna import UniMessage
 from playwright.async_api import TimeoutError as PageTimeout
 
-from plugins import ef_theme
+from plugins import answers, ef_theme
 
 from .schemas.account import BoundRolesCard
 
@@ -85,7 +84,7 @@ async def _tell_timeout() -> None:
         return
     _told.add(matcher)
     with contextlib.suppress(Exception):
-        await UniMessage.text(TIMEOUT_TEXT).send(reply_to=True)
+        await answers.send(TIMEOUT_TEXT, reply_to=True)
 
 
 def _to_webp(image: bytes, long_page: bool) -> bytes:

@@ -18,8 +18,7 @@ from __future__ import annotations
 from nonebot import require
 from nonebot.plugin import PluginMetadata
 
-for _name in ("nonebot_plugin_localstore", "nonebot_plugin_orm", "nonebot_plugin_user", "nonebot_plugin_alconna",
-              "nonebot_plugin_htmlrender", "nonebot_plugin_apscheduler"):
+for _name in ("nonebot_plugin_localstore", "nonebot_plugin_orm", "plugins.members", "nonebot_plugin_apscheduler"):
     require(_name)
 
 from . import commands as commands  # noqa: E402

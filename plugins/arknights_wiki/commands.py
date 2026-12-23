@@ -11,9 +11,8 @@ from nonebot.matcher import Matcher
 from nonebot.params import CommandArg
 from nonebot.permission import SUPERUSER
 from nonebot.typing import T_State
-from nonebot_plugin_alconna import UniMessage
 
-from plugins import ef_theme, quick_buttons
+from plugins import answers, ef_theme, quick_buttons
 from plugins.strict_command import strict
 
 from . import lookup, members, render, services
@@ -100,7 +99,7 @@ async def _send_page(cid: str) -> None:
         stats = {}
     html = render.operator_html(op, index, await services.images(op), stats)
     image = await ef_theme.render_page(html, render.WIDTH, height=1, template_path=services.DATA_DIR.as_uri())
-    await UniMessage.image(raw=image).send()
+    await answers.send(image)
 
 
 async def _respond(matcher: type[Matcher], name: str, decision: lookup.Matches) -> None:

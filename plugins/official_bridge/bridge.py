@@ -73,6 +73,8 @@ URL_REFUSED = 40_054_010
 # （平台文档）。
 EVERYONE = "<qqbot-at-everyone />"
 UNPROMPTED_REFUSED = 40_034_105  # 该群不允许机器人在没被搭话时主动发言
+TOO_FAST = 40_034_100  # 主动消息发得太快
+PICTURE_CODES = range(850_000, 851_000)  # 富媒体文件的错误码，有的配的是 5xx
 BOT_STATE_FRESH = 600.0  # 秒：同一个群问过 bot_state，这么久之内不再问
 BOT_STATE_PACE = 2.1  # 秒：bot_state 每分钟最多 30 次，全机器人两次之间至少隔这么久
 BOT_STATE_WAIT_MAX = 5.0  # 秒：轮到问 bot_state 要等更久就跳过这次推送
@@ -416,6 +418,13 @@ def _media_fetch_failed(error: Exception) -> bool:
     # 官方适配器把驱动的超时包在 NetworkError 里。
     cause = error.__cause__ if isinstance(error, QQNetworkError) else error
     return isinstance(cause, (TimeoutError, TimeoutException))
+
+
+def _picture_refused(error: Exception) -> bool:
+    """平台不收这条消息里的图，换一张自己交的值得再发一次。说太快、不让主动说话和图无关；它自己出错的，消息可能已经到了，再发会重复。"""
+    if not isinstance(error, QQActionFailed) or error.code in (UNPROMPTED_REFUSED, TOO_FAST):
+        return False
+    return error.status_code < 429 or error.code in PICTURE_CODES
 
 
 def _inline(segment: MessageSegment) -> bool:
@@ -1390,7 +1399,7 @@ class Bridge:
             if getattr(e, "code", None) == URL_REFUSED and retry.get("content"):
                 # 网址会被直接拒收：消息改成不带链接的网址也能看懂。
                 retry["content"] = _URL.sub(lambda m: re.sub(r"^https?://", "", m.group(0)).replace(".", "。"), retry["content"])
-            elif borrowed and isinstance(e, QQActionFailed) and e.code != UNPROMPTED_REFUSED:
+            elif borrowed and _picture_refused(e):
                 logger.info(f"official bridge: a picture uploaded for another group was refused ({e.code}); uploading it again")
                 retry["media"] = await media(own=True)
             elif "message_reference" in retry and isinstance(e, QQActionFailed):

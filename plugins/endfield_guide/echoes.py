@@ -27,7 +27,6 @@ import httpx
 from nonebot import logger
 from nonebot.exception import MatcherException
 from nonebot_plugin_orm import AsyncSession, get_session
-from nonebot_plugin_user.models import Bind
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import make_transient_to_detached
@@ -35,11 +34,12 @@ from sqlalchemy.orm import make_transient_to_detached
 import plugins.skland_activity as activity
 from plugins import skland_exits as exits
 from plugins.endfield_wiki.data import TIERS, split_stage_name
+from plugins.members import owner_id_of
+from plugins.members.model import Bind
 from plugins.shared import prepare_text, tell_superusers, write_json
 from plugins.skland.model import Character, CharacterDefault, SkUser
 from plugins.skland_activity.status import RecordError, Unreadable, signed_get
 from plugins.skland_away import paused_owners
-from plugins.skland_roles import owner_id_of
 
 from .builds import CARD_URL, BuildStore, extract, role_roster
 

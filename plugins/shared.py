@@ -8,6 +8,7 @@
 - heybox_hint / heybox_hints_left：抽卡记录页面上提醒成员可以从小黑盒补全更早的记录；
 - begin_write / dialect_insert：主库是 SQLite 还是 PostgreSQL 时各用各的写法；
 - SSL_CONTEXT / share_default_ssl：所有 httpx 客户端共用一份证书配置；
+- find_browsers：画图用的 Chromium 装在哪里；
 - insert_new：把一个角色还没有的抽卡记录一次批量插入（两款游戏的同步共用）。
 - blocked_skland：封禁的森空岛账号（不能再绑定，启动时清掉还绑着的）；封禁的用户编号在 plugins/official_bridge。
 """
@@ -29,6 +30,7 @@ from typing import Any
 import httpx
 from nonebot.adapters import Event
 from nonebot.adapters.onebot.v11 import Message
+from nonebot.exception import AdapterException
 from sqlalchemy import select, text
 from sqlalchemy.dialects import postgresql, sqlite
 
@@ -73,6 +75,20 @@ def share_default_ssl() -> bool:
 
     transport.create_ssl_context = _default_or_new_ssl
     return True
+
+
+_DATA = Path(__file__).resolve().parents[1] / "data"
+BROWSER_FOLDERS = (_DATA / "browsers", _DATA / "nonebot_plugin_htmlrender")  # 后一个是以前的名字，装在那里的不用搬
+
+
+def find_browsers() -> None:
+    """让 Playwright 用装在 data/ 下的 Chromium。
+
+    设了 PLAYWRIGHT_BROWSERS_PATH 就听它的；data/ 下没有装，就用 Playwright 默认的位置。
+    """
+    folder = next((folder for folder in BROWSER_FOLDERS if any(folder.glob("chromium*"))), None)
+    if folder is not None:
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(folder))
 
 
 def bot_left_group(event: Event) -> bool:
@@ -130,6 +146,9 @@ async def insert_new(session, character_id: int, rows: Iterable[dict]) -> int:
 
 
 UNPROMPTED_REFUSED = 40_034_105  # 官方平台：群里没开「机器人主动在群聊内发言」，重试也一样
+TOO_FAST = 40_034_100  # 官方平台：主动消息发送超过频控限制
+PLATFORM_BROKE = range(50_000_000, 60_000_000)  # 官方平台：服务端内部错误，可以重试
+NOT_CONNECTED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 def unprompted_refused(e: Exception) -> bool:
@@ -137,7 +156,50 @@ def unprompted_refused(e: Exception) -> bool:
 
     桥接回的是 OneBot 的 ActionFailed，错误码在 info 里（它没有 retcode 属性）。
     """
-    return (getattr(e, "info", None) or {}).get("retcode") == UNPROMPTED_REFUSED
+    return _retcode(e) == UNPROMPTED_REFUSED
+
+
+def _retcode(e: Exception) -> int | None:
+    return (getattr(e, "info", None) or {}).get("retcode")
+
+
+def reason(e: Exception) -> str:
+    """写进日志的原因：平台的错误码；没有时（桥接这时给 1）是最里面那个异常的名字，比如哪一种超时。"""
+    if answered(e):
+        return f"{_retcode(e)}"
+    while isinstance(e, AdapterException) and e.__cause__ is not None:
+        e = e.__cause__
+    return type(e).__name__
+
+
+def too_fast(e: Exception) -> bool:
+    """平台说主动消息发得太快了。"""
+    return _retcode(e) == TOO_FAST or getattr(e.__cause__, "status_code", None) == 429
+
+
+def _never_connected(e: BaseException | None) -> bool:
+    """连接都没建起来，什么也没发出去。外面包了几层不一定（换令牌时没连上的少一层），所以一层层找。"""
+    while e is not None and not isinstance(e, NOT_CONNECTED):
+        e = e.__cause__
+    return e is not None
+
+
+def not_taken(e: Exception) -> bool:
+    """平台明确没有收下这条消息，可以再发：说太快了、它自己出错、根本没连上。
+
+    等回答时超时、断线的不算：可能已经发出去了，再发会重复。
+    """
+    return too_fast(e) or _retcode(e) in PLATFORM_BROKE or _never_connected(e)
+
+
+def nothing_sent(e: Exception) -> bool:
+    """图没交上去：桥接说得出这时消息还一个字都没发。"""
+    return getattr(e, "nothing_sent", False) or getattr(e.__cause__, "nothing_sent", False)
+
+
+def answered(e: Exception) -> bool:
+    """平台回答了，说不行。没等到回答时桥接给的错误码是 1：消息可能已经到了，再发会重复。"""
+    return (_retcode(e) or 1) > 1
 
 
 def write_json(path: Path, value: Any, **options: Any) -> None:

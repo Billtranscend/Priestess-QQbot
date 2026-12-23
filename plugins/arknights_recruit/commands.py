@@ -6,9 +6,8 @@ from nonebot import logger, on_command
 from nonebot.adapters import Message
 from nonebot.exception import MatcherException
 from nonebot.params import CommandArg
-from nonebot_plugin_alconna import UniMessage
 
-from plugins import ef_theme
+from plugins import answers, ef_theme
 from plugins.strict_command import strict
 
 from .data import load_data
@@ -51,7 +50,7 @@ async def handle_recruit(arg: Message = CommandArg()) -> None:
         await recruit.finish(RECRUIT_NOTHING + ("\n" + RECRUIT_ROBOT if ROBOT in tags else ""))
     try:
         image = await ef_theme.render_page(render(tags, rows), WIDTH, height=1)
-        await UniMessage.image(raw=image).send(at_sender=True)
+        await answers.send(image, at_sender=True)
     except MatcherException:
         raise
     except Exception as e:

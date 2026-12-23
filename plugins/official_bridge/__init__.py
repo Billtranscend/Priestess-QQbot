@@ -41,8 +41,8 @@ from __future__ import annotations
 
 import asyncio
 import calendar
-import sys
 import time
+from collections import deque
 
 from nonebot import get_bots, logger, on_command
 from nonebot.adapters import Bot as AnyBot
@@ -257,6 +257,12 @@ async def _check_groups_daily() -> None:
 
 
 @driver.on_startup
+async def _check_configured() -> None:
+    if not getattr(driver.config, "qq_bots", None):  # 适配器这时什么都不说
+        logger.warning("official bridge: QQ_BOTS is not set, there is no bot to connect")
+
+
+@driver.on_startup
 async def _start_group_checks() -> None:
     background.add(task := asyncio.create_task(_check_groups_daily()))
     task.add_done_callback(background.discard)
@@ -325,8 +331,12 @@ GATEWAY_RETRY = 30.0  # 秒：两次问网关地址、两次重新鉴权之间�
 GATEWAY_SILENCE = 180.0  # 秒：心跳约 41 秒一次，每次都有应答；这么久什么都没收到，连接其实已经断了
 SESSION_LOST = (4006, 4007)  # 平台的关闭码：旧会话不能恢复，只能重新鉴权
 
-_shard_url_get, _receive_payload = QQBot.shard_url_get, QQAdapter.receive_payload
+EARLY_EVENTS = 100  # 条：赶在 READY 前面到的事件最多留这么多
+
+_shard_url_get = QQBot.shard_url_get
+_receive_payload, _authenticate = QQAdapter.receive_payload, QQAdapter._authenticate
 _identify_at: dict[str, float] = {}  # AppID -> 最近一次获准重新鉴权的时刻
+_early: dict[str, deque[Dispatch]] = {}  # AppID -> 赶在 READY 前面到的事件
 
 
 async def _gateway(self: QQBot) -> ShardUrlGetReturn:
@@ -355,22 +365,36 @@ async def _pace_identify(bot: QQBot) -> None:
 
 
 async def _receive(self: QQAdapter, bot: QQBot, ws: WebSocket) -> Payload:
-    """适配器不管的两种情形：连接还开着却再也收不到东西；旧会话已作废，它仍一直拿来恢复。"""
-    try:
-        payload = await asyncio.wait_for(_receive_payload(self, bot, ws), GATEWAY_SILENCE)
-    except WebSocketClosed as e:
-        if e.code in SESSION_LOST:
-            bot.reset()
-        if not bot.ready:
+    """适配器不管的三种情形：连接还开着却再也收不到东西；旧会话已作废，它仍一直拿来恢复；
+    鉴权时群消息赶在 READY 前面到，它当成鉴权失败，断开重来，那条消息也没了：这样的先留着。"""
+    while True:
+        try:
+            payload = await asyncio.wait_for(_receive_payload(self, bot, ws), GATEWAY_SILENCE)
+        except WebSocketClosed as e:
+            if e.code in SESSION_LOST:
+                bot.reset()
+            if not bot.ready:
+                await _pace_identify(bot)
+            raise
+        if isinstance(payload, InvalidSession):
             await _pace_identify(bot)
-        raise
-    if isinstance(payload, InvalidSession):
-        await _pace_identify(bot)
-    return payload
+        if bot.ready or not isinstance(payload, Dispatch) or payload.type == "READY":
+            return payload
+        _early.setdefault(bot.self_id, deque(maxlen=EARLY_EVENTS)).append(payload)
+
+
+async def _log_in(self: QQAdapter, bot: QQBot, ws: WebSocket, shard: tuple[int, int]) -> bool | None:
+    """鉴权成功后，马上照常处理留着的那些事件；没成功就接着留到下一次。"""
+    if done := await _authenticate(self, bot, ws, shard):
+        for payload in _early.pop(bot.self_id, ()):
+            logger.info(f"official bridge: {payload.type} came before READY, handled now")
+            self.dispatch_event(bot, payload)
+    return done
 
 
 QQBot.shard_url_get = _gateway  # type: ignore[method-assign]
 QQAdapter.receive_payload = _receive  # type: ignore[method-assign]
+QQAdapter._authenticate = _log_in  # type: ignore[method-assign]
 
 _payload_to_event = QQAdapter.payload_to_event
 _dispatch_repr = Dispatch.__repr__
@@ -419,30 +443,12 @@ Dispatch.__repr__ = _safe_dispatch_repr  # type: ignore[method-assign]
 QQAdapter.payload_to_event = staticmethod(_keep_author_extras)  # type: ignore[method-assign]
 
 
-def _official_avatar(bot: AnyBot, user_id: str) -> str | None:
-    """经桥接的成员在官方平台上的头像地址；不是经桥接来的则为 None。"""
+def avatar_url(bot: AnyBot, user_id: int) -> str | None:
+    """经桥接的成员在官方平台上的头像地址；不是经桥接来的则为 None。给插件用的：成员多半只有占位编号，按 QQ 号取到的是空白头像。"""
     bridge = next((b for b in bridges.values() if b.bot is bot), None)
-    openid = idmap.user_openid(int(user_id)) if bridge is not None and str(user_id).isdigit() else None
+    openid = idmap.user_openid(user_id) if bridge is not None else None
     return f"https://q.qlogo.cn/qqapp/{bridge.qq.bot_info.id}/{openid}/640" if openid else None
 
-
-@driver.on_startup
-async def _avatars_from_platform() -> None:
-    """uninfo 按 QQ 号拼头像地址，而经桥接的成员多半只有占位编号，拿到的是空白头像（如 /skl绑定 二维码中间的头像）：
-    改用官方平台按 OpenID 给的头像。等插件都加载完再动：提前导入 uninfo 会让它之后无法作为插件加载。"""
-    if "nonebot_plugin_uninfo" not in sys.modules:
-        return
-    from nonebot_plugin_uninfo.adapters.onebot11.main import fetcher
-
-    fetch = fetcher.fetch
-
-    async def fetched(bot, event):
-        session = await fetch(bot, event)
-        if url := _official_avatar(bot, session.user.id):
-            session.user.avatar = url
-        return session
-
-    fetcher.fetch = fetched  # type: ignore[method-assign]
 
 # ---------------------------------------------------------------- /群检查
 

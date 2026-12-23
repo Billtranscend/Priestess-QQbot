@@ -21,7 +21,7 @@
      这次谁都不按离开解绑；超级用户保留；
   4b. 14 天规则（inactive.py）：账号下每个明日方舟、终末地角色都超过 14 天没登录游戏（最近 14 天有官方抽卡的
      不用问），连同角色和全部抽卡记录清除，不写备份。所有账号查完再一起处理：清之前在账号锁里重新问一遍；
-     多得不正常（超过本次上限，或问不清的太多）就这次一个都不清。北京时间 12-07 之前只统计。超级用户名下的不算；
+     多得不正常（超过本次上限，或问不清的太多）就这次一个都不清。超级用户名下的不算；
   5. 每次清理之后，某个游戏里仍有角色、却没有默认角色的成员，重新给他一个默认角色（森空岛自己有默认角色
      就用它，否则用最早的角色）。启动时也会做同样的修复。
 网络失败从不被当作失效：试 3 次后，这次运行就跳过该账号。
@@ -79,7 +79,6 @@ require("plugins.skland")
 
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import get_scoped_session, get_session
-from nonebot_plugin_user.models import Bind
 from sqlalchemy import bindparam, delete, func, or_, select, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
@@ -87,6 +86,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
 from plugins import skland_exits as exits
+from plugins.members.model import Bind
 from plugins.shared import block_skland, blocked_skland, tell_superusers, write_json
 from plugins.skland.api import APP_CODE, HEADERS, SklandLoginAPI, signed_headers
 from plugins.skland.db_handler import get_account_characters
@@ -577,13 +577,10 @@ async def _inactive_state(user: SkUser, session, now: float, listed: set[tuple[s
 
 async def _settle_inactive(apply: bool, stats: Counter, touched: set[int]) -> None:
     """所有账号都查完以后处理 14 天规则找到的账号。不留备份，所以多得不正常（超过本次上限，或问不清的太多）
-    就一个都不清；FROM 之前和预览只数人数。清之前在账号锁里重新问一遍。"""
+    就一个都不清；预览只数人数。清之前在账号锁里重新问一遍。"""
     found = sorted(_inactive_found)
     stats["inactive_found"] = len(found)
     if not found:
-        return
-    if time.time() < inactive.FROM:
-        stats["inactive_counting"] = 1  # 报告照这次说：规则还没开始，只统计
         return
     limit = _limits.get("inactive_accounts")
     if limit is not None and len(found) > limit:
@@ -970,8 +967,7 @@ def summary(result: dict) -> str:
                      "确认是真的就发 /森空岛体检 清理 不限")
     elif found:
         lines.append(f"角色都超过 {inactive.DAYS} 天没登录游戏的账号 {found} 个：" + (
-            "12-07 起每周体检解绑并清除记录（不留备份），这次只统计" if result.get("inactive_counting")
-            else "清除前再问时都登录过、问不清或正忙，这次都保留" if result["apply"] else "发送 /森空岛体检 清理 解绑并清除（不留备份）"))
+            "清除前再问时都登录过、问不清或正忙，这次都保留" if result["apply"] else "发送 /森空岛体检 清理 解绑并清除（不留备份）"))
     if result["apply"] and result["backup"]:
         lines.append(f"删除前已备份：backups/skland-health/{result['backup']}（含 {result['removed_gacha_records']} 条抽卡记录）")
     if result.get("backup_unverified"):
@@ -1062,6 +1058,17 @@ async def _forget_on_boards(numbers: set[str], ark_roles: set[int]) -> int:
         return 0
 
 
+async def _forget_heybox() -> None:
+    """导入小黑盒时保存的回答也马上删。没删成的，它自己每天那一次会删。"""
+    heybox = sys.modules.get("plugins.heybox_import")
+    if heybox is None:
+        return
+    try:
+        await heybox.drop_unbound()
+    except Exception as e:
+        logger.warning(f"Skland blocked: kept Heybox answers not removed ({type(e).__name__})")
+
+
 async def erase_blocked() -> Counter:
     """封禁名单上的人（用户编号或森空岛账号）还绑着的账号：连同角色、默认角色和抽卡记录删掉，不留备份；
     回响榜和配装里名单上的号和这些账号主人的号也删掉。返回 Counter：accounts、roles、records、boards、busy。"""
@@ -1083,6 +1090,7 @@ async def erase_blocked() -> Counter:
         done["boards"] += await _forget_on_boards(numbers, ark_roles)
     if done["accounts"]:
         logger.info(f"Skland blocked: {done['accounts']} account(s) unbound and erased, {done['records']} gacha record(s), no backup")
+        await _forget_heybox()
     return done
 
 

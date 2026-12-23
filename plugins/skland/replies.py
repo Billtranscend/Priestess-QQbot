@@ -8,9 +8,10 @@ from __future__ import annotations
 import re
 
 from nonebot import logger
-from nonebot_plugin_alconna import UniMessage
+from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot_plugin_orm import async_scoped_session
-from nonebot_plugin_user import UserSession
+
+from plugins import answers
 
 from .api import BAD_ANSWER
 from .db_handler import get_character_by_index, get_default_character, get_user_characters
@@ -77,24 +78,21 @@ async def send_roles(owner_id: int, session: async_scoped_session, text: str = "
     finally:
         await session.rollback()  # 画图时不占数据库连接
     if not card.accounts:
-        await UniMessage.text(NOT_BOUND).send(at_sender=True)
+        await answers.send(NOT_BOUND, at_sender=True)
         return False
     if (image := await drawn(card)) is None:
-        await UniMessage.text(text or LIST_NOT_DRAWN).send(at_sender=True)
+        await answers.send(text or LIST_NOT_DRAWN, at_sender=True)
         return False
-    message = UniMessage.image(raw=image)
-    if text:
-        message += f"\n{text}"
-    await message.send(reply_to=True, at_sender=True)
+    answer = MessageSegment.image(image) + f"\n{text}" if text else image
+    await answers.send(answer, at_sender=True, reply_to=True)
     return True
 
 
 async def check_user_character(
-    owner_id: int, user_session: UserSession, session: async_scoped_session, *,
-    app_code: str, role_index: int | None = None,
+    owner_id: int, asker: int, session: async_scoped_session, *, app_code: str, role_index: int | None = None,
 ) -> tuple[SkUser, Character] | None:
-    """这条指令要用的账号和角色：给了序号就用那个，否则用默认角色。没有时把原因告诉成员，返回 None。"""
-    own, game = owner_id == user_session.user_id, SHORT_NAMES[app_code]
+    """这条指令要用的 owner_id 的账号和角色：给了序号就用那个，否则用默认角色。没有时把原因告诉发指令的人（asker），返回 None。"""
+    own, game = owner_id == asker, SHORT_NAMES[app_code]
     if role_index is None:
         role = await get_default_character(owner_id, app_code, session)
     else:
@@ -104,7 +102,7 @@ async def check_user_character(
     if not own:
         await session.rollback()
         why = OTHER_NO_ROLE.format(game) if role_index is None else OTHER_BY_NUMBER
-        await UniMessage.text(why).send(at_sender=True)
+        await answers.send(why, at_sender=True)
         return None
     if role_index is not None:
         why = NO_SUCH_ROLE

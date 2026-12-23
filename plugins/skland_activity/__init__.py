@@ -23,10 +23,10 @@ from nonebot.matcher import Matcher
 from nonebot.message import run_preprocessor
 from nonebot_plugin_localstore import get_data_dir
 from nonebot_plugin_orm import AsyncSession, get_session
-from nonebot_plugin_user.models import Bind
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
+from plugins.members.model import Bind
 from plugins.skland.model import Character, SkUser
 from plugins.skland_roles import member_roles
 

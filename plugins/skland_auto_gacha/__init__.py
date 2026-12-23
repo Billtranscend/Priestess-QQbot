@@ -1,6 +1,6 @@
 """绑定后以及每天（Asia/Shanghai 时区）在后台更新终末地抽卡记录。
 
-队列以成员（nonebot-plugin-user 的 id，即 `SkUser.owner_id`）为键。一项任务同步该成员绑定的
+队列以成员（plugins/members 的编号，即 `SkUser.owner_id`）为键。一项任务同步该成员绑定的
 每个森空岛账号下的每个终末地角色。登录已过期的成员不重试，之后每周只再试一次，重新扫码即恢复。
 /zmd抽卡记录更新 用 sync_role 同步一个角色，读法和存法与每晚相同。
 """

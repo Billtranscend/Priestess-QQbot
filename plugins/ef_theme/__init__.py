@@ -15,7 +15,6 @@ import re
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any
 
 FONT_DIR = Path(__file__).with_name("fonts")
 
@@ -119,25 +118,6 @@ def to_webp(data: bytes, quality: int = 55, scale: float = 1, *, tall_height: in
     return out.getvalue()
 
 
-_READY = """async () => {
-  await document.fonts.ready;
-  await Promise.all(Array.from(document.images, image => image.complete || new Promise(resolve => {
-    image.addEventListener("load", resolve, { once: true });
-    image.addEventListener("error", resolve, { once: true });
-  })));
-  return !Array.from(document.images).some(image => image.complete && image.naturalWidth === 0);
-}"""
-
-
-async def wait_ready(page: Any, timeout: float | None = SHOT_TIMEOUT) -> bool:
-    """等字体和每张图片加载完，返回是否没有坏图（timeout 为毫秒）。
-
-    不调 image.decode()：调了它，个别图片截出的像素会变。
-    """
-    waiter = page.evaluate(_READY)
-    return await (waiter if timeout is None else asyncio.wait_for(waiter, timeout / 1000))
-
-
 async def screenshot(
     html: str, width: int, *, height: int = 800, scale: float = PAGE_SCALE, template_path: str | None = None,
     timeout: float = SHOT_TIMEOUT,
@@ -155,26 +135,12 @@ async def _screenshot(
     html: str, width: int, height: int, scale: float, template_path: str | None, timeout: float = SHOT_TIMEOUT,
 ) -> tuple[bytes, bool]:
     """截图时一并带回图片是否加载成功，缺图时仍发送本次截图。"""
-    from nonebot_plugin_htmlrender import data_source  # 和 html_to_pic 同一个开页函数，render_image_cache 总会换上带缓存的
+    from plugins import browser  # 用到时再取：没有机器人的脚本也导入这个模块
 
-    base = template_path or Path.cwd().as_uri()
-    opener = data_source.get_new_page
-    # 由开页函数提供可选的磁盘缓存，不依赖插件的加载顺序。
-    local = base.startswith("file://") and getattr(opener, "_image_cache", False)
-    # set_content 不清除脚本写入的全局变量。自带的页脚脚本只操作本次文档。
-    if local and re.search(r"<script\b|\son\w+\s*=", html.replace(_TAIL_SWITCH, ""), re.I):
-        local = False
-    options = {"_ef_html": html} if local else {}
-    async with opener(scale, viewport={"width": width, "height": height}, **options) as page:
-        if getattr(page, "_ef_base", None) != base:
-            await page.goto(base)
-            page._ef_base = base
-        if local:
-            html = page._render_html
-        await page.set_content(html, wait_until="load")
-        complete = await wait_ready(page, timeout)
-        image = await page.screenshot(full_page=True, type="png", timeout=timeout)
-        return image, complete
+    # 自带的页脚脚本只操作本次文档，不算。
+    scripted = re.search(r"<script\b|\son\w+\s*=", html.replace(_TAIL_SWITCH, ""), re.I) is not None
+    viewport = {"width": width, "height": height}
+    return await browser.draw(html, viewport, scale, template_path or Path.cwd().as_uri(), timeout, scripted=scripted)
 
 
 _CACHE_BYTES = 200 * 1024 * 1024

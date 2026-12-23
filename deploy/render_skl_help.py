@@ -7,8 +7,8 @@
     .venv/bin/python deploy/render_skl_help.py            # 机器人发送的那张图
     .venv/bin/python deploy/render_skl_help.py out.webp   # 另存一份，不动机器人的图
 
-浏览器：设了 PLAYWRIGHT_BROWSERS_PATH 就用它；否则 data/nonebot_plugin_htmlrender 存在时用那里的，
-不存在用 Playwright 默认位置的 Chromium。
+浏览器和机器人用的是同一个：设了 PLAYWRIGHT_BROWSERS_PATH 就用它，否则用装在 data/browsers 里的，
+那里没有就用 Playwright 默认位置的 Chromium。
 """
 
 import importlib.util
@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 import nonebot  # noqa: E402
 
-nonebot.init()
+nonebot.init(driver="~none")  # 只读设置，不连网
 
 # 按路径加载：导入插件包会在机器人之外注册它的指令
 spec = importlib.util.spec_from_file_location("skl_help_render", ROOT / "plugins" / "skl_help" / "render.py")

@@ -32,15 +32,13 @@ from nonebot.plugin import PluginMetadata
 from nonebot.typing import T_State
 
 require("nonebot_plugin_apscheduler")
-require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_localstore")
 
 import nonebot_plugin_localstore as store
-from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
 
-from plugins import ef_theme
-from plugins.shared import first_bot, prepare_text, tell_superusers, unprompted_refused, write_json
+from plugins import answers, ef_theme, group_notice
+from plugins.shared import first_bot, prepare_text, tell_superusers, write_json
 from plugins.strict_command import strict
 
 from . import changes, data, render
@@ -65,7 +63,6 @@ SYNC_MINUTES = 10  # 只是一个小请求；游戏更新日新数据通常在�
 NOTICE_HOURS = 24  # 更新通知记下后最多补发这么久；之后还没发成的群不再发
 WHO = "Endfield wiki"  # 私聊超级用户失败时写日志用
 MANIFEST_FAILURES_BEFORE_ALERT = 3  # 数据站点暂时连不上不值得发消息
-NOTIFY_GAP = 3.0
 ESSENCE_MAX = 3
 ESSENCE_COMMAND = "基质"
 ESSENCE_ALIASES = {"基质查询", "刷基质"}
@@ -246,7 +243,7 @@ async def _weapon_icon(weapon: dict) -> str:
 
 async def _send_page(html: str) -> None:
     image = await ef_theme.render_page(html, render.WIDTH, template_path=DATA_DIR.as_uri(), cache=True)
-    await UniMessage.image(raw=image).send()
+    await answers.send(image)
 
 
 lookup = on_message(rule=_lookup_rule, priority=95, block=True)
@@ -385,12 +382,12 @@ async def _notify_all_groups(
     version: dict, previous: str, new_names: dict[str, list[str]], done: list[int] | None = None, saved: Callable[[], None] = lambda: None
 ) -> bool:
     """新数据一进索引就发送，不管几点（数据都是一大早出来的）。发完了（或者不用发）时返回 True；
-    机器人不在线、群列表读不到、或者有群发送失败而这一轮一个群都没送达时返回 False，下一轮同步再发。
+    机器人不在线、群列表读不到、或者有群肯定没发成时返回 False，下一轮同步再给它们发。
 
     只在版本新增了干员或武器时才发：只新增套装或关卡，
     或只改了数值和文字的版本，照常收录，但不在群里通知。
 
-    done 里的群（重启前已经发过或拒收过）跳过；送达或拒收的群随即加进 done，再调用 saved 记下来。
+    done 里的群（重启前已经发过、正在发或拒收过）跳过，见 plugins/group_notice.py。
     """
     if not (new_names.get("干员") or new_names.get("武器")):
         logger.info(f"Endfield wiki: {version['id']} adds no operator or weapon, no group notice")
@@ -407,36 +404,9 @@ async def _notify_all_groups(
         logger.warning(f"Endfield wiki: group list not read ({type(e).__name__}), update notice postponed")
         return False
     done = [] if done is None else done
-    skip = set(done)
-    left = [group for group in groups if group["group_id"] not in skip]
-    logger.info(f"Endfield wiki update notice started for {version['id']}: {len(left)} of {len(groups)} groups to go")
-    outcomes = {"sent": 0, "refused": 0, "failed": 0}
-    for group in left:
-        outcome = await _send_notice(bot, group["group_id"], message)
-        outcomes[outcome] += 1
-        if outcome != "failed":  # 发送失败的群不记，下一轮只给它们补发
-            done.append(group["group_id"])
-            saved()
-        if outcome != "refused":  # 被拒的群什么也没收到，不用为它等发送间隔
-            await asyncio.sleep(NOTIFY_GAP)
-    logger.info(f"Endfield wiki update notice sent to {outcomes['sent']} of {len(groups)} groups "
-                f"({outcomes['refused']} do not take pushes, {outcomes['failed']} failed)")
-    return bool(outcomes["sent"]) or not outcomes["failed"]
-
-
-async def _send_notice(bot, group_id: int, message: str) -> str:
-    """给一个群发更新通知："sent"；群不让机器人主动发言 "refused"；失败了隔一会再试一次还不行 "failed"。"""
-    for attempt in range(2):
-        if attempt:
-            await asyncio.sleep(NOTIFY_GAP)
-        try:
-            await (first_bot() or bot).send_group_msg(group_id=group_id, message=message)  # 发送期间连接可能已经重建
-            return "sent"
-        except Exception as e:
-            if unprompted_refused(e):
-                return "refused"
-            logger.warning(f"Endfield wiki notice failed for one group: {type(e).__name__}")
-    return "failed"
+    logger.info(f"Endfield wiki update notice started for {version['id']}")
+    outcomes = await group_notice.to_groups([group["group_id"] for group in groups], message, done, saved)
+    return not outcomes[group_notice.FAILED]
 
 
 def _same_notice(stored: dict | None, pending: dict) -> bool:

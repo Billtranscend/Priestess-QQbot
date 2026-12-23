@@ -29,7 +29,6 @@ SOURCE = Path(__file__).with_name("help.html")
 OUT_DIR = ROOT / "data" / "skl_help"
 IMAGE = OUT_DIR / "help.webp"
 STAMP = OUT_DIR / "help.sha256"
-BROWSERS = ROOT / "data" / "nonebot_plugin_htmlrender"
 VERSION = "1"  # 渲染方式改变时加一，让每个部署都重新渲染
 DEFAULT_NAME = "机器人"
 
@@ -88,12 +87,12 @@ def render(html: str, output: Path | None = None) -> Path:
 
     不给输出路径时，生成的就是 /skl帮助 发送的那张图，并记下它的指纹。
     """
-    if BROWSERS.is_dir():
-        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(BROWSERS))
     from playwright.sync_api import sync_playwright
 
     from plugins import ef_theme
+    from plugins.shared import find_browsers
 
+    find_browsers()
     target = output or IMAGE
     with _rendering:
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

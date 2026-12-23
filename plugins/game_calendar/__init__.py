@@ -7,13 +7,12 @@
 /全部活动  /所有活动 /两款活动               两款游戏，不再询问
 /活动通知预览 [明日方舟]  （超级用户）        下一个将开放活动的通知，只发到当前会话
 
-每隔几分钟检查一次两边的日历：开放时间已过的活动，会在每个群发一张带截止时间的通知图。
+每分钟看一次两边的日历：开放时间已过的活动，会在每个群发一张带截止时间的通知图。
 所有时间均为 Asia/Shanghai。夜间开放的活动等免打扰时段结束后再通知。
 
-终末地数据取自图鉴索引里的日历、官方公告和 ef-cal；明日方舟数据由 arknights.py 获取
-（游戏数据表，加上 PRTS Wiki 已经收录的活动）。
+两款游戏都读游戏内的官方公告，再加上解包的游戏数据：终末地用图鉴索引里的日历，明日方舟用 arknights.py 读的数据表。
 每个游戏的图片都仿照该游戏自己的风格（themes.py），每一行活动都显示该活动自己的横幅
-（终末地：来自 AKEData 的游戏页签图；明日方舟：来自 PRTS Wiki 的公告横幅），
+（终末地：来自 AKEData 的游戏页签图；明日方舟：官方公告里的），
 只下载一次，保存在插件的数据目录里。
 """
 
@@ -38,29 +37,27 @@ from nonebot.params import CommandArg, RegexDict
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
 
-require("nonebot_plugin_alconna")
 require("nonebot_plugin_apscheduler")
-require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_localstore")
 require("plugins.skland")
 require("plugins.endfield_wiki")
 require("plugins.skland_ef_theme")
 
 import nonebot_plugin_localstore as store
-from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
 
-from plugins import ef_theme
+from plugins import answers, ef_theme, group_notice
 from plugins.skland_ef_theme.gacha import weapon_banner
 from plugins import endfield_wiki as wiki
 from plugins.endfield_wiki import data as wiki_data
 from plugins.quick_buttons import send_buttons
-from plugins.shared import first_bot, unprompted_refused, write_json
+from plugins.shared import first_bot, write_json
 from plugins.skland.config import GACHA_DATA_PATH
 from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data
 
 from . import arknights, themes
-from .services import merge, sources
+from .schemas.arknights import Snapshot as ArkSnapshot
+from .services import ark_merge, ark_sources, merge, sources
 
 __plugin_meta__ = PluginMetadata(
     name="Game calendar",
@@ -73,6 +70,8 @@ CN = timezone(timedelta(hours=8))  # 北京时间
 WIDTH = 1000
 STATE_FILE = store.get_plugin_data_file("announced.json")
 ARKNIGHTS_FILE = store.get_plugin_data_file("arknights.json")
+ARKNIGHTS_NOTICES_FILE = store.get_plugin_data_file("arknights_notices.json")
+ARKNIGHTS_SOURCE = "ArknightsGameResource 游戏解包"
 ENDFIELD_FILE = store.get_plugin_data_file("endfield_sources.json")
 ENDFIELD_REFRESH_MINUTES = 30
 IN_PROGRESS = "进行中"
@@ -91,10 +90,12 @@ ART_SECONDS = 60  # 一次横幅请求从头到尾的上限：对方一点一点
 ART_LIMIT = 4 * 1024 * 1024  # 字节；比这更大的不会是横幅
 COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 SPRITE_NAME = re.compile(r"[A-Za-z0-9_]+")
-SEND_GAP = 6.0  # 两个群之间间隔的秒数
-CHECK_MINUTES = 5
+REST = timedelta(minutes=5)  # 有群没发成时，隔这么久再补
+GIVE_UP = timedelta(minutes=15)  # 别的群都收到了，补了这么久还不成的群就算了：后面的活动还等着通知
 ARKNIGHTS_REFRESH_MINUTES = 30
+NOTICES_SECONDS = 60  # 多久看一次方舟的公告列表；一次只有几 KB，新的、改过的才取正文
 LATE_LIMIT = timedelta(hours=24)  # 晚于这个时间才发现的开放（停机、数据来迟）不再通知
+MAINTENANCE = timedelta(days=1)  # 限时活动停服前结束，转成常驻的那一份开服才开始：隔着的不到这么久
 QUIET_HOURS = (0, 8)  # 北京时间 [起, 止) 小时：这段时间内的开放等时段结束再通知；None 表示立即通知
 UPCOMING_DAYS = 14  # 日历往后看多少天
 LONG_WINDOW = timedelta(days=7)  # 持续一年的明日方舟模式（集成战略、生息演算、卫戍协议·规程）只在开放前后这么长时间内显示
@@ -132,16 +133,14 @@ def _parse(value: str) -> datetime | None:
 def _unique(rows: list[dict]) -> list[dict]:
     """每个 (名字, 开放时间) 一行：数据表里有些活动列了好几次。
 
-    `key` 是通知用来识别活动的；`keys` 还包含另一个数据源给这个活动用的
-    名字和开放时间。
+    `key` 是通知用来识别活动的；`keys` 还有游戏数据里的编号，并进来的公告再加上它写的名字和时间。
     """
     result, seen = [], set()
     for row in sorted(rows, key=lambda a: a["start"]):
-        stamps = [f"{moment:%Y/%m/%d %H:%M}" for moment in (row["start"], *(row.get("alt_starts") or []))]
-        key = f'{row["name"]}|{stamps[0]}'
+        key = merge.key(row["name"], row["start"])
         if key not in seen:
             seen.add(key)
-            keys = {f"{name}|{stamp}" for name in (row["name"], *(row.get("aliases") or [])) for stamp in stamps}
+            keys = {key}
             if row.get("id"):  # 游戏数据里的活动 id：开放时间推迟、改了名字，也认得是同一个活动，不再通知第二次
                 keys.add(f'id:{row["id"]}')
             result.append({**row, "key": key, "keys": keys})
@@ -210,19 +209,18 @@ def _arknights() -> dict:
     moment = lambda seconds: datetime.fromtimestamp(seconds, CN)
     rows = [
         {
-            "name": a["name"], "kind": a["kind"], "start": moment(a["start"]), "end": moment(a["end"]),
-            "aliases": a.get("aliases") or [], "alt_starts": [moment(t) for t in a.get("alt_starts") or []], "art": a.get("image") or "",
+            "name": a["name"], "id": a["id"], "kind": a["kind"], "start": moment(a["start"]), "end": moment(a["end"]), "art": "",
             "long": a["end"] - a["start"] > arknights.PERMANENT,
         }
-        for a in index.get("activities") or []
+        for a in index.get("game_activities") or []
     ]
-    images = index.get("pool_images") or {}
     pool_rows = [
-        {"key": p["id"], "name": p["name"], "kind": p["kind"], "up": p["up"], "note": p.get("note", ""), "start": moment(p["start"]), "end": moment(p["end"]), "art": images.get(p["id"], "")}
+        {"key": p["id"], "name": p["name"], "kind": p["kind"], "up": p["up"], "note": p.get("note", ""), "start": moment(p["start"]), "end": moment(p["end"]), "art": ""}
         for p in index.get("pools") or []
         if p["up"] or p.get("note")  # 没有固定 UP 也没列出任何内容（中坚甄选、UP 还没公布）：不显示
     ]
-    return {"activities": _unique(rows), "pools": pool_rows, "source": "ArknightsGameResource 游戏解包与 PRTS Wiki"}
+    data = {"activities": _unique(rows), "pools": pool_rows, "source": ARKNIGHTS_SOURCE}
+    return ark_merge.merge(data, sources.load(ARKNIGHTS_NOTICES_FILE, ArkSnapshot, ark_sources.WHO))
 
 
 @dataclass(frozen=True)
@@ -256,12 +254,12 @@ def open_now(items: list[dict], now: datetime) -> list[dict]:
 
 def upcoming(items: list[dict], now: datetime, days: int = UPCOMING_DAYS, *, until: datetime | None = None) -> list[dict]:
     limit = until or now + timedelta(days=days)
-    return [a for a in items if now < a["start"] <= limit and _in_window(a, now)]
+    return [a for a in items if now < a["start"] < limit and _in_window(a, now)]
 
 
 def current_pools(rows: list[dict], now: datetime, until: datetime | None = None) -> list[dict]:
     limit = until or now + timedelta(days=UPCOMING_DAYS)
-    shown = [p for p in rows if (not p["end"] or now < p["end"]) and p["start"] <= limit]
+    shown = [p for p in rows if (not p["end"] or now < p["end"]) and p["start"] < limit]
     return sorted(shown, key=lambda p: (p["start"] > now, p["end"] is None, p["end"]))
 
 
@@ -369,7 +367,7 @@ def calendar_html(game: Game, now: datetime, art: dict[str, str] | None = None) 
     soon = upcoming(data["activities"], now, until=until)
     pool_rows = current_pools(data["pools"], now, until)
     window, empty = UPCOMING_WINDOW.format(days=UPCOMING_DAYS), NO_UPCOMING.format(days=UPCOMING_DAYS)
-    if until > now + timedelta(days=UPCOMING_DAYS):
+    if until == data.get("version_end"):
         window, empty = THROUGH.format(end=until), NO_UPCOMING_THROUGH.format(end=until)
     head = theme.head(
         f"{game.kicker} · Event Calendar",
@@ -585,11 +583,24 @@ def _save_progress(state: dict[str, dict]) -> None:
         logger.warning(f"Activity notice progress not written: {type(e).__name__}")
 
 
+def _turned_permanent(activity: dict, items: list[dict]) -> bool:
+    """限时活动转成常驻，解包里另有一行：它早就开着，不是新开放。"""
+    return activity["end"] is None and any(
+        a["name"] == activity["name"] and a["start"] < activity["start"] and a["end"] and activity["start"] - a["end"] < MAINTENANCE for a in items
+    )
+
+
 def due(items: list[dict], announced: set[str], now: datetime) -> tuple[list[dict], set[str]]:
-    """(现在要通知的活动, 因开放太久而不通知、直接记为已处理的 key)。"""
-    started = [a for a in merge.notices(items) if a["start"] <= now and not a["keys"] & announced]
+    """(现在要通知的活动, 不通知、直接记为已处理的 key)。
+
+    后一种是开放太久才发现的、限时转成常驻的，和通知过的活动后来多出来的名字、时间：另一个来源也有了它，以后只剩那一个来源时也认得。
+    """
+    items = merge.notices(items)
+    known = [a for a in items if a["keys"] & announced or _turned_permanent(a, items)]
+    started = [a for a in items if a["start"] <= now and a not in known]
     fresh = [a for a in started if now - a["start"] < LATE_LIMIT and (a["end"] is None or now < a["end"])]
-    return fresh, {key for a in started if a not in fresh for key in a["keys"]}
+    known += [a for a in started if a not in fresh]
+    return fresh, {key for a in known for key in a["keys"]} - announced
 
 
 def _quiet(now: datetime) -> bool:
@@ -598,52 +609,16 @@ def _quiet(now: datetime) -> bool:
 
 async def _broadcast(image: bytes, done: list[int] | None = None, saved: Callable[[], None] = lambda: None,
                      sent_to: list[int] | None = None) -> dict[str, int]:
-    """把图发到每个群，不 @全体成员。不让机器人主动发言的群只试一次（refused），其他失败再试一次（fail）。
-
-    done 里的群（重启前已经发过或拒收过）跳过（skipped）；送达或拒收的群随即加进 done（送达的同时加进 sent_to），
-    再调用 saved 记下来。
-    """
-    stats = {"ok": 0, "refused": 0, "fail": 0, "skipped": 0}
+    """把图发到每个群，不 @全体成员；返回各种结果各几个，done、saved 和 sent_to 见 plugins/group_notice.py。"""
     bot = first_bot()
     if bot is None:
-        return stats
-    done = [] if done is None else done
-    skip = set(done)
-    for group in await bot.get_group_list():
-        if group["group_id"] in skip:
-            stats["skipped"] += 1
-            continue
-        sent = refused = False
-        for attempt in range(2):
-            current = first_bot()  # 发送时间较长，期间连接可能已经重建
-            try:
-                if current is None:
-                    raise RuntimeError("bot offline")
-                await current.send_group_msg(group_id=group["group_id"], message=MessageSegment.image(image))
-                stats["ok"] += 1
-                sent = True
-                break
-            except Exception as e:
-                refused = unprompted_refused(e)
-                if refused:
-                    stats["refused"] += 1
-                    break
-                if attempt:
-                    stats["fail"] += 1
-                    logger.warning(f"Activity notice failed for one group: {type(e).__name__}")
-                else:
-                    await asyncio.sleep(SEND_GAP)
-        if sent and sent_to is not None:
-            sent_to.append(group["group_id"])
-        if sent or refused:  # 失败的群不记：重启后还会再试
-            done.append(group["group_id"])
-            saved()
-        if not refused:  # 被拒的群什么也没收到，不用为它等发送间隔
-            await asyncio.sleep(SEND_GAP)
-    return stats
+        return {}
+    groups = [group["group_id"] for group in await bot.get_group_list()]
+    return dict(await group_notice.to_groups(groups, MessageSegment.image(image), [] if done is None else done, saved, sent_to))
 
 
 _check_lock = asyncio.Lock()
+_resting: dict[str, datetime] = {}  # 游戏 → 上一轮有群没发成，到这时再补
 
 
 async def _check_game(game: Game, state: dict[str, dict], now: datetime) -> None:
@@ -666,27 +641,32 @@ async def _check_game(game: Game, state: dict[str, dict], now: datetime) -> None
         announced |= stale
         state["announced"][game.key] = sorted(announced)
         _save_state(state)
-    if not fresh or _quiet(now):
+    if not fresh or _quiet(now) or now < _resting.get(game.key, now) or first_bot() is None:
         return
     if record and record.get("sent"):  # 重启前已经送达了一些群：只发那一轮的活动，已经发过的群跳过
         fresh = [a for a in fresh if a["keys"] & set(record["keys"])]
     else:  # 还没有哪个群收到的那一轮作废：这期间新开的活动并进同一张图；拒收过的群照旧跳过
         refused = list(record["done"]) if record else []
-        record = state["sending"][game.key] = {"keys": sorted({key for a in fresh for key in a["keys"]}), "done": refused, "sent": []}
+        record = state["sending"][game.key] = {
+            "keys": sorted({key for a in fresh for key in a["keys"]}), "done": refused, "sent": [], "since": now.isoformat(),
+        }
         _save_state(state)
     started = time.time()
     image = await notice_picture(game, fresh, now)
     logger.info(f"Activity notice started for {len(fresh)} {game.key} activities, {len(record['done'])} groups already done")
     stats = await _broadcast(image, record["done"], lambda: _save_progress(state), record["sent"])
-    # 一条都没发出去（机器人离线、出错）：下次检查时再试；全被拒收的再试也一样，重启前发过的群按拒收算
-    if stats["ok"] or ((stats["refused"] or stats["skipped"]) and not stats["fail"]):
+    late = now - datetime.fromisoformat(record.setdefault("since", now.isoformat())) >= GIVE_UP
+    # 群列表是空的不算发过；有肯定没发成的（断线、平台出错），过一会只给它们补
+    if any(stats.values()) and (not stats.get(group_notice.FAILED) or late and record["sent"]):
         state["announced"][game.key] = sorted(announced | set(record["keys"]))
         del state["sending"][game.key]
         _save_state(state)
+    else:
+        _resting[game.key] = now + REST
     logger.info(f"Activity notice for {len(fresh)} {game.key} activities sent in {time.time() - started:.0f}s: {stats}")
 
 
-@scheduler.scheduled_job("cron", minute=f"*/{CHECK_MINUTES}", second=30, timezone="Asia/Shanghai", id="game_calendar_notice")
+@scheduler.scheduled_job("cron", second=5, timezone="Asia/Shanghai", id="game_calendar_notice")
 async def _check() -> None:
     if _check_lock.locked():
         return
@@ -712,6 +692,16 @@ async def _refresh_arknights() -> None:
         logger.info(f"Arknights calendar data {outcome}")
 
 
+@scheduler.scheduled_job("interval", seconds=NOTICES_SECONDS, id="game_calendar_arknights_notices")
+async def _refresh_arknights_notices() -> None:
+    try:
+        await ark_sources.refresh(ARKNIGHTS_NOTICES_FILE, datetime.now(CN))
+    except MatcherException:
+        raise
+    except Exception as e:
+        logger.warning(f"Arknights calendar notices: {type(e).__name__}")
+
+
 _background: set[asyncio.Task] = set()
 
 
@@ -726,6 +716,7 @@ async def _refresh_endfield() -> None:
 
 
 async def _startup_refresh() -> None:
+    await _refresh_arknights_notices()
     await _refresh_arknights()
     await _refresh_endfield()
 
@@ -770,7 +761,7 @@ async def _(words: dict = RegexDict()) -> None:
     drawing = [asyncio.create_task(calendar_picture(game, now)) for game in ready]  # 几张图一起画，按 ready 的顺序发
     try:
         for task in drawing:
-            await UniMessage.image(raw=await task).send()
+            await answers.send(await task)
     except MatcherException:
         raise
     except Exception as e:
@@ -790,4 +781,4 @@ async def _(arg: Message = CommandArg()) -> None:
     if not sample:
         await preview_cmd.finish("没有可预览的活动")
     moment = max(now, sample[0]["start"])  # 显示成开放那一刻的样子
-    await UniMessage.image(raw=await notice_picture(game, sample, moment)).send()
+    await answers.send(await notice_picture(game, sample, moment))

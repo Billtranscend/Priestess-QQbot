@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        提问前请先看一遍 [README 的常见问题](https://github.com/Billtranscend/Priestess-QQbot#常见问题) 和 [部署页的常见问题](https://github.com/Billtranscend/Priestess-QQbot/blob/main/docs/deploy-official.md#常见问题)。
+        提问前请先看一遍 [部署的常见问题](https://github.com/Billtranscend/Priestess-QQbot/blob/main/docs/deploy-official.md#常见问题) 和 [运行的常见问题](https://github.com/Billtranscend/Priestess-QQbot/blob/main/docs/operation.md#常见问题)。
 
         日志和截图里常带有敏感信息。提交前请把 Token、Cookie、AppSecret、二维码、QQ 号和群号删掉或打码。
   - type: dropdown
@@ -80,7 +80,7 @@ body:
     attributes:
       label: 提交前确认
       options:
-        - label: 已经看过 README 和部署页的常见问题
+        - label: 已经看过部署和运行两页的常见问题
           required: true
         - label: 已经搜索过现有的 issue，没有找到相同的问题
           required: true

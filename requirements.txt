@@ -1,21 +1,17 @@
-# 代码里直接 import 的包都写在这里，版本就是线上装着的。主库用 PostgreSQL 的，另外装 psycopg[binary]==3.3.8。
-nonebot2[fastapi]==2.5.0
+# 代码里直接 import 的包都写在这里和 requirements-official.txt 里，版本就是线上装着的。主库用 PostgreSQL 的，另外装 psycopg[binary]==3.3.8。
+nonebot2==2.5.0
 nonebot-adapter-onebot==2.4.6
-nonebot-plugin-alconna==0.62.1
 nonebot-plugin-apscheduler==0.5.0
-nonebot-plugin-htmlrender==0.6.7  # plugins/render_image_cache 换掉了它的开页函数，升级要重新核对
 nonebot-plugin-localstore==0.7.4
 nonebot-plugin-orm[default]==0.8.3  # default 是 SQLite 的驱动，没设 SQLALCHEMY_DATABASE_URL 时要用
-nonebot-plugin-uninfo==0.11.1  # plugins/official_bridge 换掉了它取头像的函数，升级要重新核对
-nonebot-plugin-user==0.6.1
-nonebot-plugin-waiter==0.8.1
 alembic==1.19.1
 APScheduler==3.11.3
 httpx==0.28.1  # plugins/shared.py 按这一版换了它的私有函数。不写成 nonebot2[httpx]：那会装上 h2，就不敢换了
 Jinja2==3.1.6
 pillow==13.0.0
-playwright==1.62.0  # 换了版本要重装浏览器：playwright install chromium
+playwright==1.62.0  # 换了版本要重装浏览器：playwright install chromium。plugins/browser 用到它没公开的一处（驱动的进程），升级要重新核对
 pydantic==2.13.4
 pypinyin==0.55.0
 qrcode==8.2
 SQLAlchemy==2.0.52
+uvloop==0.22.1  # bot.py 用它跑事件循环

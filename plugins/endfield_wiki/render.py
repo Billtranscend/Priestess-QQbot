@@ -1,4 +1,4 @@
-"""终末地干员、武器和装备套装的 HTML 卡片（由 htmlrender 渲染），使用共用的 ef_theme 样式。"""
+"""终末地干员、武器和装备套装的 HTML 卡片，使用共用的 ef_theme 样式。"""
 
 from __future__ import annotations
 

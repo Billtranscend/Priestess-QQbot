@@ -16,12 +16,11 @@ from nonebot.exception import MatcherException
 from nonebot.params import CommandArg, RawCommand
 from nonebot.rule import Rule
 from nonebot.typing import T_State
-from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_orm import async_scoped_session
-from nonebot_plugin_user import UserSession, get_user
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from plugins import ark_theme, ef_theme
+from plugins import answers, ark_theme, ef_theme
+from plugins.members import MemberId, member_id
 from plugins.quick_buttons import Rows, rows_of, send_buttons
 from plugins.skland.api import SklandAPI
 from plugins.skland.errors import SklandException
@@ -302,22 +301,21 @@ async def _fetch(user: SkUser, character: Character, topic_id: str) -> RogueData
 
 
 async def _load(
-    owner: int, user_session: UserSession, session: async_scoped_session, role: int | None, topic_id: str,
+    owner: int, asker: int, session: async_scoped_session, role: int | None, topic_id: str,
 ) -> RogueData | None:
-    own = owner == user_session.user_id  # 提交之后成员对象就过期了，再读编号会 MissingGreenlet
-    selected = await check_user_character(owner, user_session, session, app_code="arknights", role_index=role)
+    selected = await check_user_character(owner, asker, session, app_code="arknights", role_index=role)
     if selected is None:
         return None
     if not selected[0].skland_user_id:
         await session.rollback()
-        await UniMessage.text(NOT_SYNCED).send(at_sender=True)
+        await answers.send(NOT_SYNCED, at_sender=True)
         return None
 
     try:
         data = await _fetch(*selected, topic_id)
     except SklandException as error:
         await session.commit()
-        await UniMessage.text(rescan_text(error, own=own) or request_failed(error)).send(at_sender=True)
+        await answers.send(rescan_text(error, own=owner == asker) or request_failed(error), at_sender=True)
         return None
     await session.commit()
     return data
@@ -334,12 +332,12 @@ async def _send_page(draw: Callable[[], str], char_ids: set[str], own: bool) -> 
 
     try:
         image = await ef_theme.render_page(draw(), WIDTH, height=1, scale=1.25, quality=55)
-        await UniMessage.image(raw=image).send(at_sender=own, reply_to=not own)
+        await answers.send(image, at_sender=own, reply_to=not own)
     except MatcherException:
         raise
     except Exception as e:
         logger.warning(f"Arknights rogue page failed: {type(e).__name__}")
-        await UniMessage.text(ROGUE_FAILED).send(at_sender=own, reply_to=not own)
+        await answers.send(ROGUE_FAILED, at_sender=own, reply_to=not own)
         return False
     return True
 
@@ -353,12 +351,11 @@ def rogue_buttons(shown: str, records: int, role: int | None) -> tuple[str, Rows
 
 
 async def show_overview(
-    user_session: UserSession, session: async_scoped_session, topic_id: str, at: str | None, role: int | None,
+    owner: int, session: async_scoped_session, topic_id: str, at: str | None, role: int | None,
 ) -> None:
-    owner = user_session.user_id
-    target_id = (await get_user(user_session.platform, at)).id if at else owner
+    target_id = await member_id(at) if at else owner
     own = target_id == owner
-    data = await _load(target_id, user_session, session, role, topic_id)
+    data = await _load(target_id, owner, session, role, topic_id)
     if not data:
         return
 
@@ -376,15 +373,13 @@ async def show_overview(
 
 
 async def show_detail(
-    user_session: UserSession, session: async_scoped_session, number: int, theme: str | None, role: int | None,
-    favored: bool,
+    owner: int, session: async_scoped_session, number: int, theme: str | None, role: int | None, favored: bool,
 ) -> None:
     """只看发指令的人自己的；没写主题、角色时沿用刚看过的总览。"""
-    owner = user_session.user_id
     topic_id, last_role = _last_view(owner)
     if theme:
         topic_id = TOPICS[theme]
-    data = await _load(owner, user_session, session, last_role if role is None else role, topic_id)
+    data = await _load(owner, owner, session, last_role if role is None else role, topic_id)
     if not data:
         return
 
@@ -392,7 +387,7 @@ async def show_detail(
     if not 1 <= number <= len(records):
         label = FAVORED if favored else RECENT
         message = OUT_OF_RANGE.format(label, len(records)) if records else NO_RECORDS.format(label)
-        await UniMessage.text(message).send(at_sender=True)
+        await answers.send(message, at_sender=True)
         return
 
     record = records[number - 1]
@@ -421,7 +416,7 @@ _DETAIL = re.compile(rf"(\d+)(?:\s+({'|'.join(THEMES.values())})(?=\s|$))?\s*{RO
 
 @overview.handle()
 async def _(
-    user_session: UserSession, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
+    owner: MemberId, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
 ) -> None:
     member = about_member(arg)
     text = arg.extract_plain_text().strip()
@@ -429,20 +424,20 @@ async def _(
     if member is None and own is None:
         said = (AT_TO_VIEW if typed_number(arg) else MENTION_NOT_SEEN if typed_mention(arg)
                 else NOT_UNDERSTOOD.format(text[:20]))
-        await UniMessage.text(said).finish(reply_to=True)
+        await answers.finish(said, reply_to=True)
     at, role = member or (None, int(own[1]) if own[1] else None)
-    await show_overview(user_session, session, TOPICS[THEMES[raw.lstrip("/")]], at, role)
+    await show_overview(owner, session, TOPICS[THEMES[raw.lstrip("/")]], at, role)
 
 
 @detail.handle()
 async def _(
-    user_session: UserSession, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
+    owner: MemberId, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
 ) -> None:
     text = arg.extract_plain_text().strip()
     asked = _DETAIL.match(text)
     if asked is None:
-        await UniMessage.text(ROGUE_HINT).finish(reply_to=True)
+        await answers.finish(ROGUE_HINT, reply_to=True)
     if rest := text[asked.end():].strip():
-        await UniMessage.text(NOT_UNDERSTOOD.format(rest[:20])).finish(reply_to=True)
+        await answers.finish(NOT_UNDERSTOOD.format(rest[:20]), reply_to=True)
     number, theme, role = asked.groups()
-    await show_detail(user_session, session, int(number), theme, int(role) if role else None, favored="收藏" in raw)
+    await show_detail(owner, session, int(number), theme, int(role) if role else None, favored="收藏" in raw)

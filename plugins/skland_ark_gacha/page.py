@@ -535,11 +535,10 @@ async def measure(html: str, width: int) -> tuple[list[float], float]:
     """（每个卡池卡片的高度，页面其余部分的高度）：所有卡池放在同一列时，在浏览器里排好版但不截图。"""
     from pathlib import Path
 
-    from nonebot_plugin_htmlrender import data_source
-
+    from plugins import browser
     from plugins.skland_ef_theme.gacha import COLUMN_GAP
 
-    async with data_source.get_new_page(1, viewport={"width": width, "height": 1}) as page:
+    async with browser.new_page(viewport={"width": width, "height": 1}) as page:
         await page.goto(Path.cwd().as_uri())  # file:// 页面才能加载本地字体
         await page.set_content(html, wait_until="domcontentloaded")
         sizes = await page.evaluate(_MEASURE)

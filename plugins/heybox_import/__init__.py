@@ -18,6 +18,8 @@
 或者每晚同步还没拉到的抽卡。这些行覆盖的抽卡必须从导入里去掉，否则会重复计数，所以小黑盒的
 回答会保存下来，每当新增官方行时就据此重建导入（`reconcile`）。
 
+角色解绑以后，它的抽卡记录没有了，保存的回答也跟着删掉（`drop_unbound`）。
+
 小黑盒账号绑定的游戏 UID 和成员绑定的那款游戏的角色都对不上时，那款游戏不导入，记下这次尝试（只在内存里，
 RETRY_WINDOW 秒内有效）。成员在这期间用 /skl添加账号 绑上了那个角色，这款游戏的抽卡同步一结束就自动再导入一次，
 导入到的角色不是默认角色时顺便切换成默认，在他发指令的地方告诉他结果（`_retry`）。他没等同步结束、自己又发了
@@ -54,27 +56,26 @@ from nonebot.params import CommandArg
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
 
-require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_localstore")
 require("nonebot_plugin_orm")
+require("plugins.browser")
 require("plugins.skland")
-require("nonebot_plugin_user")
 require("plugins.skland_auto_gacha")
 require("plugins.skland_ark_gacha")
 require("nonebot_plugin_apscheduler")
 
 import nonebot_plugin_localstore as store
-from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
-from nonebot_plugin_htmlrender import get_new_page
 from nonebot_plugin_orm import async_scoped_session, get_session
-from nonebot_plugin_user import UserSession
 from sqlalchemy import delete, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plugins import answers
 from plugins import skland_ark_gacha as ark_gacha
 from plugins import skland_auto_gacha as auto_gacha
 from plugins.ark_tables import gacha_table_data
+from plugins.browser import new_page
+from plugins.members import MemberId
 from plugins.quick_buttons import Rows, send_buttons
 from plugins.shared import first_bot, tell_superusers, write_json
 from plugins.skland.model import Character, CharacterDefault, GachaRecord, SkUser
@@ -299,7 +300,7 @@ async def _fetch_once(heybox_id: str) -> dict:
     async with (
         asyncio.timeout(ANSWER_TIMEOUT / 1000 + PAGE_SPARE),
         httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
-        get_new_page(device_scale_factor=1, viewport={"width": 430, "height": 900}, user_agent=USER_AGENT) as page,
+        new_page(device_scale_factor=1, viewport={"width": 430, "height": 900}, user_agent=USER_AGENT) as page,
     ):
         await page.route(f"https://{CDN_HOST}/**", _via(client))
         async with page.expect_response(lambda r: OVERVIEW_PATH in r.url, timeout=ANSWER_TIMEOUT) as waiter:
@@ -495,22 +496,34 @@ def _snapshot_path(owner_id: int, key: str) -> Path:
 def _keep_raw(owner_id: int, key: str, heybox_id: str, result: dict) -> None:
     """来源记录：导入所依据的小黑盒回答（权限 0600，每个角色一个文件）。"""
     DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = _snapshot_path(owner_id, key)
-    write_json(path, {"heybox_id": heybox_id, "fetched": time.time(), "result": result}, ensure_ascii=False)
-    uid = str((result.get("user_info") or {}).get("uid"))
-    legacy = DATA_DIR / f"{owner_id}.json"  # 成员还不能有多个终末地角色时写的文件
-    with contextlib.suppress(OSError, ValueError):
-        if str((json.loads(legacy.read_text("utf-8")).get("result") or {}).get("user_info", {}).get("uid")) == uid:
-            legacy.unlink()
+    write_json(_snapshot_path(owner_id, key), {"heybox_id": heybox_id, "fetched": time.time(), "result": result},
+               ensure_ascii=False)
 
 
 def _snapshot(owner_id: int, key: str, uid: str) -> dict | None:
-    for path in (_snapshot_path(owner_id, key), DATA_DIR / f"{owner_id}.json"):
-        with contextlib.suppress(OSError, ValueError):
-            snapshot = json.loads(path.read_text("utf-8"))
-            if str((snapshot.get("result") or {}).get("user_info", {}).get("uid")) == str(uid):
-                return snapshot
+    with contextlib.suppress(OSError, ValueError):
+        snapshot = json.loads(_snapshot_path(owner_id, key).read_text("utf-8"))
+        if str((snapshot.get("result") or {}).get("user_info", {}).get("uid")) == str(uid):
+            return snapshot
     return None
+
+
+@scheduler.scheduled_job(
+    "cron", hour=4, minute=45, timezone="Asia/Shanghai", id="heybox_drop_unbound", misfire_grace_time=3600)
+async def drop_unbound() -> int:
+    """删掉已经解绑的角色保存的小黑盒回答，返回删了几份。封禁时 skland_health 也叫它，不等每天这一次。"""
+    files = await asyncio.to_thread(lambda: set(DATA_DIR.glob("*.json")))  # 先列文件再查绑定：这中间新导入的不会被误删
+    async with get_session() as session:
+        rows = await session.execute(
+            select(SkUser.owner_id, Character).join(Character, Character.account_id == SkUser.id)
+            .where(Character.app_code.in_(GAMES)))
+        bound = {_snapshot_path(owner_id, _snapshot_key(character)) for owner_id, character in rows}
+    gone = files - bound if bound else set()  # 一个绑定都没有多半是数据库不对，不是大家都解绑了
+    for path in gone:
+        path.unlink(missing_ok=True)
+    if gone:
+        logger.info(f"Heybox import: {len(gone)} kept answers of unbound roles removed")
+    return len(gone)
 
 
 async def reconcile(character_id: int) -> str:
@@ -772,7 +785,7 @@ def heybox_id_in(text: str) -> str:
     return runs[0] if len(runs) == 1 else ""
 
 
-async def _import(matcher, user_session: UserSession, session, arg: Message) -> None:
+async def _import(matcher, user_id: int, session, arg: Message) -> None:
     """/导入小黑盒：同一个小黑盒 ID 依次导入终末地和明日方舟，一条回复写两款游戏的结果。"""
     asked_at = time.time()  # 官方机器人能回复这条消息的时间从它收到时算起
     text = arg.extract_plain_text().strip()
@@ -785,9 +798,8 @@ async def _import(matcher, user_session: UserSession, session, arg: Message) -> 
             "导入前请先在小黑盒的「抽卡分析」里点一次更新。\n"
             "只能导入与你已绑定的游戏 UID 相同的小黑盒账号。"
         )
-    user_id = user_session.user_id
     games = await _games(user_id, session)
-    await session.rollback()  # 注入的用户和角色查询共用事务，排队前归还连接。
+    await session.rollback()  # 排队前归还数据库连接
     if games is None:
         logger.info("Heybox import refused: not bound")
         await matcher.finish(NOT_BOUND, at_sender=True)
@@ -805,7 +817,7 @@ async def _import(matcher, user_session: UserSession, session, arg: Message) -> 
         apps = [app for app, roles in games.items() if roles]
         names = "和".join(GAMES[app] for app in apps)
         waiting = any(_page_lock(app).locked() for app in apps)
-        await UniMessage.text(RECEIVED.format(games=names) + (QUEUED if waiting else "")).send(at_sender=True)
+        await answers.send(RECEIVED.format(games=names) + (QUEUED if waiting else ""), at_sender=True)
         try:
             imported = await _import_games(user_id, heybox_id, apps)
         except ImportBusy:
@@ -830,15 +842,15 @@ async def _import(matcher, user_session: UserSession, session, arg: Message) -> 
     text = "\n\n".join(lines)
     if mismatched and all(outcome in ("mismatch", "no_data", "no_role", "failed") for outcome in outcomes.values()):  # 一款也没导入
         text = f"{IMPORT_FAILED}\n{text}"
-    await UniMessage.text(text).send(at_sender=True)
+    await answers.send(text, at_sender=True)
     if offers := {app_code: offer for app_code, (_, offer) in notes.items() if offer is not None}:
         # 无文字兜底：回复里已经写了想切换发什么
         await send_buttons(SWITCH_CARD, _switch_rows(offers))
 
 
 @import_cmd.handle()
-async def _(event: MessageEvent, user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg()) -> None:
-    await _import(import_cmd, user_session, session, arg)
+async def _(event: MessageEvent, user_id: MemberId, session: async_scoped_session, arg: Message = CommandArg()) -> None:
+    await _import(import_cmd, user_id, session, arg)
 
 
 # ── 导入到的不是默认角色 ───────────────────────────────────────────────
@@ -1177,7 +1189,7 @@ async def password_login() -> bool:
         async with (
             asyncio.timeout(RENEW_TIMEOUT / 1000 + PASSWORD_LOGIN_WAIT),
             httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
-            get_new_page(**LOGIN_BROWSER) as page,
+            new_page(**LOGIN_BROWSER) as page,
         ):
             await page.route(f"https://{CDN_HOST}/**", _via(client))
             await page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
@@ -1240,7 +1252,7 @@ async def _fetch_ark_once(heybox_id: str) -> dict:
     async with (
         asyncio.timeout(ARK_TIMEOUT / 1000 + PAGE_SPARE),
         httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
-        get_new_page(**LOGIN_BROWSER, storage_state=_saved_login()) as page,
+        new_page(**LOGIN_BROWSER, storage_state=_saved_login()) as page,
     ):
         await page.route(f"https://{CDN_HOST}/**", _via(client))
         # 网页版会跳到“请在 App 中打开”，跳走会中断还没回来的请求；回 204，浏览器就留在原页面
@@ -1302,7 +1314,7 @@ async def renew_login() -> float:
     async with (
         asyncio.timeout(RENEW_TIMEOUT / 1000 + PAGE_SPARE),
         httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
-        get_new_page(**LOGIN_BROWSER, storage_state=_saved_login()) as page,
+        new_page(**LOGIN_BROWSER, storage_state=_saved_login()) as page,
     ):
         await page.route(f"https://{CDN_HOST}/**", _via(client))
         await page.route(OPEN_IN_APP, lambda route: route.fulfill(status=204))
@@ -1392,7 +1404,7 @@ async def _(event: MessageEvent) -> None:
         _lock,
         asyncio.timeout(LOGIN_WAIT + RENEW_TIMEOUT / 1000),
         httpx.AsyncClient(timeout=FETCH_TIMEOUT / 1000, follow_redirects=True) as client,
-        get_new_page(**LOGIN_BROWSER) as page,
+        new_page(**LOGIN_BROWSER) as page,
     ):
         await page.route(f"https://{CDN_HOST}/**", _via(client))
         try:
@@ -1400,8 +1412,8 @@ async def _(event: MessageEvent) -> None:
         except Exception as e:
             logger.warning(f"Heybox login: no QR code ({type(e).__name__})")
             await login_cmd.finish("小黑盒的登录页面没有加载出来，请稍后再发 /小黑盒登录")
-        await UniMessage.image(raw=picture).send()
-        await UniMessage.text("请用机器人专用的小黑盒账号，在小黑盒 App 里扫码并确认登录（约 2 分钟内有效）").send()
+        await answers.send(picture)
+        await answers.send("请用机器人专用的小黑盒账号，在小黑盒 App 里扫码并确认登录（约 2 分钟内有效）")
         deadline = time.monotonic() + LOGIN_WAIT
         while time.monotonic() < deadline and not _login_expires(state):
             await asyncio.sleep(2)

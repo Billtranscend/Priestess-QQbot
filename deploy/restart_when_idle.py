@@ -5,7 +5,7 @@
 读取服务本次启动以来的日志，把每条 "Event will be handled by Matcher(...)" 和该 matcher 的
 "running complete" / "failed" 行配对。只比较总数不够：无关的多余 "complete" 行可能掩盖一个
 仍在运行的处理器，这时重启会截断它的回复。终局通关数据和配装采集（每晚 01:00，以及启动后的补采集）、卫戍榜统计（每天 10:30 约 7 分钟，
-以及启动后的补统计）和森空岛体检（每周一 04:00，以及 /森空岛体检）开始了还没结束时也会等待；
+以及启动后的补统计）、森空岛体检（每周一 04:00，以及 /森空岛体检）和发到各群的通知开始了还没结束时也会等待；
 夜间森空岛签到（北京时间 00:05 一轮签完两款游戏）从 00:00 到 00:50 同样等待，除非当晚两份签到结果都已在 00:05 之后写入：定时任务不留
 matcher 日志，只看 matcher 日志会在签到中途重启；00:05 之前那几分钟也等，因为跨过 00:05 才起来的话，当晚的签到任务就错过了。
 零点前的 token 预刷新（最早 23:30，按账号数晚一些开始）也不留日志，中途重启当晚就不再预刷新：23:29:30 到零点一律等待。
@@ -46,20 +46,20 @@ JOB_WINDOWS = (
     ((10, 29), (10, 40), None, "stronghold board count (10:30)"),
     ((18, 9), (18, 12), None, "Heybox login renewal (18:10)"),
 )
-# Alconna 指令开始处理时日志记为 "AlconnaMatcherMeta(...)"，
-# 结束时却记为 "AlconnaMatcher(...)"。
-STARTED = re.compile(r"Event will be handled by (\w*Matcher)(?:Meta)?(\(.*?\))\s*$")
+STARTED = re.compile(r"Event will be handled by (Matcher\(.*?\))\s*$")
 # "running is cancelled"：运行预处理器拒绝了这条指令（例如绑定检查）。
 # 通关数据和配装采集（plugins/endfield_guide/echoes.py 的 collect）：开始记 started，之后有进度行，结束记 collected 或 failed。
 COLLECTION_STARTS = ("War Echoes collection started", "War Echoes collection progress")
 COLLECTION_ENDS = ("War Echoes clears collected", "War Echoes collection failed")
-FINISHED = re.compile(r"(?:Running )?(\w*Matcher\(.*?\)) (?:running complete|running is cancelled|failed\.?)\s*$")
+FINISHED = re.compile(r"(?:Running )?(Matcher\(.*?\)) (?:running complete|running is cancelled|failed\.?)\s*$")
 # 卫戍榜统计：排定（启动后先等一分钟）或开始时记一行，结束时记上榜人数或失败（plugins/arknights_garrison 的 collect）。
 BOARD_COUNT_STARTS = re.compile(r"Arknights stronghold board: count (?:scheduled|started)")
 BOARD_COUNT_ENDS = re.compile(r"Arknights stronghold board: (?:\d+ on the board of \d+ members|count failed)")
 # 森空岛体检（plugins/skland_health 的 run）：开始记 started，结束记结果（"{'apply': …"）或 failed。
 HEALTH_STARTS = re.compile(r"Skland health check: started")
 HEALTH_ENDS = re.compile(r"Skland health check: (?:\{'apply'|failed)")
+# 活动开启、资料库更新的通知（plugins/group_notice.py）：发之前就记成发过了，这时停掉，还没收到的群就收不到了。
+NOTICE_STARTS, NOTICE_ENDS = "Group notice: sending", "Group notice: finished"
 
 
 def journal() -> list[str]:
@@ -79,9 +79,10 @@ def journal() -> list[str]:
 def busy(lines: list[str]) -> list[str]:
     running: Counter[str] = Counter()
     collecting = counting = checking = False
+    notices = 0
     for line in lines:
         if match := STARTED.search(line):
-            running[match.group(1) + match.group(2)] += 1
+            running[match.group(1)] += 1
         elif match := FINISHED.search(line):
             if running[match.group(1)] > 0:
                 running[match.group(1)] -= 1
@@ -97,6 +98,10 @@ def busy(lines: list[str]) -> list[str]:
             checking = True
         elif HEALTH_ENDS.search(line):
             checking = False
+        elif NOTICE_STARTS in line:
+            notices += 1
+        elif NOTICE_ENDS in line:
+            notices -= 1
     reasons = [f"{name} x{count}" for name, count in running.items() if count > 0]
     if collecting:
         reasons.append("endgame clear collection in progress")
@@ -104,6 +109,8 @@ def busy(lines: list[str]) -> list[str]:
         reasons.append("Arknights stronghold board count in progress")
     if checking:
         reasons.append("Skland health check in progress")
+    if notices > 0:
+        reasons.append("notice on its way to the groups")
     return reasons
 
 

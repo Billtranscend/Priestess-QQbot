@@ -28,22 +28,20 @@ from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
 
 require("plugins.skland")
-require("nonebot_plugin_htmlrender")
 require("nonebot_plugin_localstore")
 require("nonebot_plugin_orm")
 require("nonebot_plugin_apscheduler")
 
 import nonebot_plugin_localstore as store
-from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_orm import get_session
 from sqlalchemy import select
 
-from plugins import ef_theme
+from plugins import answers, ef_theme
+from plugins.members import member_numbers, owner_id_of
 from plugins.quick_buttons import send_buttons
 from plugins.shared import write_json
 from plugins.skland.model import Character, CharacterDefault
-from plugins.skland_roles import member_numbers, owner_id_of
 from plugins.strict_command import strict
 
 from . import arknights, endfield
@@ -206,7 +204,7 @@ async def _send(matcher, game: Game, bot: Bot, event: MessageEvent, render: Call
         if html is None:
             await matcher.finish(empty)
         image = await ef_theme.render_page(html, game.look.width, height=600, scale=game.look.scale, quality=game.look.quality)
-        await UniMessage.image(raw=image).send()
+        await answers.send(image)
     except MatcherException:
         raise
     except Exception as e:  # 出图或发送出错：至少告诉他没成功，不能一声不响

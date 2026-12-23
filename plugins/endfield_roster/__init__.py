@@ -27,16 +27,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 require("plugins.skland")
 require("plugins.endfield_wiki")
-require("nonebot_plugin_htmlrender")
-require("nonebot_plugin_user")
 require("nonebot_plugin_orm")
 
-from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_orm import async_scoped_session
-from nonebot_plugin_user import UserSession, get_user
 
-from plugins import ef_theme
+from plugins import answers, ef_theme
 from plugins.endfield_wiki import ZMD_NOT_READY
+from plugins.members import MemberId, member_id
 from plugins.open_box import NO_OPERATORS, SEPARATORS, UNOWNED, Box, CardRequest, page_of
 from plugins.skland.api import SklandAPI
 from plugins.skland.db_handler import keep_tokens
@@ -158,15 +155,15 @@ async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bo
     try:
         query = read_query(request.words, card.chars)
     except ValueError as e:
-        await UniMessage.text(str(e)).finish(at_sender=True)
+        await answers.finish(str(e), at_sender=True)
     if not missing.ready():
         if query.unowned:
-            await UniMessage.text(ZMD_NOT_READY).finish(at_sender=True)
+            await answers.finish(ZMD_NOT_READY, at_sender=True)
         box = replace(box, filters=tuple(word for word in box.filters if word != UNOWNED))
     found = await _find(card, query)
     if not found and request.words:
         message = NO_OPERATORS.format(len(card.chars), query.summary)
-        await UniMessage.text(message).finish(at_sender=own, reply_to=not own)
+        await answers.finish(message, at_sender=own, reply_to=not own)
     shown, number, total = page_of(found, request.page, page.PER_PAGE)
     levels = [level for char in card.chars for _, level in skill_levels(char)]
     logger.info(f"Endfield roster: {len(card.chars)} operators, "
@@ -178,7 +175,7 @@ async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bo
             html = await _list_html(card, query, shown, count=len(found), number=number, total=total)
         image = await ef_theme.render_page(html, page.WIDTH, height=1, quality=page.QUALITY)
         # 标明是谁的卡：查自己的就 @ 本人；查别人的就引用指令，能看出是谁查了谁。
-        await UniMessage.image(raw=image).send(at_sender=own, reply_to=not own)
+        await answers.send(image, at_sender=own, reply_to=not own)
     except MatcherException:
         raise
     except Exception as e:
@@ -190,11 +187,11 @@ async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bo
 
 @roster.handle()
 async def _(
-    event: MessageEvent, user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg()
+    event: MessageEvent, owner: MemberId, session: async_scoped_session, arg: Message = CommandArg()
 ) -> None:
     request = BOX.request(event.message, arg)
     if request is None:
-        await UniMessage.text(CODE_EXPIRED).finish(at_sender=True)
+        await answers.finish(CODE_EXPIRED, at_sender=True)
     if request.platform_id is None and typed_mention(arg):
         await roster.finish(MENTION_NOT_SEEN)
     box, own = BOX, False
@@ -203,12 +200,10 @@ async def _(
         # 翻页的按钮也要带着这个 UID
         box, request = replace(BOX, command=f"{BOX.command} {uid}"), replace(request, words=request.words[1:])
     else:
-        owner = user_session.user_id
-        target = (await get_user(user_session.platform, request.platform_id)).id if request.platform_id else owner
+        target = await member_id(request.platform_id) if request.platform_id else owner
         own = target == owner
         # 群友的默认角色，或按 /skl角色 里的序号指定自己的另一个角色
-        selected = await check_user_character(
-            target, user_session, session, app_code="endfield", role_index=request.role)
+        selected = await check_user_character(target, owner, session, app_code="endfield", role_index=request.role)
         if selected is None:  # 未绑定或没有默认角色：原因已经发出
             return
         user, character = selected

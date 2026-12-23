@@ -1,14 +1,18 @@
 import asyncio
 import faulthandler
+import fcntl
 import gc
 import os
+import signal
 import socket
 import time
 from collections.abc import Coroutine
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn
 
 import nonebot
+import uvloop
 from nonebot import logger
 from nonebot.adapters.onebot.v11 import Adapter as OneBotV11Adapter
 from nonebot.adapters.qq import Adapter as QQAdapter
@@ -18,9 +22,9 @@ from plugins.shared import share_default_ssl
 faulthandler.enable()  # 卡死被 systemd 结束时，先把各线程停在哪一行写进日志
 
 nonebot.init(
+    driver="~httpx+~websockets",  # 只往外连，不开端口。在这里定下，.env 里写着别的 DRIVER 也不用管
     localstore_use_cwd=True,
     alembic_startup_check=True,
-    htmlrender_browser="chromium",
 )
 share_default_ssl()  # 先于适配器和插件：不传 verify 的 httpx 客户端共用一份证书配置
 
@@ -158,12 +162,12 @@ load_required_plugin("plugins.log_privacy")
 load_required_plugin("plugins.sqlite_foreign_keys")
 load_required_plugin("plugins.command_tolerance")
 load_required_plugin("plugins.official_bridge")
+load_required_plugin("plugins.browser")
 load_required_plugin("plugins.skland")
 load_required_plugin("plugins.endfield_wiki")
 load_required_plugin("plugins.arknights_wiki")
 load_required_plugin("plugins.skland_ef_pools")
 load_required_plugin("plugins.skland_resource_resilience")
-load_required_plugin("plugins.render_image_cache")
 load_required_plugin("plugins.skland_ark_assets")
 load_required_plugin("plugins.skland_ef_theme")
 load_required_plugin("plugins.skland_auto_gacha")
@@ -188,5 +192,43 @@ for _local in sorted(Path(__file__).with_name("local_plugins").glob("*/__init__.
     load_required_plugin(f"local_plugins.{_local.parent.name}")
 
 
+STARTUP_FAILED = 3  # 退出码：不是 0，systemd 才会再启动一次
+
+
+def _only_copy() -> None:
+    """同一个文件夹里只能开一个：开了两个的话，签到、同步、推送都会来两遍。锁的是文件夹本身，进程一没就放开，不留文件。"""
+    try:
+        fcntl.flock(os.open(Path(__file__).parent, os.O_RDONLY), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        logger.error("Another copy of the bot is running in this folder. Exiting.")
+        os._exit(STARTUP_FAILED)
+
+
+async def _serve() -> NoReturn:
+    """跑完启动钩子，等到 systemd 的 SIGTERM（终端里是 Ctrl+C），跑完停机钩子，马上退出。
+
+    不用 nonebot.run()：启动失败时它以 0 退出，systemd 就不会再启动；启动途中收到信号，它不跑停机钩子；
+    停机后它还要等每个后台线程做完手上的事，一个慢的下载就能拖几分钟。
+    """
+    stop = asyncio.Event()
+    for name in (signal.SIGTERM, signal.SIGINT):
+        asyncio.get_running_loop().add_signal_handler(name, stop.set)
+    try:
+        await driver._lifespan.startup()
+    except BaseException:  # 连 SystemExit、被取消也算：以 0 退出的话 systemd 不会再启动
+        logger.exception("Application startup failed. Exiting.")
+        os._exit(STARTUP_FAILED)
+    logger.info("Application startup complete.")
+    await stop.wait()
+    logger.info("Shutting down")
+    try:
+        await driver._lifespan.shutdown()
+        logger.info("Application shutdown complete.")
+    except BaseException:
+        logger.exception("Application shutdown failed. Exiting.")
+    os._exit(0)
+
+
 if __name__ == "__main__":
-    nonebot.run()
+    _only_copy()
+    asyncio.run(_serve(), loop_factory=uvloop.new_event_loop)

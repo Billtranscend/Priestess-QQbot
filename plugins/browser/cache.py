@@ -19,7 +19,7 @@ from playwright.async_api import TimeoutError as FetchTimeout
 
 # 这些域名的图片按游戏内 id（角色、武器、物品、卡池横幅）固定不变；超过 MAX_AGE 后重新拉取
 HOSTS = (
-    "web.hycdn.cn", "bbs.hycdn.cn", "endfieldtools.dev", "torappu.prts.wiki", "media.prts.wiki", "data.akedata.wiki",
+    "web.hycdn.cn", "bbs.hycdn.cn", "torappu.prts.wiki", "media.prts.wiki", "data.akedata.wiki",
     "raw.githubusercontent.com",  # 网页里只有卫戍协议的 Boss 图从这里取
 )
 URL_RE = re.compile(r"^https?://(?:" + "|".join(re.escape(h) for h in HOSTS) + r")/")

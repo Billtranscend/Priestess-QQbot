@@ -15,9 +15,9 @@ from nonebot.adapters import Message
 from nonebot.params import CommandArg, RawCommand
 from nonebot.permission import SUPERUSER
 from nonebot_plugin_orm import async_scoped_session
-from nonebot_plugin_user import UserSession
 
 from plugins.command_tolerance import FAILED
+from plugins.members import MemberId
 from plugins.strict_command import alone, role_index, with_role
 
 from ..db_handler import get_accounts
@@ -101,12 +101,11 @@ def _game_of(raw: str) -> SignGame:
 
 
 @sign.handle()
-async def _(user_session: UserSession, session: async_scoped_session, raw: str = RawCommand()) -> None:
+async def _(owner_id: MemberId, session: async_scoped_session, raw: str = RawCommand()) -> None:
     """签自己这款游戏的全部角色；指令后面写了角色序号也一样，签过的不会再签。"""
     from plugins import skland_health  # 在本插件之后加载
 
     game = _game_of(raw)
-    owner_id = user_session.user_id
     account_ids = [account.id for account in await get_accounts(owner_id, session)]
     await session.rollback()
     if not account_ids:
@@ -140,13 +139,12 @@ def _status_text(game: SignGame, mine: Callable[[SignCacheEntry], bool]) -> str:
 
 @status.handle()
 async def _(
-    user_session: UserSession, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
+    owner_id: MemberId, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
 ) -> None:
-    game = _game_of(raw)
-    number, owner_id = role_index(arg), user_session.user_id
+    game, number = _game_of(raw), role_index(arg)
     role_id = None
     if number is not None:
-        selected = await check_user_character(owner_id, user_session, session, app_code=game, role_index=number)
+        selected = await check_user_character(owner_id, owner_id, session, app_code=game, role_index=number)
         if selected is None:
             return
         role_id = selected[1].id
@@ -157,9 +155,8 @@ async def _(
 
 
 @both_status.handle()
-async def _(user_session: UserSession, session: async_scoped_session) -> None:
+async def _(owner_id: MemberId, session: async_scoped_session) -> None:
     """自己的两款游戏一起看。"""
-    owner_id = user_session.user_id
     if not await get_accounts(owner_id, session):
         await both_status.finish(NOT_BOUND, at_sender=True)
     texts = [_status_text(game, lambda entry: entry["owner_id"] == owner_id) for game in SHORT_NAMES]

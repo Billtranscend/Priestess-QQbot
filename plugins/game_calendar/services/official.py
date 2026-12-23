@@ -34,18 +34,16 @@ def _through(text: str) -> datetime:
     return moment + timedelta(minutes=1) if moment.minute == 59 else moment
 
 
-def version_of(article: Article, versions: list[Version]) -> Version | None:
-    """公告维护结束即开服，不能把下一版的开服时刻当作本版维护开始。"""
-    name = article.title.removesuffix(VERSION_SUFFIX).strip("「」 ")
-    known = next((v for v in versions if v.title == name), None)
+def version_of(article: Article) -> Version | None:
+    """维护结束即开服。结束时间版本说明里没有，另外推算。"""
     for heading, line in zip(article.lines, article.lines[1:]):
         if heading.replace(" ", "") == "■更新维护时间" and len(times := STAMP.findall(line)) == 2:
             try:
-                return Version(versionKey=article.cid, title=name, startsAt=_date(times[1]),
-                               endsAt=known.endsAt if known else None, closedAt=_date(times[0]))
+                return Version(title=article.title.removesuffix(VERSION_SUFFIX).strip("「」 "),
+                               closedAt=_date(times[0]), startsAt=_date(times[1]))
             except ValueError:
-                logger.debug(f"Endfield official maintenance skipped: invalid time")
-    return known
+                logger.debug("Endfield official maintenance skipped: invalid time")
+    return None
 
 
 def _span(text: str, version: Version | None) -> tuple[datetime, datetime | None]:
@@ -73,13 +71,11 @@ def _span(text: str, version: Version | None) -> tuple[datetime, datetime | None
 def _event(name: str, category: str, text: str, version: Version | None) -> Event | None:
     try:
         start, end = _span(text, version)
-        relative = "版本更新后" in text or "版本期间" in text
         return Event(title=name, category=category, start=start, end=end,
                      until_maintenance="版本更新维护前" in text or "版本期间" in text,
-                     estimated_start=relative and not (version and version.closedAt),
                      permanent=category == "permanent" and not end)
     except ValueError:
-        logger.debug(f"Endfield official event skipped: unsupported time or name")
+        logger.debug("Endfield official event skipped: unsupported time or name")
         return None
 
 
@@ -96,7 +92,7 @@ def _pool_type(title: str) -> str:
     return "arsenal" if "申领" in title else "operator"
 
 
-def pools(article: Article, version: Version | None, versions: list[Version] | None = None) -> list[Event]:
+def pools(article: Article, version: Version | None) -> list[Event]:
     for line, following in zip(article.lines, article.lines[1:] + [""]):
         if line.startswith("▼//开放时间"):
             span = following
@@ -104,19 +100,16 @@ def pools(article: Article, version: Version | None, versions: list[Version] | N
             span = match[1]
         else:
             continue
-        # 换版时列表中还可能留着上个版本的卡池公告。
-        if named := re.search(r"「([^」]+)」版本", span):
-            if not version or named[1] != version.title:
-                version = next((v for v in versions or [] if v.title == named[1]), None)
-        elif "版本更新维护前" in span and (stamp := STAMP.match(span)):
+        # 换版时列表里还可能留着上个版本的卡池公告：它的时间不能按这一版推算。
+        if version and (named := re.search(r"「([^」]+)」版本", span)) and named[1] != version.title:
+            version = None
+        elif version and "版本更新维护前" in span and (stamp := STAMP.match(span)):
             try:
-                start = _date(stamp[0])
+                if _date(stamp[0]) < version.startsAt:
+                    version = None
             except ValueError:
-                logger.debug(f"Endfield official pool skipped: invalid start")
+                logger.debug("Endfield official pool skipped: invalid start")
                 return []
-            version = next((v for v in versions or [] if v.endsAt and v.startsAt <= start < v.endsAt), version)
-            if version and start < version.startsAt:
-                version = None
         result = []
         for part in re.finditer(r"「([^」]+)」([^「]*)", article.title):
             event = _event(part[1], _pool_type(part[0]), span, version)
@@ -124,14 +117,14 @@ def pools(article: Article, version: Version | None, versions: list[Version] | N
                 event.up = _up(part[1], article.lines)
                 result.append(event)
         return result
-    logger.debug(f"Endfield official pool skipped: missing time")
+    logger.debug("Endfield official pool skipped: missing time")
     return []
 
 
 def _item(section: str, heading: str, lines: list[str], version: Version | None) -> list[Event]:
     names = QUOTED.findall(heading)
     if not names:
-        logger.debug(f"Endfield official item skipped: missing name")
+        logger.debug("Endfield official item skipped: missing name")
         return []
     base = name = names[0]
     category = _pool_type(heading) if section == SECTIONS[0] else "limited"
@@ -177,7 +170,7 @@ def _item(section: str, heading: str, lines: list[str], version: Version | None)
                 event.up = _up(base, lines)
             result.append(event)
     if not result and not attempted:
-        logger.debug(f"Endfield official item skipped: no supported schedule")
+        logger.debug("Endfield official item skipped: no supported schedule")
     return result
 
 
@@ -197,7 +190,7 @@ def release(article: Article, version: Version | None) -> list[Event]:
         elif section == "全新区域" and version:
             for area in QUOTED.findall(line):
                 result.append(Event(title=f"「{area}」{REGION}", category="permanent",
-                                    start=version.startsAt, permanent=True, estimated_start=not version.closedAt))
+                                    start=version.startsAt, permanent=True))
         elif heading:
             lines.append(line)
     return result

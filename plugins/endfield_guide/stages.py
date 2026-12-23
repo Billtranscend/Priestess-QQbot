@@ -102,7 +102,6 @@ class Covers:
 
 
 def _thumbnail(data: bytes, width: int, out: Path) -> None:
-    Image.MAX_IMAGE_PIXELS = None  # 关卡原图为 2640 x 1920
     image = Image.open(io.BytesIO(data))
     image = image.convert("RGBA" if "A" in image.getbands() or image.mode == "P" else "RGB")
     if image.width > width:

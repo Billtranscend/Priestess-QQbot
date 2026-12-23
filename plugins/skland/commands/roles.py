@@ -9,11 +9,10 @@ from nonebot import logger, on_command
 from nonebot.adapters import Message
 from nonebot.params import CommandArg, RawCommand
 from nonebot.permission import SUPERUSER
-from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_orm import async_scoped_session, get_session
-from nonebot_plugin_user import UserSession
 
-from plugins import skland_exits as exits, skland_roles
+from plugins import answers, skland_exits as exits, skland_roles
+from plugins.members import MemberId
 from plugins.quick_buttons import Button, Rows, plain, rows_fit, rows_of, send_buttons
 from plugins.strict_command import alone
 
@@ -87,7 +86,7 @@ async def _explain(game: str, text: str, offers: Offers) -> None:
     rows = [row for other, roles in offers.items() if other != game for row in rows_fit(role_choices(other, roles))]
     # 无文字兜底：说明里已经写了要发的指令，按钮发不出时在这里带 @ 发一遍
     if not await send_buttons(plain(text), [*rows, [UPDATE]]):
-        await UniMessage.text(text).send(at_sender=True)
+        await answers.send(text, at_sender=True)
 
 
 # ── 看和更新 ───────────────────────────────────────────────────
@@ -101,15 +100,13 @@ update_all = on_command(
 
 
 @show.handle()
-async def _(user_session: UserSession, session: async_scoped_session) -> None:
-    owner_id = user_session.user_id
+async def _(owner_id: MemberId, session: async_scoped_session) -> None:
     if await send_roles(owner_id, session) and (offer := role_offer(await switchable(owner_id, session))):
         await send_buttons(*offer)  # 无文字兜底：图上已有结果，图后再跟一条文字会刷屏
 
 
 @update.handle()
-async def _(user_session: UserSession, session: async_scoped_session) -> None:
-    owner_id = user_session.user_id
+async def _(owner_id: MemberId, session: async_scoped_session) -> None:
     account_ids = [account.id for account in await get_accounts(owner_id, session)]
     await session.rollback()
     if not account_ids:
@@ -182,10 +179,9 @@ def number_explained(game: str, number: int, accounts: int, roles: list[Characte
 
 @switch.handle()
 async def _(
-    user_session: UserSession, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
+    owner_id: MemberId, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
 ) -> None:
     game = "arknights" if "方舟" in raw or "mrfz" in raw else "endfield"
-    owner_id = user_session.user_id
     asked = arg.extract_plain_text().strip()
     number = int(asked) if asked.isdecimal() else None
     if asked and number is None:

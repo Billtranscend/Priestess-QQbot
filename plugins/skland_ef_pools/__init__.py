@@ -6,7 +6,7 @@ endfield_wiki 跟随 AKEData，在索引里构建 `gacha_pools`。这里的卡�
 也就是还没开放时为 UNKNOWN_RETRY）。页面正常回答却没有横幅的（例如武器池只有 up6_banner 那张武器图）连同 up6_banner
 存进表里，并记下当时 wiki 索引的版本（CHECKED）：重启后也记得，资料库出了新版本才再问一次，那时真有新图也能补上。
 页面不认识已经结束的卡池，它们的图只有存过的表里才有，所以随代码带一份（banners.json），给表里还没有图的卡池用；
-其中早期的地址来自 GitHub 上的 FrostN0v0/EndfieldGachaPoolTable。
+其中大部分地址来自 GitHub 上的 FrostN0v0/EndfieldGachaPoolTable。
 
 启动完成后、每天早上和 /资源更新 时由 skland_resource_resilience 调用 load（本地缓存不全时在启动过程中）；
 之后每 REFRESH_MINUTES 分钟，在 wiki 索引有变化或缺图时刷新。全新部署要等 endfield_wiki 收录完第一次才有索引：那几分钟

@@ -1,7 +1,7 @@
 """卫戍协议的图：战绩（/卫，内容由 view.py 算好）、卫戍榜和全服统计。
 
 明日方舟终端风格（plugins/ark_theme），部件与 /mrfz开盒 相同，每个图标旁都写上名字和数字。
-干员头像用 /mrfz开盒 缓存在本地的方头像，等级图标在 icons 里；其他图标是网上的地址，渲染时经 render_image_cache 走磁盘缓存。
+干员头像用 /mrfz开盒 缓存在本地的方头像，等级图标在 icons 里；其他图标是网上的地址，渲染时由 plugins/browser 走磁盘缓存。
 """
 
 from __future__ import annotations

@@ -19,9 +19,9 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from nonebot import get_driver, logger
-from nonebot_plugin_user.models import Bind
 from sqlalchemy import select
 
+from plugins.members.model import Bind
 from plugins.shared import write_json
 from plugins.skland.model import SkUser
 

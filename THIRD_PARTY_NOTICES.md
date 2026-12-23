@@ -23,17 +23,20 @@ comes with its own license. The acknowledgements table in `README.md` lists the 
   - `plugins/ark_tables.py`, `plugins/skland_pools.py` (operator catalog, pool tables) and
     `plugins/skland_resource_resilience/` (their updates, skill icons and operator avatars): adapted
     from `data_source.py`, `download.py` and `schemas/arknights/game_data.py`.
-  - `plugins/arknights_garrison/view.py` (what the stronghold pages show): adapted from
-    `schemas/arknights/garrison.py`.
+  - `plugins/arknights_garrison/` (`view.py`: what the stronghold pages show; the bond count in
+    `season.py`): adapted from `schemas/arknights/garrison.py`.
   - `plugins/arknights_roster/` (`query.py`, `roster.py`: operator filters and the operator list):
     adapted from `schemas/arknights/operator_query.py` and `schemas/arknights/operators.py`.
+  - Smaller pieces: names and paths of pictures in `plugins/arknights_roster/tiles.py` and
+    `plugins/skland_ark_assets/`, from `filters.py`; the query for default roles in
+    `plugins/skland_roles.py`, from `account.py`.
   - `plugins/skland_ef_theme/`: the templates (`ef_gacha.html.jinja2`, `ef_gacha_macros.html.jinja2`)
     started as restyled versions of the templates of the same names in nonebot-plugin-skland 0.7.1; the
     data they are given and the layout are this project's own. Parts of `gacha.py` are adapted from its
     `ef_gacha_history_handler`.
-  - The icons in `plugins/arknights_roster/icons/`, `plugins/arknights_garrison/icons/` and
-    `plugins/endfield_roster/icons/` come from its `resources/images/`. They show content of Arknights
-    and Arknights: Endfield and belong to Hypergryph; see "Game data and assets" below.
+  - All pictures in the `icons/` folders of the plugins and in `plugins/skland/templates/` come from its
+    `resources/images/`; those of the roguelike pages were converted to WebP. They show content of
+    Arknights and Arknights: Endfield and belong to Hypergryph; see "Game data and assets" below.
 - License: MIT
 
 ```
@@ -60,6 +63,48 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## nonebot-plugin-user
+
+- Source: https://github.com/he0119/nonebot-plugin-user
+- Used in: `plugins/members/`: the two tables (`model.py`, `migrations/fc352174a592_tables.py`) are adapted
+  from its `models.py` and its migrations, so that a database made with it is used as it is; creating a
+  member (`__init__.py`) follows its `utils.py`.
+- License: MIT, Copyright (c) 2023 hemengyang. The license text is the one printed above for
+  nonebot-plugin-skland, with this copyright line.
+
+## AKEDatabase (the AKEData website)
+
+- Source: https://github.com/NagiYume/AKEDatabase
+- Author: NagiYume (渚汐奏梦), who agreed to this use.
+- Used in: `plugins/endfield_wiki/data.py`. How skill values, potentials and base skills are filled in and
+  worded, and how the bonuses of enemies are added up, is ported to Python from its JavaScript
+  (`character.js`, `ake-stats.js`, `ake-enemy-renderer.js` and `dungeon-stage.js` in `apps/web/src/runtime/`).
+- License: GNU Affero General Public License v3.0 according to its README, which is also the license of this
+  repository (see `LICENSE`). The `LICENSE` file in its repository holds the GNU General Public License v3.0.
+
+## Nicknames of the operators
+
+`plugins/arknights_wiki/aliases.json` was compiled, with changes, mostly from PRTS Wiki (https://prts.wiki/,
+CC BY-NC-SA 4.0: the redirects to the operator pages and the operator list), and from
+
+- the nickname table of nonebot_plugin_arktools (https://github.com/NumberSir/nonebot_plugin_arktools, MIT,
+  Copyright (c) 2022 Number_Sir; the license text is the one printed above for nonebot-plugin-skland, with this
+  copyright line),
+- the page 趣味知识 of the Arknights wiki on BWIKI (https://wiki.biligame.com/arknights/趣味知识; its copyright page
+  names CC BY-SA 4.0 and asks for non-commercial use),
+- Moegirlpedia (内容来源于“萌娘百科”: https://zh.moegirl.org.cn/明日方舟/梗 and the pages of the operators,
+  CC BY-NC-SA 4.0),
+- posts of players on Bilibili (https://www.bilibili.com/read/cv24332099), TapTap
+  (https://www.taptap.cn/moment/443531803379106759, https://www.taptap.cn/moment/464732177255366709) and
+  Tieba (https://tieba.baidu.com/p/9009935645).
+
+`plugins/endfield_wiki/aliases.json`: some of the nicknames of the Endfield operators come from the pages of the
+operators on Moegirlpedia (内容来源于“萌娘百科”, for example https://zh.moegirl.org.cn/庄方宜, CC BY-NC-SA 4.0).
+
+The program only reads these two files and also runs with an empty table (`{}`) in their place. They are not covered
+by the license of this repository. Use them under CC BY-NC-SA 4.0
+(https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
 ## Tailwind CSS
 
 - Source: https://github.com/tailwindlabs/tailwindcss
@@ -72,33 +117,39 @@ SOFTWARE.
 
 - Source: https://github.com/jpt/barlow
 - Used in: `plugins/ef_theme/fonts/` (`BarlowCondensed-Medium.ttf`, `BarlowCondensed-SemiBold.ttf`,
-  `BarlowCondensed-Bold.ttf`), unmodified.
+  `BarlowCondensed-Bold.ttf`): the files of Google Fonts
+  (https://github.com/google/fonts/tree/main/ofl/barlowcondensed), unmodified.
 - License: SIL Open Font License 1.1. The full license text is included as
   `plugins/ef_theme/fonts/OFL.txt`.
 
 ## Game data and assets
 
-Operator, weapon, stage, enemy, activity and gacha pool data are downloaded at runtime from
-AKEData (https://www.akedata.wiki/) and from Skland; they are not stored in this repository.
-The exception is `plugins/skland_ef_pools/banners.json`: the addresses of the banner pictures of past
-Endfield pools, which the game's own pool page no longer knows. The early ones come from
-FrostN0v0/EndfieldGachaPoolTable (https://github.com/FrostN0v0/EndfieldGachaPoolTable).
-Arknights operator tables, activity and gacha pool times are downloaded at runtime from
-yuanyan3060/ArknightsGameResource (https://github.com/yuanyan3060/ArknightsGameResource) and from
-the public API of PRTS Wiki (https://prts.wiki/, content under CC BY-NC-SA 4.0); the rate-up
-operators of the pools come from the pool detail file that PRTS Wiki keeps
-(https://weedy.prts.wiki/gacha_table.json). None of this is stored in this repository either. Early gacha records are read from Heybox's gacha analysis pages
-(https://www.xiaoheihe.cn/) only when a member asks for an import, and are stored in the bot's own
-database, not in this repository.
+The game data the bot shows is fetched at runtime and is not stored in this repository:
 
-Most pictures used in the rendered images are fetched at runtime as well: game artwork and icons from
-the sites that Skland and this project point to (Hypergryph's web CDN, ArknightsGameResource,
-AKEData, PRTS Wiki and others); Endfield activity pictures from AKEData,
-Endfield pool banners from the game's own pool page, and Arknights activity and pool banners from
-PRTS Wiki. They are cached locally (`data/`, `cache/`) and never committed.
-The small icons and wordmarks in the `icons/` folders of the plugins and in `plugins/skland/templates/`
-are the exception. They come from Arknights and Arknights: Endfield, remain the property of Hypergryph,
-and are covered neither by the MIT license above nor by the license of this repository.
+- Arknights: Endfield: operators, weapons, gear, stages, enemies and activities with their pictures, and the gacha
+  pools, from AKEData (https://www.akedata.wiki/), which offers them for study, exchange and research only. The times of
+  activities and pools are also read from the bulletins of the game. The banners of the pools come from the pool pages
+  of the game.
+- Arknights: tables, skill icons, avatars and boss pictures from yuanyan3060/ArknightsGameResource
+  (https://github.com/yuanyan3060/ArknightsGameResource, AGPL-3.0; its game assets are for study and exchange only).
+  The operator cards, operator profiles and the rate-up operators of the pools from PRTS Wiki (https://prts.wiki/ and
+  its hosts torappu.prts.wiki, weedy.prts.wiki and media.prts.wiki). The times and banners of activities and pools
+  are read from the bulletins of the game.
+  Game pictures and original texts there belong to Hypergryph, the other content is under CC BY-NC-SA 4.0.
+- Accounts, roles, battle records and gacha records from Skland and the services of the games, for members who
+  bound their account. Early gacha records from Heybox (https://www.xiaoheihe.cn/), only when a member asks for an
+  import. They are stored in the bot's own database, not in this repository.
+
+One table of addresses is stored: `plugins/skland_ef_pools/banners.json`, the banner pictures of past Endfield pools,
+which the game's own pool page no longer knows. Most of them are the ones listed in FrostN0v0/EndfieldGachaPoolTable
+(https://github.com/FrostN0v0/EndfieldGachaPoolTable, no license stated). The pictures themselves are on Hypergryph's
+servers.
+
+Pictures fetched at runtime are cached locally (`data/`, `cache/`) and never committed. The pictures in the `icons/`
+folders of the plugins and in `plugins/skland/templates/` are contained in the repository. They come from Arknights and
+Arknights: Endfield, remain the property of Hypergryph, and are covered neither by the MIT license above nor by the
+license of this repository.
+
 The role list picture is laid out for the fonts Akrobat and Bender, which are not distributed with
 this repository; without them it uses Barlow Condensed.
 The screenshots under `docs/images/` contain names and artwork from Arknights and

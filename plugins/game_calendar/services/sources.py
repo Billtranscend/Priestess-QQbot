@@ -1,42 +1,44 @@
-"""定时刷新终末地日历，只在刷新时私聊报告来源异常和时间差异。"""
+"""定时读游戏内的官方公告，存成一份快照给终末地日历用；一整天都读不到时私聊超级用户一次。
+
+明日方舟的公告在 ark_sources.py，重试、存盘和私聊用这里的。
+"""
 
 from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
-from functools import partial
-from typing import Callable
+from typing import Any
 
 import httpx
 from nonebot import logger
 from nonebot.exception import MatcherException
+from pydantic import BaseModel
 
 from plugins.shared import tell_superusers, write_json
 
 from ..api import endfield as api
 from ..schemas.endfield import Article, Failure, Snapshot, Version
 from . import official
-from .merge import OFFICIAL, merge, normalize
+from .merge import normalize
 
-FAILED = "终末地日历：{source} 已连续 24 小时刷新失败，我会继续使用已有数据。"
-CONFLICTS = "终末地日历：下面这些时间解包和 ef-cal 对不上，我先按解包显示："
-NAMES = {"official": OFFICIAL, "ef-cal": "ef-cal"}
+FAILED = "终末地日历：官方公告 已连续 24 小时刷新失败，我会继续使用已有数据。"
 WHO = "Endfield calendar"
-SOURCE_LIMIT = 300  # 秒：读一个来源的上限，平时几秒。httpx 的超时管不住一点一点发数据的服务器
+SOURCE_LIMIT = 300  # 秒：读一次公告的上限，平时几秒。httpx 的超时管不住一点一点发数据的服务器
 RETRY_SECONDS = 10  # 官方公告偶尔回 522 或超时：同一次刷新里隔一会儿再取一次
 _lock = asyncio.Lock()
 
 
-def load(path: Path) -> Snapshot:
+def load[S: BaseModel](path: Path, kind: type[S] = Snapshot, who: str = WHO) -> S:
     try:
-        return Snapshot.model_validate_json(path.read_bytes())
+        return kind.model_validate_json(path.read_bytes())
     except FileNotFoundError:
-        return Snapshot()
+        return kind()
     except (ValueError, OSError) as e:
-        logger.warning(f"Endfield calendar cache: {type(e).__name__}")
-        return Snapshot()
+        logger.warning(f"{who} cache: {type(e).__name__}")
+        return kind()
 
 
 class Incomplete(Exception):
@@ -55,10 +57,10 @@ def _carry(notices: dict[str, Article], previous: dict[str, Article]) -> None:
             notices[cid] = old
 
 
-def _version(article: Article, snapshot: Snapshot, data: dict) -> Version | None:
-    version = official.version_of(article, snapshot.community.versions if snapshot.community else [])
-    if version and not version.endsAt:
-        # 公告只写“维护前”时，取多个对应解包条目共同的截止时间，不把最后一次活动更新当成维护。
+def _version(article: Article, data: dict) -> Version | None:
+    version = official.version_of(article)
+    if version:
+        # 公告只写“维护前”：取多个对应解包条目共同的截止时间，不把最后一次活动更新当成维护。
         rows = data["activities"] + data["pools"]
         ends = Counter(
             row["end"] for event in official.release(article, version)
@@ -72,27 +74,24 @@ def _version(article: Article, snapshot: Snapshot, data: dict) -> Version | None
     return version
 
 
-def _parse(notices: dict[str, Article], snapshot: Snapshot, data: dict, now: datetime) -> bool:
+def _parse(notices: dict[str, Article], snapshot: Snapshot, data: dict) -> bool:
     """解析公告，返回是否完整。取到的公告总是存下；版本说明解析不出时保留上一次的结果。"""
     snapshot.notices = notices
-    versions = snapshot.community.versions if snapshot.community else []
     release = next((a for a in notices.values() if a.title.endswith(api.VERSION_SUFFIX)), None)
-    version = _version(release, snapshot, data) if release else next(
-        (v for v in versions if v.startsAt <= now and (not v.endsAt or now < v.endsAt)), None
-    )
+    version = _version(release, data) if release else None
     events = official.release(release, version) if release else []
     if release and not events:
         return False
     if release and release.cid == snapshot.release and _worse(events, version, snapshot):
         # 同一篇版本说明这次解析出的比上次少：多半是公告改了写法，先用上次的
-        logger.warning(f"Endfield calendar release notes parsed less than before")
+        logger.warning("Endfield calendar release notes parsed less than before")
         return False
     # 同一卡池的单独公告和版本说明只留一份，发布得晚的为准。列表里都是近期公告，卡池名字不会重复
     unique = {(e.pool, normalize(e.title), e.start): (release.displayTime, e) for e in events}
     for article in notices.values():
         if article is release:
             continue
-        for event in official.pools(article, version, versions):
+        for event in official.pools(article, version):
             name = normalize(event.title)
             key = next((k for k in unique if k[0] and k[1] == name), (True, name, event.start))
             if key not in unique or unique[key][0] <= article.displayTime:
@@ -107,37 +106,17 @@ def _parse(notices: dict[str, Article], snapshot: Snapshot, data: dict, now: dat
 
 
 def _worse(events: list, version: Version | None, snapshot: Snapshot) -> bool:
-    lost_shutdown = bool(snapshot.version and snapshot.version.closedAt) and not (version and version.closedAt)
-    return len(events) < snapshot.release_events or lost_shutdown
+    return len(events) < snapshot.release_events or snapshot.version is not None and version is None
 
 
-async def _tell(text: str) -> bool:
+async def _tell(text: str, who: str) -> bool:
     try:
-        return await tell_superusers(text, WHO)
+        return await tell_superusers(text, who)
     except MatcherException:
         raise
     except Exception as e:
-        logger.warning(f"Endfield calendar alert: {type(e).__name__}")
+        logger.warning(f"{who} alert: {type(e).__name__}")
         return False
-
-
-Message = tuple[str, Callable[[], None]]  # 私聊的话，和发送失败时撤销"已说过"的标记
-
-
-def _conflicts(snapshot: Snapshot, alerts: dict[str, tuple[str, datetime]], now: datetime) -> Message | None:
-    """一次刷新的差异合成一条。同一对时间只说一次，记到那个时间过去为止：
-    来源某次暂时少了这一条，下次回来也不会重说；过去的记录会清掉，不会越积越多。"""
-    snapshot.reported = {key: until for key, until in snapshot.reported.items() if until > now}
-    fresh = [key for key in alerts if key not in snapshot.reported]
-    if not fresh:
-        return None
-    snapshot.reported.update({key: alerts[key][1] for key in fresh})
-    return "\n".join([CONFLICTS, *(alerts[key][0] for key in fresh)]), partial(_forget, snapshot.reported, fresh)
-
-
-def _forget(reported: dict[str, datetime], keys: list[str]) -> None:
-    for key in keys:
-        reported.pop(key, None)
 
 
 def _transient(e: Exception) -> bool:
@@ -147,70 +126,58 @@ def _transient(e: Exception) -> bool:
     return isinstance(e, httpx.TransportError)
 
 
-async def _notices(client: httpx.AsyncClient) -> list[Article]:
+async def again[T](ask: Callable[[], Awaitable[T]], who: str) -> T:
+    """取一次；连不上、服务器出错的话歇一会儿再取一次。"""
     try:
-        return await api.notices(client)
+        return await ask()
     except Exception as e:
         if not _transient(e):
             raise
-        logger.info(f"Endfield calendar official: {type(e).__name__}, retrying in {RETRY_SECONDS}s")
+        logger.info(f"{who} official: {type(e).__name__}, retrying in {RETRY_SECONDS}s")
     await asyncio.sleep(RETRY_SECONDS)
-    return await api.notices(client)
+    return await ask()
 
 
-async def _refresh(client: httpx.AsyncClient, snapshot: Snapshot, data: dict, now: datetime) -> list[Message]:
-    messages = []
-    for source in ("ef-cal", "official"):
-        try:
-            async with asyncio.timeout(SOURCE_LIMIT):
-                if source == "ef-cal":
-                    snapshot.community = await api.community(client, now)
-                else:
-                    notices = {a.cid: a for a in await _notices(client)}
-                    _carry(notices, snapshot.notices)
-                    if not _parse(notices, snapshot, data, now):
-                        raise Incomplete
-        except MatcherException:
-            raise
-        except Exception as e:
-            logger.warning(f"Endfield calendar {source}: {type(e).__name__}")
-            failure = snapshot.failures.setdefault(source, Failure(since=now))
-            if not failure.notified and now - failure.since >= timedelta(hours=24):
-                failure.notified = True
-                messages.append((FAILED.format(source=NAMES[source]), partial(setattr, failure, "notified", False)))
-        else:
-            snapshot.failures.pop(source, None)
-    return messages
+async def _read(snapshot: Snapshot, data: dict) -> None:
+    async with asyncio.timeout(SOURCE_LIMIT), httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+        notices = {a.cid: a for a in await again(lambda: api.notices(client), WHO)}
+    _carry(notices, snapshot.notices)
+    if not _parse(notices, snapshot, data):
+        raise Incomplete
 
 
-def _save(path: Path, snapshot: Snapshot) -> None:
+def _save(path: Path, snapshot: BaseModel) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_json(path, snapshot.model_dump(mode="json"))
 
 
-async def _send(messages: list[Message]) -> bool:
-    """逐条私聊；返回是否有没发出去、已撤销标记的。"""
-    undone = False
-    for text, undo in messages:
-        if not await _tell(text):
-            undo()
-            undone = True
-    return undone
+async def settle(path: Path, snapshot: Any, error: Exception | None, now: datetime, who: str, failed: str) -> None:
+    """记下这次读成了没有，存盘；一整天都没读成时私聊超级用户一次。snapshot 有 failure 这一项。"""
+    tell = False
+    if error is None:
+        snapshot.failure = None
+    else:
+        if snapshot.failure is None:  # 只在开始坏的时候记一行：有的公告每分钟读一次
+            logger.warning(f"{who} official: {type(error).__name__}")
+        failure = snapshot.failure = snapshot.failure or Failure(since=now)
+        tell = not failure.notified and now - failure.since >= timedelta(hours=24)
+        failure.notified |= tell
+    # 先落盘再私聊：快照写不进去时这次不说，免得每次刷新都重复说
+    _save(path, snapshot)
+    if tell and not await _tell(failed, who):
+        snapshot.failure.notified = False
+        _save(path, snapshot)
 
 
 async def refresh(path: Path, raw: Callable[[], dict], now: datetime) -> None:
     if _lock.locked():
         return
     async with _lock:
-        snapshot = load(path)
-        data = raw()
-        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-            messages = await _refresh(client, snapshot, data, now)
-        alerts = {}
-        merge(data, snapshot, alerts, now)
-        if conflict := _conflicts(snapshot, alerts, now):
-            messages.append(conflict)
-        # 先落盘再私聊：快照写不进去时这次不说，免得每次刷新都重复说
-        _save(path, snapshot)
-        if await _send(messages):
-            _save(path, snapshot)
+        snapshot, data, error = load(path), raw(), None
+        try:
+            await _read(snapshot, data)
+        except MatcherException:
+            raise
+        except Exception as e:
+            error = e
+        await settle(path, snapshot, error, now, WHO, FAILED)

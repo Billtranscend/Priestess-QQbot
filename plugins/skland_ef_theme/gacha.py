@@ -41,14 +41,12 @@ from nonebot import logger, on_command
 from nonebot.adapters import Event, Message
 from nonebot.exception import MatcherException
 from nonebot.params import CommandArg
-from nonebot_plugin_alconna import UniMessage
-from nonebot_plugin_htmlrender import data_source
 from nonebot_plugin_orm import async_scoped_session
-from nonebot_plugin_user import UserSession, get_user
 from playwright.async_api import TimeoutError as PageTimeout
 from sqlalchemy import update as sql_update
 
-from plugins import ef_theme
+from plugins import answers, browser, ef_theme
+from plugins.members import MemberId, member_id
 from plugins.quick_buttons import PAGE_COMMANDS, PAGE_POSITION, page_row, plain, send_buttons
 from plugins.shared import heybox_hint, heybox_hints_left
 from plugins.skland import render
@@ -379,7 +377,7 @@ _MEASURE = """async () => {
 async def measure(record: EfRecord, sheet: Sheet, **context: Any) -> tuple[list[float], float]:
     """（每个卡池卡片的高度，页面其余部分的高度），所有卡池放在同一列时测量。"""
     html = render.fill(LOCAL_DIR, TEMPLATE, FILTERS, **_templates(record, sheet, **context))
-    async with data_source.get_new_page(1, viewport={"width": sheet.page_width, "height": 1}) as page:
+    async with browser.new_page(viewport={"width": sheet.page_width, "height": 1}) as page:
         await page.goto(LOCAL_DIR.as_uri())
         await page.set_content(html, wait_until="domcontentloaded")
         sizes = await page.evaluate(_MEASURE)
@@ -496,16 +494,16 @@ async def _fill_pools(record: EfRecord, server_id: str) -> None:
 
 
 async def show(
-    user_session: UserSession, session: async_scoped_session, asked: PullsAsked, *, update: bool = False,
+    owner: int, session: async_scoped_session, asked: PullsAsked, *, update: bool = False,
 ) -> None:
     """出图或发送意外出错时，至少告诉成员没成功（不能一声不响）。截图超时由 plugins/skland/render.py 说过了，这里不再重复。"""
     try:
-        await _show(user_session, session, asked, update=update)
+        await _show(owner, session, asked, update=update)
     except (MatcherException, PageTimeout):
         raise
     except Exception as e:
         logger.warning(f"Endfield gacha page failed: {type(e).__name__}")
-        await UniMessage.text("抽卡记录图片生成失败，请稍后再试").send(reply_to=True)
+        await answers.send("抽卡记录图片生成失败，请稍后再试", reply_to=True)
 
 
 _created: dict[tuple[int, str], float] = {}  # 角色 → 建号时间（不会变，取到一次就记住）
@@ -568,7 +566,7 @@ async def _role_card(
 async def _pull_new(owner_id: int, role: SimpleNamespace, access_token: str | None) -> int | None:
     """拉取并保存这个角色的新记录，返回新增的条数；拉取不了时（原因已经告诉成员）返回 None。"""
     if not access_token:
-        await UniMessage(NO_TOKEN).send(at_sender=True)
+        await answers.send(NO_TOKEN, at_sender=True)
         return None
     from plugins import heybox_import, skland_auto_gacha  # 用到时才导入：不依赖插件的加载顺序
 
@@ -576,23 +574,22 @@ async def _pull_new(owner_id: int, role: SimpleNamespace, access_token: str | No
         added = await skland_auto_gacha.sync_role(owner_id, role, access_token)
     except SklandException as e:
         logger.warning(f"Endfield gacha update failed: {type(e).__name__}")
-        await UniMessage(SYNC_FAILED).send(at_sender=True)
+        await answers.send(SYNC_FAILED, at_sender=True)
         return None
     if isinstance(added, str):  # 拉取期间解绑了，或者换了绑定
         logger.warning(f"Endfield gacha update not saved: {added}")
-        await UniMessage(SYNC_FAILED).send(at_sender=True)
+        await answers.send(SYNC_FAILED, at_sender=True)
         return None
     if added:  # 新行不经过 ORM：导入的小黑盒行照样按新的官方行重建
         heybox_import.official_rows_added(role.id)
     return added
 
 
-async def _show(user_session: UserSession, session: async_scoped_session, asked: PullsAsked, *, update: bool) -> None:
+async def _show(viewer_id: int, session: async_scoped_session, asked: PullsAsked, *, update: bool) -> None:
     """自己的、群友的记录都一次只显示一类卡池。没说看哪类的，先回答可选的类型：选中之前什么都不画，也用不到卡池图和头像。"""
     own, kind = asked.at is None, asked.kind
-    viewer_id = user_session.user_id  # 回滚之后成员对象就过期了，再读编号会 MissingGreenlet：开头先取成普通值
-    target_id = viewer_id if own else (await get_user(user_session.platform, asked.at)).id
-    selected = await check_user_character(target_id, user_session, session, app_code="endfield", role_index=asked.role)
+    target_id = viewer_id if own else await member_id(asked.at)
+    selected = await check_user_character(target_id, viewer_id, session, app_code="endfield", role_index=asked.role)
     if selected is None:  # 原因已经发给成员了
         return
     user, character = selected
@@ -611,7 +608,7 @@ async def _show(user_session: UserSession, session: async_scoped_session, asked:
     record = group_ef_gacha_records(await read_pulls(character_id, session))
     await session.rollback()
     if not (kinds := kinds_of(record)):
-        await UniMessage.text(NONE_FETCHED if update else NO_RECORDS if own else OTHER_NO_RECORDS).send(reply_to=True)
+        await answers.send(NONE_FETCHED if update else NO_RECORDS if own else OTHER_NO_RECORDS, reply_to=True)
         return
     menu, imported = kind is None, bool(record.imported)
     # 小黑盒提醒只对看自己记录的人说，还没说满次数时要看建号时间（角色卡上，取到过就记着）
@@ -641,10 +638,10 @@ async def _show(user_session: UserSession, session: async_scoped_session, asked:
     picture = await render_one(
         record, kind=kind, page=asked.page, avatar_url=avatar_url, nickname=nickname, role_id=role_id)
     if picture is None:
-        await UniMessage.text(f"没有「{kind}」的抽卡记录，可以看的有：{'、'.join(kinds)}").send(reply_to=True)
+        await answers.send(f"没有「{kind}」的抽卡记录，可以看的有：{'、'.join(kinds)}", reply_to=True)
         return
     sheet, image, number, total = picture
-    await UniMessage.image(raw=image).send(at_sender=own, reply_to=not own)
+    await answers.send(image, at_sender=own, reply_to=not own)
     try:  # 图已经发出去了：后面补的一句和按钮发不出时只记一条，不再说“生成失败”
         await _follow_picture(kinds, sheet.title, number, total, suffix, hint, None if own else target_id)
     except MatcherException:
@@ -666,7 +663,7 @@ async def _follow_picture(
         from plugins import skland_auto_gacha  # 用到时才导入：不依赖插件的加载顺序
 
         if skland_auto_gacha.login_lost(other):
-            await UniMessage.text(OTHER_RESCAN).send(reply_to=True)
+            await answers.send(OTHER_RESCAN, reply_to=True)
     title = f"**抽卡记录** 当前：{shown}"
     rows = page_row(number, total, lambda i: f"/zmd抽卡记录 {shown} 第{i}页{suffix}")
     said = []
@@ -691,27 +688,27 @@ show_command = on_command(
 update_command = on_command("zmd抽卡记录更新", aliases={"终末地抽卡记录更新", "ef抽卡记录更新"}, rule=with_role, priority=5, block=True)
 
 
-def _still_syncing(user_session: UserSession) -> str:
+def _still_syncing(owner: int) -> str:
     from plugins.skland_bind_sign import still_syncing  # 在本插件之后加载
 
-    return still_syncing(user_session.user_id, "ef")
+    return still_syncing(owner, "ef")
 
 
 @show_command.handle()
 async def _(
-    event: Event, user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg(),
+    event: Event, owner: MemberId, session: async_scoped_session, arg: Message = CommandArg(),
 ) -> None:
     asked = pulls_asked(arg, "endfield", KINDS, asker=event.get_user_id())
     if asked.refusal:
-        await UniMessage.text(asked.refusal).send(reply_to=True)
+        await answers.send(asked.refusal, reply_to=True)
         return
-    if asked.at is None and (wait := _still_syncing(user_session)):
+    if asked.at is None and (wait := _still_syncing(owner)):
         await show_command.finish(wait, at_sender=True)
-    await show(user_session, session, asked)
+    await show(owner, session, asked)
 
 
 @update_command.handle()
-async def _(user_session: UserSession, session: async_scoped_session, arg: Message = CommandArg()) -> None:
-    if wait := _still_syncing(user_session):
+async def _(owner: MemberId, session: async_scoped_session, arg: Message = CommandArg()) -> None:
+    if wait := _still_syncing(owner):
         await update_command.finish(wait, at_sender=True)
-    await show(user_session, session, PullsAsked(role=role_index(arg)), update=True)
+    await show(owner, session, PullsAsked(role=role_index(arg)), update=True)
