@@ -115,7 +115,8 @@ echo_speed = on_command("回响竞速", aliases={"战争回响竞速"}, rule=str
 monument_speed = on_command("丰碑竞速", aliases={"影拓丰碑竞速"}, rule=strict, priority=5, block=True)
 operator_stats = on_command(
     "干员统计",
-    aliases={"zmd干员统计", "榜单角色出场率", "角色出场率", "zmd持有率", "终末地持有率", "干员持有率", "持有率"},
+    aliases={"zmd干员统计", "ef干员统计", "终末地干员统计", "榜单角色出场率", "角色出场率",
+             "zmd持有率", "ef持有率", "终末地持有率", "干员持有率", "持有率"},
     rule=strict,
     priority=5,
     block=True,

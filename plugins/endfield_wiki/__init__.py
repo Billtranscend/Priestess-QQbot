@@ -254,7 +254,7 @@ async def _handle_lookup(state: T_State) -> None:
     await send_result(state["wiki_result"], lookup)
 
 
-zmd_operator = on_command("zmd干员", aliases={"终末地干员"}, rule=strict, priority=5, block=True)
+zmd_operator = on_command("zmd干员", aliases={"ef干员", "终末地干员"}, rule=strict, priority=5, block=True)
 
 
 @zmd_operator.handle()

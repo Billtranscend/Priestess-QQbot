@@ -266,8 +266,11 @@ def current_pools(rows: list[dict], now: datetime, until: datetime | None = None
 # ── 文字 ────────────────────────────────────────────────────────────────
 
 
+NEAR = timedelta(days=180)  # 这么近的日子不用写年份，跨年的时候也看得明白
+
+
 def _moment(value: datetime) -> str:
-    day = f"{value:%m/%d}" if value.year == datetime.now(CN).year else f"{value:%Y/%m/%d}"  # 卫戍协议·规程 要一年后才结束
+    day = f"{value:%m/%d}" if abs(value - datetime.now(CN)) < NEAR else f"{value:%Y/%m/%d}"  # 卫戍协议·规程 要一年后才结束
     return f"{day} 周{WEEKDAYS[value.weekday()]} {value:%H:%M}"
 
 

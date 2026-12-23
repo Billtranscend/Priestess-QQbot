@@ -199,7 +199,7 @@ async def _options_may_touch(event: MessageEvent, state: T_State) -> bool:
 
 garrison = on_command(
     "卫",
-    aliases={"卫戍战绩", "mrfz卫戍", "卫戍协议", "方舟卫戍", "明日方舟卫戍", "mrfz卫戍协议"},
+    aliases={"卫戍战绩", "mrfz卫戍", "方舟卫戍", "明日方舟卫戍", "卫戍协议", "mrfz卫戍协议", "方舟卫戍协议", "明日方舟卫戍协议"},
     rule=Rule(_options_may_touch),
     priority=5,
     block=True,
@@ -394,7 +394,8 @@ async def answer(
 
 # ---------------------------------------------------------------- /卫戍榜
 
-garrison_board = on_command("卫戍榜", aliases={"mrfz卫戍榜", "卫戍协议榜", "方舟卫戍榜"}, rule=strict, priority=5, block=True)
+garrison_board = on_command(
+    "卫戍榜", aliases={"mrfz卫戍榜", "方舟卫戍榜", "明日方舟卫戍榜", "卫戍协议榜"}, rule=strict, priority=5, block=True)
 _collecting = asyncio.Lock()  # 全员统计和个人更新都会整个重写榜单：一次只能有一个
 _counting = False  # 正在做全员统计（而不只是某个人在更新自己）
 last_reasons: Counter[str] = Counter()  # 最近一次统计里，一个角色也没读到的成员各因为什么（森空岛的说法）-> 人数
@@ -780,7 +781,8 @@ async def _(bot: Bot, event: MessageEvent, asker: MemberId, arg: Message = Comma
 
 # ---------------------------------------------------------------- /卫戍统计
 
-server_stats = on_command("卫戍统计", aliases={"mrfz卫戍统计", "方舟卫戍统计", "卫戍协议统计"}, rule=strict, priority=5, block=True)
+server_stats = on_command(
+    "卫戍统计", aliases={"mrfz卫戍统计", "方舟卫戍统计", "明日方舟卫戍统计", "卫戍协议统计"}, rule=strict, priority=5, block=True)
 STATS_CACHE = 600  # 全服合计缓存多久（秒）：对局只在有人发 /卫 和每天 10:30 统计时增加，算一次要把整个库读一遍
 FALLBACK_USERS = 3  # 发指令的人没绑明日方舟（或他的登录用不了）时，最多再试几个绑定用户的登录取资源表
 _server_cache: tuple[float, str, server.Server] | None = None
