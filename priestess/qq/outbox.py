@@ -54,11 +54,18 @@ PAUSES = {1: 2.0, 2: 1.0}  # 还剩几次 → 原样再来之前等几秒，另�
 SHARED_SECONDS = 15.0  # 同一张图别的群正在交，最多等它这么久，等不到就自己交
 
 
+class NoRoom(Refused):
+    """我们自己这一分钟的名额用完了，没有去问平台。"""
+
+    def __init__(self) -> None:
+        super().__init__(429, TOO_FAST)
+
+
 class NotSent(Exception):
     """没发成。sent 是同一次里前面已经到了的那几条，code 是平台的错误码。
 
     unclear：没等到回答，可能已经到了，再发会重复；again：肯定没到，过一会儿再发也许就行；都不是：平台说不行。
-    too_fast：再发之前要等久一点，平台说发得太快了。
+    too_fast：再发之前要等久一点，平台说发得太快了；no_room：是我们自己没有名额了，平台没有说什么。
     picture：是图没交上去，这一条还一个字都没发，去掉图可以马上再发。
     """
 
@@ -66,7 +73,7 @@ class NotSent(Exception):
         self.sent, self.code, self.picture = sent, cause.code, picture
         self.unclear = isinstance(cause, Unclear) and not picture
         self.again = isinstance(cause, NotReached) or _busy(cause)
-        self.too_fast = _too_fast(cause)
+        self.too_fast, self.no_room = _too_fast(cause), isinstance(cause, NoRoom)
         super().__init__(f"code {cause.code}" if cause.code else str(cause) or type(cause).__name__)
 
 
@@ -129,7 +136,7 @@ class Budget:
     """一分钟里最多这么多条主动消息，满了不硬发。booked 是占好了还没发的：图还在传。"""
 
     def __init__(self, limit: int) -> None:
-        self.limit, self.booked = limit, 0
+        self.limit, self.booked, self._queueing = limit, 0, 0
         self._spent: deque[float] = deque()
 
     @property
@@ -147,13 +154,18 @@ class Budget:
 
     async def take(self) -> None:
         """占一份，满了就等到有。"""
-        while wait := self.free_in:
-            await asyncio.sleep(wait)
-        self.spend()
+        self._queueing += 1
+        try:
+            while wait := self.free_in:
+                await asyncio.sleep(wait)
+            self.spend()
+        finally:
+            self._queueing -= 1
 
     @property
     def idle(self) -> bool:
-        return not self.booked and (not self._spent or time.monotonic() - self._spent[-1] >= MINUTE)
+        """可以不再记着了。还有人等着的不行：丢掉重新数的话，等着的和新来的各数各的，会超。"""
+        return not (self.booked or self._queueing) and (not self._spent or time.monotonic() - self._spent[-1] >= MINUTE)
 
 
 # ── 发 ─────────────────────────────────────────────────────
@@ -244,16 +256,18 @@ class Outbox:
 
     async def _one(self, draft: _Draft, on: _To, begun: bool) -> Posted:
         """begun：同一次的前一条已经到了。"""
-        next_time, hung = _Next.CHANGED, None
+        next_time, hung, attached = _Next.CHANGED, None, {}
         for left in reversed(range(POSTS_AT_MOST)):
             if next_time is _Next.CHANGED:
                 hung = self._hang_on(on)
                 if hung is None:
                     await self._take_share(on)
+                    self._may_push(on.chat)  # 等名额的时候可能关了
                 else:
                     hung.used += 1
+                attached = _attached(hung)  # 现在就定下：原样再来时，同一条消息的另一句回答可能已经用了下一个序号
             try:
-                posted = await self._post(draft, on.chat, hung)
+                posted = await self._post(draft, on.chat, attached)
             except Refused as e:
                 if next_time is _Next.SAME and e.code in SEQ_USED:
                     return Posted("")  # 上一次说没收下，其实收下了
@@ -271,10 +285,10 @@ class Outbox:
             return posted
         raise AssertionError("the last try returns or raises")
 
-    async def _post(self, draft: _Draft, to: Chat, hung: Ticket | None) -> Posted:
+    async def _post(self, draft: _Draft, to: Chat, attached: dict[str, Any]) -> Posted:
         refused = False
         try:
-            return await self.platform.post(to, draft.body | _attached(hung))
+            return await self.platform.post(to, draft.body | attached)
         except Refused as e:
             refused = e.code == NO_UNPROMPTED
             raise
@@ -287,9 +301,13 @@ class Outbox:
         hung = self.tickets.pick(on.chat, on.ticket, on.person)
         if on.only_answer and (hung is None or hung is not on.ticket):
             raise Refused(400)
-        if hung is None and not self.switch.allows(on.chat):
-            raise Refused(403, NO_UNPROMPTED)
+        if hung is None:
+            self._may_push(on.chat)
         return hung
+
+    def _may_push(self, to: Chat) -> None:
+        if not self.switch.allows(to):
+            raise Refused(403, NO_UNPROMPTED)
 
     def _another_way(self, to: Chat, refusal: Refused, hung: Ticket | None, draft: _Draft, begun: bool) -> _Next:
         """被拒了还有没有别的办法。"""
@@ -324,10 +342,9 @@ class Outbox:
     def _book(self, on: _To) -> None:
         """不等的：名额一开始就占好，没有就当场退回。图还要传几秒，这时别处看得到还剩多少。"""
         budgets = self._budgets(on.chat)
-        if not self.switch.allows(on.chat):
-            raise Refused(403, NO_UNPROMPTED)
+        self._may_push(on.chat)
         if any(budget.free_in for budget in budgets):
-            raise Refused(429, TOO_FAST)
+            raise NoRoom
         for budget in budgets:
             budget.booked += 1
         on.booked = True

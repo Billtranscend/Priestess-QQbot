@@ -180,6 +180,11 @@ def too_fast(e: Exception) -> bool:
     return _retcode(e) == TOO_FAST or getattr(e.__cause__, "status_code", None) == 429
 
 
+def no_room(e: Exception) -> bool:
+    """这一分钟的名额被别处用完了，没有去问平台：不算试过一次。"""
+    return getattr(e if isinstance(e, NotSent) else e.__cause__, "no_room", False)
+
+
 def _never_connected(e: BaseException | None) -> bool:
     """连接都没建起来，什么也没发出去。外面包了几层不一定（换令牌时没连上的少一层），所以一层层找。"""
     while e is not None and not isinstance(e, NOT_CONNECTED):

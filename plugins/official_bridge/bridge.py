@@ -52,6 +52,7 @@ from .idmap import GROUP_BASE, SELF, USER_BASE, IdMap
 
 GROUP, C2C = "group", "c2c"
 GONE_AT_ONCE = 5  # 一次检查里不见的群多于这么多、又超过所查群数的四分之一：不当真
+UNANSWERED_IN_A_ROW = 3  # 问开关接连这么多次问不到，多半是问得太快：今天不再问，平台对反复被拒的会罚
 MEMBERS_NOT_GRANTED = 11253  # 成员名单权限是逐个机器人单独开通的
 MEMBER_PAGES = 400  # 平台成员名单最多读这么多页（每页 30 人）；到了上限还没读完的，不算读完
 MEMBER_PAGE_PACE = 1.1  # 读成员名单时任意两次请求（不分哪个群）至少隔这么多秒（文档写这个接口 60 QPM）
@@ -204,7 +205,7 @@ class BridgeAdapter(BaseAdapter):
             raise
         except NotSent as e:
             # 群关着主动发言的，开关一变就记过一行了；名额用完了的，等到有了会再来
-            if e.code != NO_UNPROMPTED and not (e.too_fast and bot.outbox.room_in()):
+            if e.code != NO_UNPROMPTED and not e.no_room:
                 logger.warning(f"official bridge: {api} failed ({e})")
             raise sending.failed(e) from e
         except Exception as e:  # 官方 API 出错或这里有 bug：插件期待的是 OneBot 的异常
@@ -1070,7 +1071,7 @@ class Bridge:
 
         记着关了主动发言的群顺便再问一次：群主打开时我们可能正在重启，没收到那个事件。"""
         tally: dict[str, int] = {}
-        asked, gone, ask_closed = 0, [], True
+        asked, gone, unanswered = 0, [], 0
         for row in self.idmap.groups(active_only=False):
             if not row["active"]:  # 标成停用、还没清掉的群
                 self.leave_group(row["openid"])
@@ -1086,8 +1087,8 @@ class Bridge:
                 gone.append(row["openid"])
                 continue
             tally[outcome] = tally.get(outcome, 0) + 1
-            if ask_closed and not bot.switch.allows(chat := Chat("group", row["openid"])):
-                ask_closed = await bot.switch.ask(chat) is not None  # 问不到了，多半是问得太快：今天不再问，平台对反复被拒的会罚
+            if unanswered < UNANSWERED_IN_A_ROW and not bot.switch.allows(chat := Chat("group", row["openid"])):
+                unanswered = 0 if await bot.switch.ask(chat) is not None else unanswered + 1
         if doubtful := len(gone) > GONE_AT_ONCE and len(gone) * 4 > asked:
             logger.error(f"official bridge: {len(gone)} of {asked} groups reported as gone at once: "
                          "none removed, asked again at the next check")
