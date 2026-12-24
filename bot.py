@@ -18,7 +18,7 @@ from nonebot.adapters.onebot.v11 import Adapter as OneBotV11Adapter
 from nonebot.adapters.qq import Adapter as QQAdapter
 
 from plugins.shared import share_default_ssl
-from priestess import app
+from priestess import app, under_nonebot
 
 faulthandler.enable()  # 卡死被 systemd 结束时，先把各线程停在哪一行写进日志
 
@@ -161,6 +161,7 @@ def load_required_plugin(module_name: str) -> None:
 
 load_required_plugin("plugins.log_privacy")
 load_required_plugin("plugins.sqlite_foreign_keys")
+under_nonebot.take_part()  # 搬到 priestess 的插件从这里开始登记
 load_required_plugin("plugins.command_tolerance")
 load_required_plugin("plugins.official_bridge")
 load_required_plugin("plugins.browser")

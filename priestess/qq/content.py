@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -64,6 +64,17 @@ class Hints:
 Word = str | Mention | Everyone
 Part = Word | bytes | Picture
 Content = Part | Card | Hints | Sequence[Part]
+
+
+def parts_of(content: Content) -> list[Part]:
+    """文字、图和 @，照次序；带按钮的那两种是整条发的，没有。"""
+    if isinstance(content, (Card, Hints)):
+        return []
+    return [content] if isinstance(content, (str, bytes, Mention, Everyone, Picture)) else list(content)
+
+
+def has_picture(content: Content) -> bool:
+    return any(isinstance(part, (bytes, Picture)) for part in parts_of(content))
 
 
 # ── 写成平台的样子 ──────────────────────────────────────────────
@@ -144,9 +155,8 @@ class Piece:
 
 def cut(content: Part | Sequence[Part], in_group: bool = True) -> list[Piece]:
     """切成一条一条：碰到第二张图就另起一条；挨着的两个一样的 @ 只留一个。"""
-    parts: Iterable[Part] = [content] if isinstance(content, (str, bytes, Mention, Everyone, Picture)) else content
     pieces = [Piece()]
-    for part in parts:
+    for part in parts_of(content):
         if isinstance(part, bytes):
             part = Picture(part)
         if isinstance(part, Picture):

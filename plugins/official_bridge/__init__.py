@@ -9,7 +9,7 @@ bot.py 总是加载本插件。各文件分工：
 
 - 本文件：接收官方事件，把桥接机器人登记进 `get_bots()`，定时读成员名单，`/群检查`（群名、清除已解散的群）
 - bridge.py：OneBot v11 外壳本身，一头转事件，一头转 API 调用
-- idmap.py：OpenID 与编号的对应、群的关联、保存的成员名单
+- idmap.py：OpenID 与编号的对应、群的关联、保存的成员名单；人和群本身按 OpenID 记在 priestess/qq/people.py
 - connection.py：发往平台接口的请求复用连接
 - identity.py：官方机器人认识谁
 - state.py：以上各文件共用的东西
@@ -28,7 +28,7 @@ bot.py 总是加载本插件。各文件分工：
   插件写的 @ 照样发。推送不挂在任何消息上。
 
 配置（.env）：QQ_BOTS 供适配器使用，另有可选的 OFFICIAL_BRIDGE_SELF_ID（默认为 AppID）、
-OFFICIAL_BRIDGE_MENTION_MARKUP、OFFICIAL_BRIDGE_MEMBERS_AUTHORITATIVE。
+OFFICIAL_BRIDGE_MEMBERS_AUTHORITATIVE。
 """
 
 from __future__ import annotations
@@ -45,12 +45,17 @@ from nonebot.adapters.qq import Bot as QQBot
 from nonebot.adapters.qq import event as qe
 from nonebot.adapters.qq.models import Dispatch, InvalidSession, Payload, ShardUrlGetReturn
 from nonebot.drivers import WebSocket
-from nonebot.exception import MatcherException, WebSocketClosed
+from nonebot.exception import WebSocketClosed
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
 from pydantic import ValidationError
 
-from .bridge import BOT_STATE_ASKED, Bridge, remember_author
+from priestess import answers, buttons
+from priestess import bot as own
+from priestess.qq.api import Chat
+from priestess.qq.events import Message as Said
+
+from .bridge import Bridge, read_first, remember_author
 from .connection import keep_connections
 from .schemas.group_events import GROUP_CHANGES, GroupChange, ProactiveChange, ScopeChange
 from .state import background, bridges, online, config, driver, idmap, strict
@@ -73,13 +78,13 @@ def present_numbers() -> set[str]:
 
 
 def last_present(numbers: list[str]) -> dict[str, float]:
-    """这些编号最后一次能证明在场的时间（见 idmap.last_present）：plugins/skland_away 计时和删之前复查用。"""
-    return idmap.last_present(numbers)
+    """这些编号最后一次能证明在场的时间（见 idmap.numbers_last_present）：plugins/skland_away 计时和删之前复查用。"""
+    return idmap.numbers_last_present(numbers)
 
 
 def namesakes(numbers: list[str]) -> dict[str, set[str]]:
     """每个编号 -> 它用过的昵称和群名片：plugins/skland_health 的 /封禁 按名字找号时用。"""
-    return {number: idmap.names_of(int(number)) for number in numbers if number.isdigit()}
+    return {number: idmap.names_under(int(number)) for number in numbers if number.isdigit()}
 
 
 def numbers_named(name: str) -> set[str]:
@@ -89,24 +94,14 @@ def numbers_named(name: str) -> set[str]:
 
 def unprompted_groups() -> set[int]:
     """没拒收过主动消息的活跃群的群号（开着主动发言，或还没主动发过言）：发公告时只发这些群。不联网、不写库。"""
-    return {row["gid"] for row in idmap.groups() if not row["muted_at"]}
+    allowed = idmap.open_groups()
+    return {row["gid"] for row in idmap.groups() if row["openid"] in allowed}
 
 
-async def takes_unprompted(group_id: int, fresh: float = BOT_STATE_ASKED) -> bool | None:
-    """这个群现在让不让机器人主动发言，查不到是 None。给插件用的：成员发指令时看一眼开关。
-
-    同一个群 fresh 秒内只问一次平台；默认很短，群主刚打开，再发一次指令就认得出来。
-    """
-    bridge = next((b for qq_id, b in bridges.items() if qq_id in online), None)
-    if bridge is None:
-        return None
-    try:
-        return await bridge.takes_unprompted(bridge._group(group_id), fresh)
-    except MatcherException:
-        raise
-    except Exception as e:
-        logger.warning(f"official bridge: whether a group takes unprompted messages is unknown ({type(e).__name__})")
-        return None
+async def takes_unprompted(group_id: int) -> bool | None:
+    """这个群现在让不让机器人主动发言，查不到是 None。给插件用的：成员发指令时问一下平台。"""
+    openid = idmap.group_openid(group_id)
+    return await own.switch.ask(Chat("group", openid)) if online and openid is not None else None
 
 
 def bridge_for(bot: QQBot) -> Bridge:
@@ -114,7 +109,6 @@ def bridge_for(bot: QQBot) -> Bridge:
     if bridge is None:
         bridge = bridges[bot.self_id] = Bridge(
             driver, idmap, bot, config.official_bridge_self_id or bot.self_id,
-            mention_markup=config.official_bridge_mention_markup,
             members_authoritative=config.official_bridge_members_authoritative,
         )
     bridge.qq = bot
@@ -159,6 +153,9 @@ def _unlist(bridge: Bridge) -> None:
 
 @driver.on_shutdown
 async def _close() -> None:
+    if bridges:
+        await buttons.recall_open_menus()
+        await own.platform.close()
     idmap.close()
 
 # ---------------------------------------------------------------- 接收官方事件
@@ -178,10 +175,12 @@ async def _on_official_event(bot: QQBot, event: qe.Event) -> None:
     if converted is None:
         logger.debug(f"official bridge: {type(event).__name__} has no OneBot counterpart")
         return
-    ob_event, inbound = converted
+    ob_event, about = converted
     if str(getattr(ob_event, "user_id", "")) in blocked_users():
         return  # 封禁的成员：消息、按钮、通知都不交给插件
-    bridge.dispatch(ob_event, inbound)
+    if isinstance(about, Said) and answers.takes(about):
+        return  # 正等着他回答的那句话
+    bridge.dispatch(ob_event, about)
 
 
 GROUP_CHECK_UTC = (16, 0)  # 每天北京时间 0:00 检查各群，赶在夜里的签到之前
@@ -284,7 +283,7 @@ def _group_changed(bot: QQBot, event: GroupChange) -> None:
         logger.debug(f"official bridge: {type(event).__name__} for an unknown group ignored")
         return
     if isinstance(event, ProactiveChange):
-        bridge.proactive_changed(row, event.allow_proactive_msg)
+        own.switch.set(Chat("group", event.group_openid), event.allow_proactive_msg, "event")
     else:
         gid = row["gid"]
         old, new = event.previous_recv_msg_setting, event.recv_msg_setting
@@ -389,6 +388,7 @@ def _safe_dispatch_repr(payload: Dispatch) -> str:
 
 def _keep_author_extras(payload: Dispatch) -> qe.Event | GroupChange | None:
     data = getattr(payload, "data", None)
+    read_first(payload.type, data, payload.id or "")
     if model := GROUP_CHANGES.get(payload.type):
         if isinstance(data, dict):
             try:

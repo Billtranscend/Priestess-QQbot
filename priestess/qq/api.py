@@ -26,7 +26,8 @@ API = "https://api.bot.qq.com"
 LIMITS = httpx.Limits(max_connections=None, max_keepalive_connections=10, keepalive_expiry=45)
 TIMEOUT = httpx.Timeout(None, connect=5, read=30)  # 上传大图时写得慢，写不设上限
 NOT_CONNECTED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
-TOKEN_MARGIN = 50  # 秒：token 到期前 60 秒起可以换新的，旧的在那之前都还能用
+TOKEN_MARGIN = 50  # 秒：token 到期前 60 秒起可以换新的，旧的到那时都还能用
+TOKEN_SECONDS = 10  # 换 token 最多等这么久：到期以后大家都等着它
 
 PICTURE = 1  # 平台的文件类型。视频、语音、文件它也收，我们不发
 INLINE_MAX = 6 * 1024 * 1024  # 更大的图分片上传
@@ -107,7 +108,7 @@ class Platform:
         self._client = httpx.AsyncClient(base_url=base, follow_redirects=True, timeout=TIMEOUT, limits=LIMITS,
                                          verify=verify, transport=transport)
         self._token, self._token_until = "", 0.0
-        self._renewing = asyncio.Lock()
+        self._renewing: asyncio.Task[None] | None = None
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -115,25 +116,40 @@ class Platform:
     # ── 请求 ────────────────────────────────────────────────
 
     async def token(self) -> str:
-        """发请求、连网关用的 token；快到期时换一个，同时要的只换一次。"""
-        async with self._renewing:
-            if time.monotonic() >= self._token_until:
+        """发请求、连网关用的 token。快到期时在后台换，换好之前用旧的；已经到期的等着换，没换成再换一次。"""
+        if (left := self._token_until - time.monotonic()) < TOKEN_MARGIN:
+            renewing = self._renewed()
+            if left <= 0:
                 try:
-                    answer = await self._send("POST", "/app/getAppAccessToken",
-                                              json={"appId": self.app_id, "clientSecret": self._secret})
-                    given = _read(answer)
-                except Unclear as e:
-                    raise NotReached(f"no token ({e})") from e  # 要办的事还没有开始
-                if not isinstance(given, dict) or not given.get("access_token"):
-                    raise Refused(answer.status_code, given.get("code") if isinstance(given, dict) else None)
-                self._token = str(given["access_token"])
-                self._token_until = time.monotonic() + int(given.get("expires_in") or 0) - TOKEN_MARGIN
-            return self._token
+                    await asyncio.shield(renewing)
+                except NotReached:
+                    await asyncio.shield(self._renewed())
+        return self._token
+
+    def _renewed(self) -> asyncio.Task[None]:
+        """同时要的都等同一次。"""
+        if self._renewing is None or self._renewing.done():
+            self._renewing = asyncio.create_task(self._renew())
+            self._renewing.add_done_callback(lambda done: done.cancelled() or done.exception())
+        return self._renewing
+
+    async def _renew(self) -> None:
+        """换不成时抛 NotReached：要办的事还没有开始。"""
+        try:
+            answer = await self._send("POST", "/app/getAppAccessToken", timeout=TOKEN_SECONDS,
+                                      json={"appId": self.app_id, "clientSecret": self._secret})
+            given = _read(answer)
+        except PlatformError as e:
+            raise NotReached(f"no token ({e})") from e
+        if not isinstance(given, dict) or not given.get("access_token"):  # 说不行时也可能是 HTTP 200
+            raise NotReached(f"no token (code {given.get('code') if isinstance(given, dict) else None})")
+        self._token = str(given["access_token"])
+        self._token_until = time.monotonic() + int(given.get("expires_in") or 0)
 
     async def _send(self, method: str, url: str, **request: Any) -> httpx.Response:
         try:
             return await self._client.request(method, url, **request)
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, ssl.SSLError) as e:  # 连着的线路上 TLS 坏了，httpx 不换成自己的错误
             raise (NotReached if isinstance(e, NOT_CONNECTED) else Unclear)(type(e).__name__) from e
 
     async def _asked(self, method: str, path: str, token: str, **request: Any) -> httpx.Response:

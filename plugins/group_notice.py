@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable
 from itertools import batched
@@ -17,10 +18,12 @@ from loguru import logger
 from nonebot.exception import MatcherException
 
 from plugins import shared
+from priestess import bot as own
 
 AT_ONCE = 55  # 平台整个机器人每分钟只让发 60 条主动消息
 MINUTE = 60.0  # 秒
 AGAIN_AFTER = (6.0, MINUTE)  # 秒：肯定没发成的，隔这么久再试
+PATIENCE = 900.0  # 秒：最多等这么久的名额
 SENT = "sent"
 REFUSED = "refused"  # 平台说不行：没开主动发言、群已经解散。再发也一样
 UNCLEAR = "unclear"  # 没等到平台的回答：可能已经到了，再发会重复
@@ -34,25 +37,33 @@ def _open_groups() -> set[int] | None:
     return bridge.unprompted_groups() if bridge is not None else None
 
 
+def _room_in() -> float:
+    """还要几秒，机器人才有主动往群里说的名额。推送和通知碰在一起时名额不够，先到先得。"""
+    return own.outbox.room_in()
+
+
 async def _to_one(group_id: int, message: Any) -> str:
-    for wait in (*AGAIN_AFTER, None):
-        bot, why = shared.first_bot(), "no bot online"  # 发送期间连接可能已经重建
+    waits, until = iter((*AGAIN_AFTER, None)), time.monotonic() + PATIENCE
+    while True:
+        await asyncio.sleep(_room_in())
+        bot, why, too_fast = shared.first_bot(), "no bot online", False  # 发送期间连接可能已经重建
         if bot is not None:
             try:
-                await bot.send_group_msg(group_id=group_id, message=message)
+                await bot.send_group_msg(group_id=group_id, message=message, wait=False)
                 return SENT
             except MatcherException:
                 raise
             except Exception as e:
-                why = shared.reason(e)
+                why, too_fast = shared.reason(e), shared.too_fast(e)
                 if not (shared.not_taken(e) or shared.nothing_sent(e)):
                     if not shared.unprompted_refused(e):
                         logger.warning(f"Group notice: not sent to a group ({why})")
                     return REFUSED if shared.answered(e) else UNCLEAR
-                if wait and shared.too_fast(e):
-                    wait = MINUTE
-        if wait is not None:
-            await asyncio.sleep(wait)
+        if too_fast and _room_in() and time.monotonic() < until:  # 最后的名额刚被别的群用掉，不算试过一次
+            continue
+        if (wait := next(waits)) is None:
+            break
+        await asyncio.sleep(MINUTE if too_fast else wait)
     logger.warning(f"Group notice: not sent to a group ({why})")
     return FAILED
 

@@ -238,6 +238,7 @@ class People:
         return {group.id for group in self._groups() if not group.muted}
 
     def _groups(self, only: str = "", *values: Any) -> list[Group]:
+        """这个类里要用群时从这里取，不调 group 和 groups：桥接在时，IdMap 把那两个名字改成了按编号问。"""
         rows = self._db.execute(f"SELECT openid, name, muted_at FROM groups WHERE active = 1 {only}", values)
         return [Group(row["openid"], row["name"], bool(row["muted_at"])) for row in rows]
 
@@ -329,6 +330,31 @@ class People:
     # 平台说已退群的成员（群成员事件；隔开的两次完整名单上都没有、第二次还核对得上）：members 里的行不删，只另记一笔，
     # 名单、身份、present 和 last_present 就不再把他算在这个群里。他再进群、再发言或出现在平台名单里时去掉。
     # 只有一次不在完整名单上的记在 unlisted，照样算在场。
+    # 平台的事件会晚到、会颠倒：先后只看它们各自写的时间，不看谁先收到。不在记录里的群（比如我刚被移出的）由调用方先挡住。
+
+    def joined(self, group: str, person: str, at: float) -> bool:
+        """平台说他在 at 那时进了群。返回他是不是因此不再算退了群的；比记下的退群还早的进群，什么都不写。"""
+        back = self.clear_departed(group, person, after=at, ties=True)
+        if self.has_departed(group, person):
+            return False
+        row = self.member(group, person)
+        if row is None or back or at > row["last_seen"]:
+            # 重新进群的只能是普通成员，原来记着的管理员身份作废；名字还不知道
+            self.touch_person(person)
+            self.touch_member(group, person, "member", joined_at=max(at, row["joined_at"] if row is not None else 0))
+        elif at > row["joined_at"]:  # 他在那之后已经发过言：身份不动，进群时间照记，晚到的退群要和它比
+            self.touch_member(group, person, joined_at=at)
+        return back
+
+    def left(self, group: str, person: str, at: float) -> bool:
+        """平台说他在 at 那时退了群。返回记下了没有：他在那之后又进过群的不记，是这个事件到晚了。"""
+        row = self.member(group, person)
+        if row is not None and at < row["joined_at"] <= time.time():
+            # 读名单期间来的话，名单上有他也没写他（以事件为准），所以在这里撤掉早先那一笔
+            self.clear_departed(group, person, at)
+            return False
+        self.mark_departed(group, person, at)
+        return True
 
     def mark_departed(self, group: str, person: str, at: float | None = None) -> None:
         self._db.execute(

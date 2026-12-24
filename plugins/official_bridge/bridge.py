@@ -8,23 +8,15 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextvars
-import os
-import re
 import sqlite3
 import time
 from collections import OrderedDict, deque
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from ipaddress import ip_address
-from types import SimpleNamespace
 from typing import Any
-from urllib.parse import unquote, urlparse, urlsplit
 
-from httpx import TimeoutException
 from nonebot import logger
 from nonebot.adapters import Adapter as BaseAdapter
 from nonebot.adapters.onebot.v11 import Bot as OneBot
@@ -41,46 +33,25 @@ from nonebot.adapters.qq import Bot as QQBot
 from nonebot.adapters.qq import Message as QQMessage
 from nonebot.adapters.qq import event as qe
 from nonebot.adapters.qq.exception import ActionFailed as QQActionFailed
-from nonebot.adapters.qq.exception import NetworkError as QQNetworkError
 from nonebot.adapters.qq.exception import RateLimitException as QQRateLimited
-from nonebot.adapters.qq.models import Action, Button, InlineKeyboard, InlineKeyboardRow, Media, MessageKeyboard, MessageMarkdown, MessageReference, Permission, RenderData
-from nonebot.adapters.qq.models import MessagePromptKeyboard, PromptAction, PromptButton, PromptContent, PromptKeyboardModel, PromptRenderData, PromptRow
 from nonebot.drivers import Driver, Request
 from nonebot.exception import MatcherException
-from nonebot.matcher import current_event, current_matcher
 from pydantic import BaseModel, ConfigDict
 
+from priestess import answers, bot, commands
+from priestess.qq import events
+from priestess.qq.api import Chat, Platform
+from priestess.qq.events import Befriended, Invited
+from priestess.qq.events import Message as Said
+from priestess.qq.gateway import Happened
+from priestess.qq.outbox import NO_UNPROMPTED, NotSent, Outbox, Sent
+from priestess.qq.switch import Switch
+
+from . import sending
 from .idmap import GROUP_BASE, SELF, USER_BASE, IdMap
-from .schemas.group_events import BotState
 
 GROUP, C2C = "group", "c2c"
-CardButton = tuple[str, str] | tuple[str, str, bool]
-
-# 被动回复：（收到的消息在多少秒内可以回复，每条消息可回复几次）。比文档写的 60 分钟 x 5 次（群）和
-# 60 分钟 x 4 次（私聊）略少一点，免得上传慢时越过界限。
-PASSIVE = {GROUP: (3500, 5), C2C: (3500, 4)}
-INLINE_UPLOAD_MAX = 6 * 1024 * 1024  # 更大的文件走分片上传
-UPLOAD_SHARED_WAIT = 15.0  # 秒：几个群共用一次上传时最多等这么久，平常一两秒
-MEDIA_CACHE_SECONDS = 600
-MEDIA_CACHE_BYTES = 64 * 1024 * 1024
-MEDIA_CACHE_ENTRIES = 64
-MEDIA_CACHE_ITEM_MAX = 16 * 1024 * 1024
-# 平台按网址取图失败（取不到、超时、网址不收）：退回下载后上传。实测 404 → 40_093_007，本机地址 → 40_093_010。
-MEDIA_FETCH_ERRORS = (40_093_001, 40_093_002, 40_093_007, 40_093_010, 850_027)
-LOCAL_SUFFIXES = (".localhost", ".local", ".localdomain", ".internal", ".lan", ".home.arpa")
-URL_REFUSED = 40_054_010
-# 在群里 @全体成员：平台自己的标记，用在文字消息里，仅限身为群管理员的机器人，每个群每天一次
-# （平台文档）。
-EVERYONE = "<qqbot-at-everyone />"
-UNPROMPTED_REFUSED = 40_034_105  # 该群不允许机器人在没被搭话时主动发言
-TOO_FAST = 40_034_100  # 主动消息发得太快
-PICTURE_CODES = range(850_000, 851_000)  # 富媒体文件的错误码，有的配的是 5xx
-BOT_STATE_FRESH = 600.0  # 秒：同一个群问过 bot_state，这么久之内不再问
-BOT_STATE_PACE = 2.1  # 秒：bot_state 每分钟最多 30 次，全机器人两次之间至少隔这么久
-BOT_STATE_WAIT_MAX = 5.0  # 秒：轮到问 bot_state 要等更久就跳过这次推送
-BOT_STATE_ASKED = 10.0  # 秒：成员自己发指令要看开关时只隔这么久，群主刚打开就能接着用
 GONE_AT_ONCE = 5  # 一次检查里不见的群多于这么多、又超过所查群数的四分之一：不当真
-PACE_WINDOW = 60.0  # 秒：同一聊天的主动消息计数窗口
 MEMBERS_NOT_GRANTED = 11253  # 成员名单权限是逐个机器人单独开通的
 MEMBER_PAGES = 400  # 平台成员名单最多读这么多页（每页 30 人）；到了上限还没读完的，不算读完
 MEMBER_PAGE_PACE = 1.1  # 读成员名单时任意两次请求（不分哪个群）至少隔这么多秒（文档写这个接口 60 QPM）
@@ -90,11 +61,6 @@ MEMBERS_BACKOFF = 60.0  # 平台说请求太频繁（429）时，全机器人暂
 MEMBERS_BACKOFF_MAX = 600.0
 MEMBERS_DAILY_AFTER = 15 * 3600  # 距上次读完这么久的群，每小时那一轮就再读：留出轮询和一次失败后等 6 小时，一天至少一次
 MEMBER_IDS_SEEN = "member_ids_seen"  # meta：平台名单上出现过在那个群发过言的人（名单和事件用的是同一套编号）
-_URL = re.compile(r"https?://[^\s]+|(?<![\w@])(?:[\w-]+\.)+[a-z]{2,}(?:/[^\s]*)?", re.I)
-
-# 群里真正的 @（能点、有提醒）只在 markdown 消息里有效；文字消息和图片消息里平台都原样显示标记。
-MENTION_WAIT = 4.0  # 秒：图片里 @ 不了人，等这么久看后面有没有按钮消息可以带上这个 @，没有就单独发一条（带一句说明）
-MENTION_HOLD_MAX = 120.0  # 秒：这个群还有消息在发（多页图片的下一张还在上传）时，补发的 @ 最多再等这么久（到上限后再留一次 MENTION_WAIT）
 GROUP_GONE = 11255  # 平台：请求的资源不存在（用户/群已注销）
 NOT_A_FRIEND = 40_184_001  # 平台：用户与机器人无好友关系
 GROUP_INFO_PACE = 0.1  # 秒：获取群基本信息按 AppID 每秒最多 30 次，按每秒 10 次留出余量
@@ -105,66 +71,19 @@ class _UserInfo(BaseModel):
     username: str | None = None
 
 
-def mention_tag(openid: str) -> str:
-    return f'<qqbot-at-user id="{openid}" />'
+# priestess 直接读平台的原话（适配器的模型里留不全）：转换之前先读好，按消息或事件的编号暂存，转事件时取走。回答都挂在它上面。
+_read: OrderedDict[str, Said | Invited | Befriended] = OrderedDict()
 
 
-def markdown_escaped(text: str) -> str:
-    """普通文字放进 markdown 后照原样显示（在群里实测过）：网址不动（QQ 不处理网址里的转义）；
-    [ 用实体（反斜杠加 [ 或 ( 会被当成公式）；] ( ) 不动；其余格式符号加反斜杠，$ 也是（成对时是公式）。"""
-    out, last = [], 0
-    for m in re.finditer(r"https?://\S+", text):
-        out += [_md_plain(text[last : m.start()]), m.group(0)]
-        last = m.end()
-    return "".join(out + [_md_plain(text[last:])])
-
-
-def _md_plain(text: str) -> str:
-    return "".join("&#91;" if c == "[" else "\\" + c if c in "\\`*_{}#+-.!>~|<$" else c for c in text)
-
-
-def _without(text: str, mentions: dict[str, str]) -> str:
-    for name in mentions:
-        text = text.replace(name, "")
-    return text
-
-
-def _plugin_extra(flag: str, default: bool) -> bool:
-    """正在回答的插件在元数据 extra 里写的开关。"""
+def read_first(kind: str, data: Any, event_id: str) -> None:
     try:
-        plugin = current_matcher.get().plugin
-    except LookupError:
-        return default
-    meta = plugin.metadata if plugin is not None else None
-    return bool((meta.extra if meta is not None else {}).get(flag, default))
-
-
-def _names_asker() -> bool:
-    """插件可以在元数据里写 extra={"mention_asker": False}：它回答指令时不点名提问的成员。"""
-    return _plugin_extra("mention_asker", True)
-
-
-def _quotes_question() -> bool:
-    """extra={"quote_question": True}：引用正在回答的那条消息时，用平台的真引用，不改成点名。"""
-    return _plugin_extra("quote_question", False)
-
-
-def _passive_only() -> bool:
-    """extra={"passive_only": True}：挂不上正在回答的那条消息（过了时限、次数用完、平台拒绝）就不发，绝不改成主动消息。"""
-    return _plugin_extra("passive_only", False)
-
-
-def with_mentions(text: str, mentions: dict[str, str]) -> str:
-    """把文字里的“@名字”换成真正的 @，其余转义。"""
-    pattern = "|".join(re.escape(name) for name in sorted(mentions, key=len, reverse=True))
-    out, last = [], 0
-    for m in re.finditer(pattern, text):
-        out += [markdown_escaped(text[last : m.start()]), mention_tag(mentions[m.group(0)])]
-        last = m.end()
-    return "".join(out + [markdown_escaped(text[last:])])
-
-
-_current: contextvars.ContextVar["Inbound | None"] = contextvars.ContextVar("official_bridge_inbound", default=None)
+        event = events.read(Happened(kind, data, event_id))
+    except events.Unreadable:
+        return
+    if isinstance(event, (Said, Invited, Befriended)):
+        _read[event.ticket.id] = event
+        while len(_read) > 2000:
+            _read.popitem(last=False)
 
 
 # 适配器的模型会丢掉的发送者字段（成员的群名片、头像地址），在原始数据和转换结果之间
@@ -180,18 +99,6 @@ def remember_author(message_id: str, data: Mapping[str, Any]) -> None:
     }
     while len(AUTHOR_EXTRAS) > 2000:
         AUTHOR_EXTRAS.popitem(last=False)
-
-
-class _Muted(ActionFailed):
-    """对外报 OneBot 拒收码，内部也要能按平台错误码阻止改写消息后再发。"""
-
-    code = UNPROMPTED_REFUSED
-
-    def __init__(self) -> None:
-        super().__init__(
-            status="failed", retcode=self.code,
-            msg="the group does not let the bot speak unprompted", wording="本群未允许机器人主动发言",
-        )
 
 
 def without_trailing_space(message: Message) -> Message:
@@ -213,113 +120,12 @@ class BridgeBot(OneBot):
 
 
 @dataclass
-class _Proactive:
-    """同群共用一次权限查询，平台事件也能直接给出答案。"""
-
-    asked: float
-    allowed: bool | None = None
-    ready: asyncio.Event = field(default_factory=asyncio.Event)
-
-    def finish(self, allowed: bool) -> None:
-        self.allowed = allowed
-        self.ready.set()
-
-
-@dataclass
-class Burst:
-    """同时推送到几个群的一批消息。"""
-
-    began: float = field(default_factory=time.monotonic)
-    running: int = 0  # 还有几条在发
-    arrived: list[float] = field(default_factory=list)  # 发到了的各条，是开始以后多少秒
-    uploads: int = 0  # 为它们传了几次图
-
-
-@dataclass
-class Inbound:
-    kind: str
-    openid: str
-    msg_id: str
-    at: float
-    used: int = 0
-    author: int = 0  # 发送者
-    text: str = ""  # 去掉空白后的文字
-    at_me: bool = False  # 它 @ 了机器人（这条消息是不是对机器人说的，靠它判断）
-    ref_idx: str | None = None  # 引用它时所指向的引用标识
-    event: bool = False  # 不是消息，而是一个可以回复的事件（成员添加了机器人）；这时 msg_id 是事件的 id
-    private_refused: bool = False  # 用私聊回复这条群消息被平台拒过（多半对方不是机器人好友）：不再试
-
-    def usable(self) -> bool:
-        ttl, limit = PASSIVE[self.kind]
-        return self.used < limit and time.time() - self.at < ttl
-
-    def attachment(self) -> dict[str, Any]:
-        """让一条发出的消息成为对这条消息的回复所需的参数（先把 `used` 加一）。"""
-        return {"event_id": self.msg_id} if self.event else {"msg_id": self.msg_id, "msg_seq": self.used}
-
-
-@dataclass
 class Record:
     kind: str
     openid: str
     official_ids: list[str]
     ref_idx: str | None = None
     event: dict[str, Any] | None = None
-
-
-@dataclass
-class Part:
-    text: str = ""
-    file_type: int = 0  # 1 图片，2 视频，3 语音，4 文件
-    data: bytes | None = None
-    url: str | None = None
-    name: str = ""
-    reply_to: int | None = None
-    lead: tuple[int, int] | None = None  # 最先被 @ 的成员，以及这个 @ 在文字中结束的位置
-    quote_ref: str | None = None  # 要引用的消息在平台上的引用标识（消息记录里没有它时使用）
-    mentions: dict[str, str] = field(default_factory=dict)  # 文字里的“@名字” -> 被 @ 成员的 openid（发出时换成真正的 @）
-
-
-def _public_media_url(url: str) -> bool:
-    """只按网址判断平台能否取图，避免每群多做一次 DNS 查询。"""
-    try:
-        parsed = urlsplit(url)
-        host = (parsed.hostname or "").rstrip(".")
-        if parsed.scheme not in ("http", "https") or parsed.username is not None or not host or parsed.port == 0:
-            return False
-    except ValueError:
-        return False
-    if "%" in host:
-        return False
-    # 常见图床域名无需尝试解析成 IP。只认带字母开头后缀的域名，避免把缩写、八进制地址交给平台。
-    if re.fullmatch(r"(?:[\w-]+\.)+[a-zA-Z][\w-]*", host):
-        return not host.endswith(LOCAL_SUFFIXES)
-    try:
-        address = ip_address(host)
-    except ValueError:
-        return False
-    return address.is_global and not address.is_multicast
-
-
-def _media_fetch_failed(error: Exception) -> bool:
-    """只有平台取图失败或超时才能改传文件，拒收、权限和限频不能重试。"""
-    if isinstance(error, QQActionFailed):
-        status = getattr(error, "status_code", None)
-        if status in (401, 403, 429) or error.code == UNPROMPTED_REFUSED:
-            return False
-        # 网址不收（URL_REFUSED）时下载后上传就是原来的做法，不算绕过拒绝。
-        return (error.code in MEDIA_FETCH_ERRORS or error.code == URL_REFUSED or status == 408
-                or (status is not None and 500 <= status < 600))
-    # 官方适配器把驱动的超时包在 NetworkError 里。
-    cause = error.__cause__ if isinstance(error, QQNetworkError) else error
-    return isinstance(cause, (TimeoutError, TimeoutException))
-
-
-def _picture_refused(error: Exception) -> bool:
-    """平台不收这条消息里的图，换一张自己交的值得再发一次。说太快、不让主动说话和图无关；它自己出错的，消息可能已经到了，再发会重复。"""
-    if not isinstance(error, QQActionFailed) or error.code in (UNPROMPTED_REFUSED, TOO_FAST):
-        return False
-    return error.status_code < 429 or error.code in PICTURE_CODES
 
 
 def _inline(segment: MessageSegment) -> bool:
@@ -388,7 +194,7 @@ class BridgeAdapter(BaseAdapter):
     def get_name(cls) -> str:
         return "OneBot V11"
 
-    async def _call_api(self, bot: OneBot, api: str, **data: Any) -> Any:
+    async def _call_api(self, _: OneBot, api: str, **data: Any) -> Any:
         handler = getattr(self.bridge, f"api_{api}", None)
         if handler is None:
             raise ActionFailed(status="failed", retcode=1404, msg=f"{api} is not available on the official bot", wording="官方机器人不支持该操作")
@@ -396,6 +202,11 @@ class BridgeAdapter(BaseAdapter):
             return await handler(**data)
         except ActionFailed:
             raise
+        except NotSent as e:
+            # 群关着主动发言的，开关一变就记过一行了；名额用完了的，等到有了会再来
+            if e.code != NO_UNPROMPTED and not (e.too_fast and bot.outbox.room_in()):
+                logger.warning(f"official bridge: {api} failed ({e})")
+            raise sending.failed(e) from e
         except Exception as e:  # 官方 API 出错或这里有 bug：插件期待的是 OneBot 的异常
             code = getattr(e, "code", None)
             text = getattr(e, "message", None) or f"{type(e).__name__}: {e}"
@@ -403,28 +214,21 @@ class BridgeAdapter(BaseAdapter):
             raise ActionFailed(status="failed", retcode=code or 1, msg=str(text), wording=str(text)) from e
 
 
-class Bridge:
-    media_needs_text = False  # API 拒收过不带任何文字的图片后置为 True
+def platform_for(qq: QQBot) -> Platform:
+    """和适配器用同一个机器人、同一个地址。token 各换各的：没到期时平台给的是同一个。"""
+    return Platform(qq.bot_info.id, qq.bot_info.secret, base=str(qq.adapter.get_api_base()))
 
-    def __init__(self, driver: Driver, idmap: IdMap, qq_bot: QQBot, self_id: str, *, mention_markup: bool = False, members_authoritative: bool = False) -> None:
+
+class Bridge:
+    def __init__(self, driver: Driver, idmap: IdMap, qq_bot: QQBot, self_id: str, *, members_authoritative: bool = False) -> None:
         self.idmap = idmap
         self.qq = qq_bot
         self.adapter = BridgeAdapter(driver, self)
         self.bot = BridgeBot(self.adapter, self_id)
         self.self_id = int(self_id)
-        self.mention_markup = mention_markup
-        self._waiting_mentions: dict[tuple[str, str], tuple[str, asyncio.Task]] = {}  # (群, 成员) -> 图片里没 @ 上的他，等着交给他的下一条按钮消息
-        self._sending: dict[str, int] = {}  # 群 -> 正在发往这个群的消息有几处：补发的 @ 等它们发完
-        self._addressed: deque[int] = deque(maxlen=500)  # 已经点过名的指令消息：同一次回复只 @ 一次
         self.members_authoritative = members_authoritative
         self.ledger = Ledger()
-        self.recent: dict[tuple[str, str], deque[Inbound]] = {}
         self._seen: OrderedDict[str, None] = OrderedDict()
-        self._media_cache: OrderedDict[str, tuple[float, bytes]] = OrderedDict()  # 网址 -> (过期时刻, 文件内容)
-        self._media_cache_bytes = 0
-        self._media_tasks: dict[str, asyncio.Task[bytes | None]] = {}
-        self._uploads: dict[str | bytes, asyncio.Task[str]] = {}  # 正在交给平台、要发到群里的图：网址或内容 -> 那一次上传
-        self._burst = Burst()
         self._members_denied_until = 0.0
         self._members_read_at: dict[str, float] = {}  # 群 OpenID -> 上次排上读它的成员名单的时间
         self._members_lock = asyncio.Lock()  # 一次只读一个群的成员名单
@@ -432,12 +236,19 @@ class Bridge:
         self._members_backoff = 0.0  # 上一次 429 之后的暂停秒数；成功一次就归零
         self._member_tasks: dict[str, asyncio.Task] = {}  # 群 OpenID -> 正在排队或在读的那一次（每群最多一个）
         self._info_next_at = 0.0  # 群和用户的基本信息请求共用同一个时间间隔
-        self._state_asked: dict[str, _Proactive] = {}
-        self._state_next_at = 0.0  # time.monotonic() 到这个时刻之前不问 bot_state（全机器人共用）
         # 正在读成员名单的群 -> 每次读一组（读期间发言、进群的人，读期间发言、进群、退群的人，读期间进群、退群的人）
         self._reading: dict[str, list[tuple[set[str], set[str], set[str]]]] = {}
-        self._unprompted: dict[tuple[str, str], deque[float]] = {}
-        self._next_trim = 0.0
+        self._speak_through_priestess()
+
+    def _speak_through_priestess(self) -> None:
+        """发消息、认人都归 priestess：搬过去的插件直接用它，没搬的经过 sending.py。"""
+        config = self.adapter.driver.config
+        bot.platform, bot.people = platform_for(self.qq), self.idmap.people
+        bot.switch = Switch(bot.platform, bot.people)
+        bot.outbox = Outbox(bot.platform, bot.switch)
+        bot.names = {*map(str, config.nickname), self.own_name()} - {""}
+        owners = (self.idmap.user_openid(int(number)) for number in config.superusers if number.isdigit())
+        bot.owners = frozenset(filter(None, owners))
 
     # ------------------------------------------------------------------ 接收
 
@@ -594,26 +405,26 @@ class Bridge:
                 return item[len("msg_idx=") :]
         return None
 
-    def _message_event(
-        self, inbound: Inbound, message: Message, fields: dict[str, Any], ref_idx: str | None,
-    ) -> tuple[GroupMessageEvent | PrivateMessageEvent, Inbound]:
+    def _message_event(self, chat: Chat, msg_id: str, message: Message, fields: dict[str, Any],
+                       ref_idx: str | None) -> tuple[GroupMessageEvent | PrivateMessageEvent, Said | None]:
         """群聊和私聊共用一次原文编码，账本独立于插件拿到的两个消息对象。"""
-        mid = self.ledger.add(Record(inbound.kind, inbound.openid, [inbound.msg_id], ref_idx, fields))
+        mid = self.ledger.add(Record(chat.kind, chat.id, [msg_id], ref_idx, fields))
         raw = str(message)
         # OneBot 的校验器会深拷贝 message 生成 original_message。接收侧各段的值都是标量，
         # 账本只需独立的段和数据字典，插件修改消息或读回的记录时互不影响。
         saved = Message(MessageSegment(seg.type, seg.data.copy()) for seg in message)
-        event_type = GroupMessageEvent if inbound.kind == GROUP else PrivateMessageEvent
+        event_type = GroupMessageEvent if chat.kind == GROUP else PrivateMessageEvent
         event = event_type(**fields, message_id=mid, message=message, raw_message=raw)
         fields.update(message_id=mid, real_id=mid, message=saved, raw_message=raw)
-        key = (inbound.kind, inbound.openid)
-        if key not in self.recent:
-            self.recent[key] = deque(maxlen=20)
-        self.recent[key].append(inbound)
-        return event, inbound
+        said = _read.pop(msg_id, None)
+        if said is not None:
+            commands.tidy(said)
+            sending.hear(mid, said)
+            bot.outbox.tickets.note(said.sender.id, said.ticket)
+        return event, said
 
-    def convert(self, event: qe.Event) -> tuple[Any, Inbound | None] | None:
-        """官方事件对应的 OneBot 事件（以及回复它时可以引用的内容），或 None。"""
+    def convert(self, event: qe.Event) -> tuple[Any, Said | Invited | Befriended | None] | None:
+        """官方事件对应的 OneBot 事件（和它是什么，能回复的才有），或 None。"""
         if isinstance(event, qe.GroupMessageCreateEvent):
             author = event.author
             group_openid = event.group_openid
@@ -639,14 +450,13 @@ class Bridge:
             message = self._convert_message(event, at_me)
             if (quoted := self._quoted(event, GROUP, group_openid)) is not None:
                 message.insert(0, quoted)
-            inbound = Inbound(GROUP, group_openid, event.id, time.time(), author=uid, text="".join(message.extract_plain_text().split()), at_me=at_me, ref_idx=self._ref_idx(event))
             fields = dict(
                 time=timestamp, self_id=self.self_id, post_type="message", sub_type="normal",
                 user_id=uid, message_type="group", group_id=gid, font=0, to_me=False,
             )
             fields["sender"] = dict(user_id=uid, nickname=author.username or card or str(uid), card=card,
                                     role=author.member_role, bot=bool(getattr(author, "bot", False)))
-            return self._message_event(inbound, message, fields, inbound.ref_idx)
+            return self._message_event(Chat("group", group_openid), event.id, message, fields, self._ref_idx(event))
 
         if isinstance(event, qe.C2CMessageCreateEvent):
             openid = event.author.user_openid
@@ -654,14 +464,13 @@ class Bridge:
             message = self._convert_message(event, False)
             if (quoted := self._quoted(event, C2C, openid)) is not None:
                 message.insert(0, quoted)
-            inbound = Inbound(C2C, openid, event.id, time.time())
             name = event.author.username or (self.idmap.user(uid) or {"nickname": ""})["nickname"] or str(uid)
             fields = dict(
                 time=self._timestamp(event.timestamp), self_id=self.self_id, post_type="message", sub_type="friend",
                 user_id=uid, message_type="private", font=0, to_me=True,
             )
             fields["sender"] = dict(user_id=uid, nickname=name)
-            return self._message_event(inbound, message, fields, self._ref_idx(event))
+            return self._message_event(Chat("private", openid), event.id, message, fields, self._ref_idx(event))
 
         if isinstance(event, (qe.GroupAddRobotEvent, qe.GroupDelRobotEvent)):
             gid = self.idmap.group_id(event.group_openid)
@@ -674,8 +483,8 @@ class Bridge:
                     self._note_member(gid, event.group_openid, event.op_member_openid, None, None, listed=True, at=self._timestamp(event.timestamp))
                 # 和成员添加机器人一样，这个事件也可以回复：进群时说的话因此不算主动消息，
                 # 而群主允许之前，群里是不许主动消息的。
-                joined = Inbound(GROUP, event.group_openid, event.event_id, time.time(), event=True) if getattr(event, "event_id", None) else None
-                return GroupIncreaseNoticeEvent(**common, notice_type="group_increase", sub_type="invite"), joined
+                joined = GroupIncreaseNoticeEvent(**common, notice_type="group_increase", sub_type="invite")
+                return joined, _read.pop(event.event_id or "", None)
             self._forget_group(event.group_openid)  # 不在的群一律清掉，不留记录
             return GroupDecreaseNoticeEvent(**common, notice_type="group_decrease", sub_type="kick_me"), None
 
@@ -693,40 +502,23 @@ class Bridge:
             if not event.member_openid:
                 logger.info(f"official bridge: a member {'left' if removed else 'joined'} group {gid}, but the event names nobody")
                 return None
-            if removed:
-                left_at = self._timestamp(event.timestamp)
-                row = self.idmap.member(event.group_openid, event.member_openid)
-                if row is not None and left_at < (row["joined_at"] or 0) <= time.time():  # 迟到的退群：他在那之后又进过群
-                    # 读名单期间来的话，名单上有他也没写他（以事件为准），所以在这里撤掉早先那一笔
-                    self.idmap.clear_departed(event.group_openid, event.member_openid, left_at)
-                    logger.info(f"official bridge: a departure from group {gid} older than that member's joining: not noted")
-                    return None
-                user = self.idmap.user_by_openid(event.member_openid)
-                listed = row is not None or bool(
-                    user and user["linked"] and self.idmap.roster_member(gid, user["uid"]))  # 在不在该群的成员名单上（见过的，或名单表里认出的）
-                self.idmap.mark_departed(event.group_openid, event.member_openid, left_at)
+            at = self._timestamp(event.timestamp)
+            if not removed:
+                back = self.idmap.joined(event.group_openid, event.member_openid, at)
+                logger.info(f"official bridge: a member joined group {gid}" + (" (was on record as gone)" if back else ""))
+            elif self.idmap.left(event.group_openid, event.member_openid, at):
+                listed = event.member_openid in self.idmap.known_in(event.group_openid)  # 见过的，或名单表里认出的
                 logger.info(f"official bridge: a member left group {gid}" + ("" if listed else " (matched no one on its member list)"))
             else:
-                joined_at = self._timestamp(event.timestamp)
-                back = self.idmap.clear_departed(event.group_openid, event.member_openid, after=joined_at, ties=True)
-                row = self.idmap.member(event.group_openid, event.member_openid)
-                # 进群早于记下的退群：什么都不写。否则记成成员（名字还不知道）；重新进群的只能是普通成员，原来记着的
-                # 管理员身份作废，但只在这次确实去掉了退群标记、或进群晚于他最后一次发言时（晚到的旧进群不改身份）
-                if not self.idmap.has_departed(event.group_openid, event.member_openid) and (row is None or back or joined_at > (row["last_seen"] or 0)):
-                    self.idmap.user_id(event.member_openid)
-                    self.idmap.touch_member(event.group_openid, event.member_openid, "member",
-                                            joined_at=max(joined_at, row["joined_at"] if row else 0))
-                elif row is not None and joined_at > (row["joined_at"] or 0) and not self.idmap.has_departed(event.group_openid, event.member_openid):
-                    # 他在那之后已经发过言：身份不动，进群时间照记，迟到的退群要和它比
-                    self.idmap.touch_member(event.group_openid, event.member_openid, None, joined_at=joined_at)
-                logger.info(f"official bridge: a member joined group {gid}" + (" (was on record as gone)" if back else ""))
+                logger.info(f"official bridge: a departure from group {gid} older than that member's joining: not noted")
             return None
 
         if isinstance(event, qe.FriendAddEvent):
             uid = self.idmap.user_id(event.openid, friend=True)
             # 平台允许像回复消息一样回复这个事件：欢迎新成员的话因此不算主动消息。
-            greeted = Inbound(C2C, event.openid, event.event_id, time.time(), event=True) if event.event_id else None
-            return FriendAddNoticeEvent(time=self._timestamp(event.timestamp), self_id=self.self_id, post_type="notice", notice_type="friend_add", user_id=uid), greeted
+            notice = FriendAddNoticeEvent(time=self._timestamp(event.timestamp), self_id=self.self_id, post_type="notice",
+                                          notice_type="friend_add", user_id=uid)
+            return notice, _read.pop(event.event_id or "", None)
 
         if isinstance(event, qe.FriendDelEvent):
             # OneBot 没有对应的事件；只记下来，好友列表（get_friend_list）从此不再有这个人。
@@ -771,848 +563,79 @@ class Bridge:
             if moved:
                 moves.add(openid)
 
-    def dispatch(self, ob_event: Any, inbound: Inbound | None) -> asyncio.Task:
-        """为转换后的事件运行 OneBot 处理函数，并记下它的回复可以引用的内容。"""
-        token = _current.set(inbound)
-        try:
-            return asyncio.create_task(self.bot.handle_event(ob_event))
-        finally:
-            _current.reset(token)
+    def dispatch(self, ob_event: Any, about: Said | Invited | Befriended | None) -> asyncio.Task:
+        """为转换后的事件运行 OneBot 处理函数；它们说的话就是在回答 about。"""
+        context = contextvars.copy_context()
+        if about is not None:
+            context.run(answers.current.set, about)
+        return asyncio.create_task(self.bot.handle_event(ob_event), context=context)
 
-    # ------------------------------------------------------------------ 发送
+    # ------------------------------------------------------------------ OneBot API：发送
 
-    def _name_of(self, uid: int, group_openid: str | None) -> str:
-        openid = self.idmap.user_openid(uid) if group_openid else None
-        if openid and group_openid:
-            row = self.idmap.member(group_openid, openid)
-            if row and row["nickname"]:
-                return row["nickname"]
-        row = self.idmap.user(uid)
-        return (row["nickname"] if row and row["nickname"] else "") or str(uid)
+    def _chat(self, group_id: Any = None, user_id: Any = None) -> Chat:
+        openid = self.idmap.group_openid(int(group_id)) if group_id else self.idmap.user_openid(int(user_id))
+        if openid is None:
+            who = "group" if group_id else "user"
+            raise ActionFailed(status="failed", retcode=1200, msg=f"this {who} is unknown to the official bot",
+                               wording="机器人不在该群" if group_id else "该用户尚未使用过官方机器人")
+        return Chat("group" if group_id else "private", openid)
 
-    def _trim_activity(self, now: float) -> None:
-        """至多每分钟清一次短期记录。正在等平台回答的群仍要共用同一次查询。"""
-        if now < self._next_trim:
-            return
-        self._next_trim = now + PACE_WINDOW
-        expired = [key for key, state in self._state_asked.items()
-                   if now - state.asked >= BOT_STATE_FRESH and state.ready.is_set()]
-        for key in expired:
-            del self._state_asked[key]
-        for chat in [k for k, sent in self._unprompted.items() if not sent or now - sent[-1] > PACE_WINDOW]:
-            del self._unprompted[chat]
-
-    async def _pace(self, kind: str, openid: str) -> None:
-        """对同一个聊天的主动消息每分钟限 20 条：宁可等一等，也不要被拒。"""
-        key = (kind, openid)
-        while True:
-            now = time.monotonic()
-            self._trim_activity(now)
-            # 等待期间队列可能已过期被清掉，醒来后仍要和同一聊天的其他发送共用计数。
-            sent = self._unprompted.get(key)
-            if sent is None:
-                sent = self._unprompted[key] = deque()
-            while sent and now - sent[0] > PACE_WINDOW:
-                sent.popleft()
-            if len(sent) < 18:
-                break
-            await asyncio.sleep(min(PACE_WINDOW - (now - sent[0]) + 0.2, 30))
-        sent.append(time.monotonic())
-
-    @staticmethod
-    def _read_file(value: Any) -> tuple[bytes | None, str | None]:
-        if isinstance(value, (bytes, bytearray)):
-            return bytes(value), None
-        text = str(value or "")
-        if text.startswith("base64://"):
-            return base64.b64decode(text[len("base64://") :]), None
-        if text.startswith(("http://", "https://")):
-            return None, text
-        path = unquote(urlparse(text).path) if text.startswith("file://") else text
-        if path and os.path.isfile(path):
-            with open(path, "rb") as f:
-                return f.read(), None
-        raise ActionFailed(status="failed", retcode=1200, msg=f"file not readable: {text[:80]}", wording="文件读取失败")
-
-    def _split(self, message: Message, group_openid: str | None) -> list[Part]:
-        """一条官方消息只能带文字和最多一个媒体：把 OneBot 消息切开。"""
-        parts: list[Part] = [Part()]
-        mentioned: tuple[str, int, int] | None = None  # 最后一个 @：@ 了谁、在哪一段、它的文字在哪里结束
-        for seg in message:
-            kind, data = seg.type, seg.data
-            if kind == "text":
-                parts[-1].text += str(data.get("text", ""))
-            elif kind == "at":
-                qq = str(data.get("qq", ""))
-                if mentioned is not None and mentioned[:2] == (qq, len(parts) - 1) and not parts[-1].text[mentioned[2]:].strip():
-                    continue  # 同一个成员被连续 @ 两次（at_sender 的 @ 后面紧跟插件自己的 @）
-                if qq == "all":
-                    parts[-1].text += f"{EVERYONE} " if group_openid else "@全体成员 "
-                    continue
-                leading = len(parts) == 1 and parts[0].lead is None and not parts[0].text.strip()
-                openid = self.idmap.user_openid(int(qq)) if qq.isdigit() else None
-                name = f"@{self._name_of(int(qq), group_openid) if qq.isdigit() else qq}"
-                parts[-1].text += f"{name} "
-                if self.mention_markup and openid and group_openid:
-                    parts[-1].mentions[name] = openid
-                mentioned = (qq, len(parts) - 1, len(parts[-1].text))
-                if leading and qq.isdigit():
-                    parts[0].lead = (int(qq), len(parts[0].text))
-            elif kind == "reply":
-                try:
-                    parts[0].reply_to = int(data.get("id"))
-                except (TypeError, ValueError):
-                    pass
-            elif kind in ("image", "record", "video", "file"):
-                blob, url = self._read_file(data.get("file") or data.get("url"))
-                if parts[-1].file_type:
-                    parts.append(Part())
-                part = parts[-1]
-                part.file_type = {"image": 1, "video": 2, "record": 3, "file": 4}[kind]
-                part.data, part.url, part.name = blob, url, str(data.get("name") or "")
-            elif kind not in ("face",):
-                logger.debug(f"official bridge: segment {kind} has no official counterpart, dropped")
-        out: list[Part] = []
-        for part in parts:
-            out.append(part)
-            if part.file_type and EVERYONE in part.text:  # 这个标记只在文字消息里有效：文字先发，图片后发
-                out.append(Part(file_type=part.file_type, data=part.data, url=part.url, name=part.name))
-                part.file_type, part.data, part.url, part.name = 0, None, None, ""
-        return [p for p in out if p.file_type or p.text.strip()]
-
-    @staticmethod
-    def _answering() -> tuple[int | None, str]:
-        """当前正在处理的消息的发送者，以及那条消息去掉空白后的文字。"""
-        try:
-            event = current_event.get()
-        except LookupError:
-            return None, ""
-        uid = getattr(event, "user_id", None)
-        try:
-            text = "".join(event.get_message().extract_plain_text().split())
-        except Exception:
-            text = ""
-        return (int(uid) if uid is not None else None), text
-
-    def _address(self, parts: list[Part], group_openid: str) -> None:
-        """用这个平台能做到的方式，表明一条群回复是给谁的。
-
-        插件标明回复对象的方式是引用它回复的消息（reply_to），或先 @ 该成员（at_sender）。在 QQ 客户端上
-        两者都表示“这是给你的”。在这里，引用需要平台自己的那份消息副本，平台也不会替插件
-        @ 人。所以：引用当前处理消息的回复，改为点出发送者的名字；
-        只有那条消息指向另一个成员（有人问起别人）时才引用它，让回复看得出是谁问了谁。
-        """
-        try:
-            event = current_event.get()
-        except LookupError:
-            return
-        uid, mid = getattr(event, "user_id", None), getattr(event, "message_id", None)
-        first = parts[0]
-        if uid is None or mid is None:
-            return
-        if first.lead is not None and first.lead[0] == int(uid):
-            self._addressed.append(mid)  # 插件自己 @ 了他
-        if first.reply_to != mid:
-            if first.reply_to is None and first.lead is None and self._first_answer(group_openid) is not None:
-                self._name(first, int(uid), group_openid)  # 插件没说回复谁：指令的第一条回复点出提问的成员
-            return
-        quote = _quotes_question()
-        if self._about_others(event) or quote:
-            copy = _current.get()
-            if self.ledger.get(mid) is not None or (copy is not None and copy.ref_idx):
-                first.quote_ref = copy.ref_idx if copy is not None else None
-                return
-            if quote:  # 要真引用却引用不了：不引用、也不点名
-                first.reply_to = None
-                return
-        first.reply_to = None  # 没有可引用的（或不涉及别人）：直接点出这位成员
-        if first.lead is None:
-            self._name(first, int(uid), group_openid)
-        self._addressed.append(mid)
-
-    @staticmethod
-    def _words_apart(parts: list[Part]) -> list[Part]:
-        """图片里 @ 不了人：图片带着 @ 和别的文字（如绑定二维码的说明）时，文字连同 @ 挪到图片下面单独一条，
-        那条是真正的 @。只有 @ 没有别的文字的图片照旧（@ 交给后面的按钮消息，或单独补一句）。"""
-        out: list[Part] = []
-        for part in parts:
-            if not (part.file_type and part.mentions and _without(part.text, part.mentions).strip()):
-                out.append(part)
-                continue
-            out.append(Part(file_type=part.file_type, data=part.data, url=part.url, name=part.name, reply_to=part.reply_to, quote_ref=part.quote_ref))
-            out.append(Part(text=part.text, lead=part.lead, mentions=part.mentions))
-        return out
-
-    def _name(self, first: Part, uid: int, group_openid: str) -> None:
-        name = f"@{self._name_of(uid, group_openid)} "
-        first.text = name + first.text
-        first.lead = (uid, len(name))
-        member = self.idmap.user_openid(uid)
-        if self.mention_markup and member is not None:
-            first.mentions[name.strip()] = member
-
-    def _about_others(self, event: Any) -> bool:
-        """这条指令 @ 了别的成员（有人问起别人）。"""
-        uid = str(getattr(event, "user_id", ""))
-        return any(
-            seg.type == "at" and str(seg.data.get("qq")) not in ("all", str(self.self_id), uid)
-            for seg in getattr(event, "original_message", None) or ()
-        )
-
-    def _in_chat(self, group_openid: str) -> bool:
-        """正在回答的消息就是在这个群里发的（而不是在别处让机器人往这个群发东西，例如私聊里的 /资料库更新）。"""
-        try:
-            event = current_event.get()
-        except LookupError:
-            return False
-        gid = getattr(event, "group_id", None)
-        try:
-            return gid is not None and self.idmap.group_openid(int(gid)) == group_openid
-        except (TypeError, ValueError):
-            return False
-
-    def _first_answer(self, group_openid: str | None = None) -> int | None:
-        """正在回答成员发的 / 指令、还没点过名、也不是问起别人时，返回这位成员（并记为已点名）。
-        聊天里的自动回复之类不是指令，不点名；发往另一个群的消息（group_openid 不是指令所在的群）也不点名。"""
-        try:
-            event = current_event.get()
-        except LookupError:
-            return None
-        if group_openid is not None and not self._in_chat(group_openid):
-            return None
-        uid, mid = getattr(event, "user_id", None), getattr(event, "message_id", None)
-        if uid is None or mid is None or mid in self._addressed or not self._answering()[1].startswith("/") or self._about_others(event):
-            return None
-        if not _names_asker():
-            return None
-        self._addressed.append(mid)
-        return int(uid)
-
-    def _pick_inbound(self, kind: str, openid: str) -> Inbound | None:
-        """回复可以挂靠的那条收到的消息（回复不像主动消息那样有数量限制）。
-
-        在群里只用被回复成员自己的消息，不借用别人的。不针对任何人发的东西（推送）不挂靠任何消息。
-        """
-        current = _current.get()
-        if current and current.kind == kind and current.openid == openid and current.usable():
-            return current
-        uid, text = self._answering() if kind == GROUP else (None, "")
-        if kind == GROUP and uid is None:
-            return None
-        for item in reversed(self.recent.get((kind, openid), ())):
-            if not item.usable():
-                continue
-            if kind != GROUP or item.author == uid or (text and item.text == text and time.time() - item.at < 30):
-                return item
-        if kind == C2C and current and current.kind == GROUP and not current.event and not current.private_refused and current.usable():
-            if openid == self.idmap.user_openid(current.author):
-                # 正在处理这位成员的群消息：平台允许用私聊回复它（对方得是机器人好友），次数和群里的回复共用
-                return current
-        return None
-
-    def _trim_media_cache(self) -> None:
-        """命中不续期也不换位置，按下载完成的顺序从队首清理即可。"""
-        now = time.monotonic()
-        while self._media_cache:
-            expires, _ = next(iter(self._media_cache.values()))
-            if (
-                expires > now
-                and len(self._media_cache) <= MEDIA_CACHE_ENTRIES
-                and self._media_cache_bytes <= MEDIA_CACHE_BYTES
-            ):
-                break
-            _, (_, blob) = self._media_cache.popitem(last=False)
-            self._media_cache_bytes -= len(blob)
-
-    async def _download(self, url: str) -> bytes | None:
-        self._trim_media_cache()
-        if (cached := self._media_cache.get(url)) is not None:
-            return cached[1]
-        task = self._media_tasks.get(url)
-        if task is None:
-            task = asyncio.create_task(self._fetch_media(url))
-            self._media_tasks[url] = task
-        # 一个群放弃等待时，其他群仍要用这次下载。
-        return await asyncio.shield(task)
-
-    async def _fetch_media(self, url: str) -> bytes | None:
-        try:
-            response = await self.qq.adapter.request(Request("GET", url, timeout=60))
-            if response.status_code != 200 or not isinstance(response.content, bytes) or not response.content:
-                return None
-        except MatcherException:
-            raise
-        except Exception as e:
-            logger.debug(f"official bridge: could not fetch media ({type(e).__name__}), passing the address on")
-            return None
-        else:
-            blob = response.content
-            if len(blob) <= MEDIA_CACHE_ITEM_MAX:
-                self._media_cache[url] = (time.monotonic() + MEDIA_CACHE_SECONDS, blob)
-                self._media_cache_bytes += len(blob)
-                self._trim_media_cache()
-            return blob
-        finally:
-            self._media_tasks.pop(url, None)
-
-    async def _upload_shared(self, openid: str, part: Part) -> tuple[str, bool]:
-        """交上要发到群里的图，返回凭据，和它是不是为别的群交的。
-
-        在哪个群交的图，别的群也能用。同一张图正在推送到几个群时只交一次，各群差不多同一刻收到。
-        回答成员的消息各交各的：人在等，不能让别的群拖住。
-        """
-        key = part.data if part.data is not None else part.url
-        if part.file_type != 1 or not key or _current.get() is not None:
-            return await self._upload(GROUP, openid, part), False
-        if (task := self._uploads.get(key)) is None:
-            task = self._uploads[key] = asyncio.create_task(self._upload(GROUP, openid, part))
-            task.add_done_callback(lambda done: (self._uploads.pop(key, None), done.cancelled() or done.exception()))
-            return await asyncio.shield(task), False  # 这个群不等了，别的群仍要用这次上传
-        done, _ = await asyncio.wait({task}, timeout=UPLOAD_SHARED_WAIT)
-        if done and not task.cancelled() and not task.exception():
-            return task.result(), True
-        return await self._upload(GROUP, openid, part), False  # 那一次没交成，或者卡住了：自己交
-
-    @contextmanager
-    def _in_burst(self, kind: str) -> Iterator[None]:
-        """推送到群里的消息，同时在发的算一批；最后一条发完时记一行，看得出各群是不是差不多同时收到。"""
-        if kind != GROUP or _current.get() is not None:
-            yield
-            return
-        burst = self._burst = self._burst if self._burst.running else Burst()
-        burst.running += 1
-        try:
-            yield
-            burst.arrived.append(time.monotonic() - burst.began)
-        finally:
-            burst.running -= 1
-            if not burst.running and len(burst.arrived) > 1:
-                logger.info(f"official bridge: {len(burst.arrived)} messages pushed to groups together: the first there "
-                            f"after {burst.arrived[0]:.1f} s, the last after {burst.arrived[-1]:.1f} s, "
-                            f"pictures uploaded {burst.uploads} times")
-
-    async def _upload(self, kind: str, openid: str, part: Part) -> str:
-        if kind == GROUP and _current.get() is None:
-            self._burst.uploads += 1
-        blob, url = part.data, part.url
-        if blob is None and url:
-            if kind == GROUP and part.file_type == 1 and _public_media_url(url):
-                try:
-                    result = await self.qq.post_group_files(
-                        group_openid=openid, file_type=1, srv_send_msg=False, url=url,
-                    )
-                    return result.file_info
-                except (QQActionFailed, QQNetworkError, TimeoutError, TimeoutException) as e:
-                    if not _media_fetch_failed(e):
-                        raise
-                    blob = await self._download(url)
-                    if blob is None:
-                        raise  # 本机也取不到，不能把同一网址再交给平台一次。
-            else:
-                blob = await self._download(url)
-        target = {"group_openid": openid} if kind == GROUP else {"openid": openid}
-        if blob is not None and len(blob) > INLINE_UPLOAD_MAX:
-            chunked = self.qq.post_group_upload if kind == GROUP else self.qq.post_c2c_upload
-            name = part.name or {1: "image.png", 2: "video.mp4", 3: "voice.silk"}.get(part.file_type, "file.bin")
-            result = await chunked(openid, part.file_type, name, blob, False)
-        else:
-            inline = self.qq.post_group_files if kind == GROUP else self.qq.post_c2c_files
-            source = {"file_data": blob} if blob is not None else {"url": url}
-            result = await inline(**target, file_type=part.file_type, srv_send_msg=False, **source)
-        return result.file_info
-
-    def _sending_more(self, kind: str, openid: str) -> None:
-        if kind == GROUP:
-            self._sending[openid] = self._sending.get(openid, 0) + 1
-
-    def _sending_less(self, kind: str, openid: str) -> None:
-        if kind == GROUP:
-            left = self._sending.get(openid, 1) - 1
-            if left > 0:
-                self._sending[openid] = left
-            else:
-                self._sending.pop(openid, None)
-
-    async def _post(self, kind: str, openid: str, part: Part) -> tuple[str, str | None]:
-        """发一段；发往群的期间记在 _sending 里（上传图片可能要好几秒），补发的 @ 等它发完再发。"""
-        self._sending_more(kind, openid)
-        try:
-            return await self._post_part(kind, openid, part)
-        finally:
-            self._sending_less(kind, openid)
-
-    async def _post_group_message(self, *, group_openid: str, **payload: Any) -> Any:
-        """群消息共用同一个发送入口，按钮、补发的 @ 和被动回复失败后的主动发送也要检查开关。"""
-        reply = bool(payload.get("msg_id") or payload.get("event_id"))
-        if not reply and self._muted(group_openid) and not await self._allowed_again(group_openid):
-            raise _Muted()
-        try:
-            result = await self.qq.post_group_messages(group_openid=group_openid, **payload)
-        except Exception as e:
-            if getattr(e, "code", None) == UNPROMPTED_REFUSED and not _passive_only():
-                self.idmap.set_group_muted(group_openid, True)
-                # 旧许可不能解除这次拒收，也不改变下一次能查询的时间。
-                if state := self._state_asked.get(group_openid):
-                    state.finish(False)
-                logger.info("official bridge: unprompted messages refused (send)")
-            raise
-        if not reply and self._muted(group_openid):
-            self.idmap.set_group_muted(group_openid, False)
-        return result
-
-    async def _post_part(self, kind: str, openid: str, part: Part) -> tuple[str, str | None]:
-        post = self._post_group_message if kind == GROUP else self.qq.post_c2c_messages
-        target = {"group_openid": openid} if kind == GROUP else {"openid": openid}
-        text = part.text
-        if part.file_type:
-            for name in part.mentions:  # 图片里 @ 不了人：发完由 _mention_later 补上
-                text = text.replace(name, "")
-        body: dict[str, Any] = {"msg_type": 0, "content": text.strip() or None}
-        borrowed = False  # 图是为别的群交的
-
-        async def media(own: bool = False) -> Media:
-            nonlocal borrowed
-            try:
-                file_info, borrowed = (await self._upload_shared(openid, part) if kind == GROUP and not own
-                                       else (await self._upload(kind, openid, part), False))
-            except Exception as e:
-                e.nothing_sent = True  # 文件没交上去，这一段还没有发：调用方可以放心去掉它再发一遍（见 send）
-                raise
-            return Media(file_info=file_info)
-
-        if part.file_type:
-            # 没有文字的图片：API 接受不带文字的图片（它自己的示例就是这样），只为填字段而留的空白
-            # 会在图片下面显示成一个空行。
-            body.update(msg_type=7, media=await media(), content=body["content"] or (" " if self.media_needs_text else None))
-        quoted = self.ledger.get(part.reply_to) if part.reply_to else None
-        reference = (quoted.ref_idx if quoted and quoted.ref_idx else None) or part.quote_ref
-        if reference:
-            body["message_reference"] = MessageReference(message_id=reference)
-
-        # 下面换个写法重发的，都只在平台明确拒绝（QQActionFailed）时才做：超时、断线、送审时消息可能已经发出去了，再发会重复
-        async def deliver(payload: dict[str, Any], **attached: Any):
-            if kind == GROUP and EVERYONE in str(payload.get("content") or ""):
-                try:
-                    result = await post(**target, **payload, **attached)
-                    self._everyone_done(openid)
-                    return result
-                except Exception as e:
-                    if getattr(e, "code", None) in (URL_REFUSED, UNPROMPTED_REFUSED):
-                        raise
-                    # 不是该群管理员，或今天已经用过一次：要说的话照样发。
-                    self._everyone_done(openid)
-                    if not isinstance(e, QQActionFailed):
-                        raise
-                    logger.info(f"official bridge: a mention of everyone was refused ({getattr(e, 'code', None) or type(e).__name__}); sent without it")
-                    rest = str(payload["content"]).replace(EVERYONE, "").strip()
-                    if not rest:
-                        return SimpleNamespace(id="", ext_info=None)
-                    return await post(**target, **{**payload, "content": rest}, **attached)
-            try:
-                return await post(**target, **payload, **attached)
-            except Exception as e:
-                if (not isinstance(e, QQActionFailed) or payload.get("msg_type") != 7 or payload.get("content")
-                        or e.code in (URL_REFUSED, UNPROMPTED_REFUSED) or self.media_needs_text):
-                    raise
-                result = await post(**target, **{**payload, "content": " "}, **attached)
-                if e.status_code >= 429:  # 平台一时忙不过来，和有没有文字无关：以后的图片照样不带空白
-                    return result
-                Bridge.media_needs_text = True  # 带空白发出去了：这个 API 终究还是要文字
-                logger.info(f"official bridge: a picture without text was refused ({getattr(e, 'code', type(e).__name__)}) and accepted with a blank; blanks are sent from now on")
-                return result
-
-        def marked(payload: dict[str, Any]) -> dict[str, Any] | None:
-            """文字里还留着“@名字”时，整条改成带真正 @ 的 markdown。"""
-            content = str(payload.get("content") or "")
-            names = {name: member for name, member in part.mentions.items() if name in content}
-            if payload.get("msg_type") != 0 or not names or EVERYONE in content:
-                return None
-            rest = {k: v for k, v in payload.items() if k != "content"}
-            return {**rest, "msg_type": 2, "markdown": MessageMarkdown(content=with_mentions(content, names))}
-
-        async def send_as(payload: dict[str, Any], inbound: Inbound | None):
-            real = marked(payload)
-            if real is not None:
-                try:
-                    return await deliver(real, **(inbound.attachment() if inbound else {}))
-                except Exception as e:
-                    if not isinstance(e, QQActionFailed) or e.code in (URL_REFUSED, UNPROMPTED_REFUSED):
-                        raise
-                    logger.info(f"official bridge: a mention in markdown was refused ({getattr(e, 'code', None) or type(e).__name__}); sent as text")
-                    if inbound is not None:
-                        inbound.used += 1
-            return await deliver(payload, **(inbound.attachment() if inbound else {}))
-
-        strict = _passive_only()
-
-        async def attempt(payload: dict[str, Any]):
-            inbound = self._pick_inbound(kind, openid)
-            if strict and inbound is not _current.get():
-                inbound = None  # 只许被动回复：只认正在回答的这一条，不去挂这位成员别的消息
-            if inbound is not None:
-                inbound.used += 1
-                # 回复 @ 了机器人的消息时，平台不会自动 @ 发消息的人（在群里实测过）：插件写的 @ 照样发
-                age = int(time.time() - inbound.at)
-                try:
-                    sent = await send_as(payload, inbound)
-                    if inbound.kind != kind:
-                        logger.info("official bridge: a group message answered in private")
-                    if age >= 300:
-                        logger.info(f"official bridge: passive reply accepted {age}s after the message")
-                    return sent
-                except Exception as e:
-                    if getattr(e, "code", None) == URL_REFUSED:
-                        raise
-                    if not isinstance(e, QQActionFailed):
-                        # 网络超时、送审中：消息可能已经发出去了。再主动发一遍会重复，交给调用方当作失败
-                        raise
-                    if strict and "message_reference" in payload:
-                        raise  # 只许被动回复：引用被拒先不把这条记成用完，外层去掉引用、用下一个序号再挂同一条试一次
-                    if inbound.kind != kind:
-                        inbound.private_refused = True  # 用私聊回复群消息被拒：这条消息不再试私聊，群里照常能回复
-                    else:
-                        inbound.used = PASSIVE[kind][1]  # 平台拒绝了这次回复：这条消息不能再回复了
-                    if strict:
-                        logger.info(f"official bridge: passive reply refused ({getattr(e, 'code', type(e).__name__)}) {age}s after the message; not sent (passive only)")
-                    else:
-                        logger.info(f"official bridge: passive reply refused ({getattr(e, 'code', type(e).__name__)}) {age}s after the message, sending unprompted")
-            if strict:
-                raise ActionFailed(status="failed", retcode=1400, msg="only a passive reply was allowed", wording="这条消息已经不能回复，按要求不改成主动消息")
-            await self._pace(kind, openid)
-            return await send_as(payload, None)
-
-        try:
-            result = await attempt(body)
-        except Exception as e:
-            retry = dict(body)
-            if strict and getattr(e, "code", None) == URL_REFUSED:
-                raise  # 只许被动回复的插件：网址被拒就算发不出去，不改写了再发
-            if getattr(e, "code", None) == URL_REFUSED and retry.get("content"):
-                # 网址会被直接拒收：消息改成不带链接的网址也能看懂。
-                retry["content"] = _URL.sub(lambda m: re.sub(r"^https?://", "", m.group(0)).replace(".", "。"), retry["content"])
-            elif borrowed and _picture_refused(e):
-                logger.info(f"official bridge: a picture uploaded for another group was refused ({e.code}); uploading it again")
-                retry["media"] = await media(own=True)
-            elif "message_reference" in retry and isinstance(e, QQActionFailed):
-                # 只在平台明确拒绝时才去掉引用重发；超时、网络错误算失败（消息可能已经发出去了，重发会重复）
-                logger.info(f"official bridge: an answer with a quote was refused ({getattr(e, 'code', None) or type(e).__name__}); trying without the quote")
-                retry.pop("message_reference")
-            else:
-                raise
-            result = await attempt(retry)
-        if kind == GROUP and part.file_type and part.mentions:
-            self._mention_later(openid, next(iter(part.mentions.values())))
-        ref = getattr(getattr(result, "ext_info", None), "ref_idx", None)
-        return str(result.id or ""), ref
-
-    async def send(self, kind: str, openid: str, message: Any) -> int:
-        message = Message(message)
-        parts = self._split(message, openid if kind == GROUP else None)
-        if not parts:
-            raise ActionFailed(status="failed", retcode=1200, msg="nothing to send", wording="消息为空")
-        ids: list[str] = []
-        ref: str | None = None
-        if kind == GROUP:
-            self._address(parts, openid)
-            if self.mention_markup:
-                parts = self._words_apart(parts)
-        with self._in_burst(kind):
-            for part in parts:
-                # 上传前就拦下已知不能发的推送。上传或排队期间权限和可回复的消息都可能变化。
-                if kind == GROUP and self._muted(openid) and self._pick_inbound(kind, openid) is None:
-                    if not await self._allowed_again(openid):
-                        raise _Muted()
-                try:
-                    official_id, ref_idx = await self._post(kind, openid, part)
-                except Exception as e:
-                    e.nothing_sent = getattr(e, "nothing_sent", False) and not ids  # 前面的一段已经到了的不算
-                    raise
-                if official_id:
-                    ids.append(official_id)
-                ref = ref or ref_idx
+    def _noted(self, sent: Sent, message: Any) -> dict:
+        """记下发出去的消息，成员引用它时认得出来；返回它的编号。"""
+        message = message if isinstance(message, Message) else Message(message)
         summary: dict[str, Any] = dict(
-            time=int(time.time()), message_type="group" if kind == GROUP else "private",
-            sender=dict(user_id=self.self_id, nickname=""), message=message, raw_message=str(message),
-        )
-        mid = self.ledger.add(Record(kind, openid, ids, ref, summary))
+            time=int(time.time()), message_type=sent.chat.kind, sender=dict(user_id=self.self_id, nickname=""),
+            message=message, raw_message=str(message))
+        ref = next((posted.ref for posted in sent.posted if posted.ref), None)
+        mid = self.ledger.add(Record(sent.chat.kind, sent.chat.id, [posted.id for posted in sent.posted if posted.id], ref, summary))
         summary.update(message_id=mid, real_id=mid)
-        return mid
-
-    def _mention_later(self, openid: str, member: str) -> None:
-        """图片里 @ 不了人：交给接下来的按钮消息（send_card）；MENTION_WAIT 秒内没有，就单独发一条 @，说明以上是他要的结果。"""
-        if (waiting := self._waiting_mentions.pop((openid, member), None)) is not None:
-            waiting[1].cancel()
-        self._waiting_mentions[(openid, member)] = (member, asyncio.create_task(self._mention_alone(openid, member, self._asked())))
-
-    @staticmethod
-    def _asked() -> str:
-        """成员刚发的指令（原样，去掉 @），用来说明补发的 @ 是为了什么。"""
-        try:
-            text = " ".join(current_event.get().get_message().extract_plain_text().split())
-        except Exception:
-            return ""
-        return text[:30] if text.startswith("/") else ""
-
-    async def _mention_alone(self, openid: str, member: str, asked: str = "") -> None:
-        await asyncio.sleep(MENTION_WAIT)
-        # 这个群还有消息在发（多页图片的下一张还在上传）：等它们都发完，再等 MENTION_WAIT，
-        # 让紧跟着的按钮消息有时间把 @ 带走；@ 因此落在最后。为在发的消息最多等 MENTION_HOLD_MAX 秒。
-        # 同一成员后面又有带他 @ 的图时，会重新计时并取消这一次。等的期间仍登记在 _waiting_mentions 里，按钮消息随时可以带走它。
-        hold_until = time.monotonic() + MENTION_HOLD_MAX
-        while self._sending.get(openid) and time.monotonic() < hold_until:
-            while self._sending.get(openid) and time.monotonic() < hold_until:
-                await asyncio.sleep(0.2)
-            await asyncio.sleep(MENTION_WAIT)
-        self._waiting_mentions.pop((openid, member), None)
-        try:
-            inbound = self._pick_inbound(GROUP, openid)
-            attached: dict[str, Any] = {}
-            if inbound is not None:
-                inbound.used += 1
-                attached = inbound.attachment()
-            else:
-                await self._pace(GROUP, openid)
-            words = f"以上是 {markdown_escaped(asked)} 的结果" if asked else "以上是结果"  # 已经 @ 了他，不再说“你的”
-            await self._post_group_message(
-                group_openid=openid, msg_type=2, markdown=MessageMarkdown(content=f"{mention_tag(member)} {words}"),
-                **attached,
-            )
-        except Exception as e:
-            logger.info(f"official bridge: the mention after a picture was not sent ({getattr(e, 'code', None) or type(e).__name__})")
-
-    async def send_card(self, kind: str, openid: str, text: str, rows: list[list[CardButton]]) -> str:
-        """一条下面带几排按钮的 markdown 消息；返回官方消息的 id。
-
-        每个按钮是（按钮上的字，指令），第三项为 False 时只填入输入框。最多五排，每排五个。机器人不允许发送时，
-        抛出平台的应答（自定义按钮权限是逐个机器人单独开通的）。
-        """
-        keyboard = MessageKeyboard(content=InlineKeyboard(rows=[
-            InlineKeyboardRow(buttons=[
-                Button(
-                    id=f"{r}-{c}",
-                    render_data=RenderData(label=label, visited_label=label, style=1),
-                    action=Action(type=2, permission=Permission(type=2), data=command,
-                                  enter=enter[0] if enter else True, unsupport_tips=f"请手动发送：{command}"),
-                )
-                for c, (label, command, *enter) in enumerate(row[:5])
-            ])
-            for r, row in enumerate(rows[:5])
-        ]))
-        post = self._post_group_message if kind == GROUP else self.qq.post_c2c_messages
-        target = {"group_openid": openid} if kind == GROUP else {"openid": openid}
-        inbound = self._pick_inbound(kind, openid)
-        attached: dict[str, Any] = {}
-        if inbound is not None:
-            inbound.used += 1
-            attached = inbound.attachment()
-        asker = self._answering()[0] if kind == GROUP else None
-        asker_openid = self.idmap.user_openid(asker) if asker is not None else None
-        waiting = self._waiting_mentions.pop((openid, asker_openid), None) if asker_openid else None
-        if waiting is not None:  # 前面那张给他的图片没 @ 上他：这条按钮消息带上（别人的不动）
-            waiting[1].cancel()
-            if not text.startswith(mention_tag(waiting[0])):
-                text = f"{mention_tag(waiting[0])} {text}"
-        elif kind == GROUP and self.mention_markup and not text.startswith("<qqbot-at-user") and (asker := self._first_answer(openid)) is not None:
-            # 和文字、图片回复一样，指令的第一条回复点出提问的成员
-            if (member := self.idmap.user_openid(asker)) is not None:
-                text = f"{mention_tag(member)} {text}"
-        try:
-            markdown = MessageMarkdown(content=text)
-            result = await post(**target, msg_type=2, markdown=markdown, keyboard=keyboard, **attached)
-        except Exception:
-            if waiting is not None:
-                self._mention_later(openid, waiting[0])
-            raise
-        return str(result.id or "")
-
-    async def send_hints(self, openid: str, text: str, commands: list[str]) -> str:
-        """一条下面带指令的私聊消息，点一下即发送对应指令；返回官方消息的 id。
-
-        即平台的“提示键盘”：每行一个建议，点击建议会原样发出它显示的文字。它出现在适配器的模型里，
-        平台文档里却没有；本机器人可以发送。有可回复的对象（一条消息，或成员添加机器人
-        的事件）时作为回复发出；被拒或没有可回复的对象时作为主动消息发出。
-        """
-        hints = MessagePromptKeyboard(keyboard=PromptKeyboardModel(content=PromptContent(rows=[
-            # 每个字段都要给：适配器会把保持默认值的字段从请求里省掉
-            PromptRow(buttons=[PromptButton(render_data=PromptRenderData(label=command, style=2), action=PromptAction(type=2))])
-            for command in commands
-        ])))
-        body: dict[str, Any] = dict(openid=openid, msg_type=2, markdown=MessageMarkdown(content=text), prompt_keyboard=hints)
-        inbound = self._pick_inbound(C2C, openid)
-        if inbound is not None:
-            inbound.used += 1
-            try:
-                return str((await self.qq.post_c2c_messages(**body, **inbound.attachment())).id or "")
-            except QQActionFailed as e:  # 超时、断线时可能已经发出去了，再发会重复
-                if inbound.kind != C2C:
-                    inbound.private_refused = True  # 挂的是群消息：只是不再用私聊回复它
-                else:
-                    inbound.used = PASSIVE[C2C][1]  # 这条不能再回复了
-                logger.info(f"official bridge: suggested commands were refused as an answer ({e.code or type(e).__name__}); "
-                            "sent unprompted")
-        await self._pace(C2C, openid)
-        return str((await self.qq.post_c2c_messages(**body)).id or "")
-
-    def _note_own(self, kind: str, openid: str, official_id: str, text: str) -> int:
-        """像保存任何发出的消息一样，保存一条桥接自己生成的消息（按钮、建议指令）；返回它的编号。"""
-        summary: dict[str, Any] = dict(time=int(time.time()), message_type="group" if kind == GROUP else "private", sender=dict(user_id=self.self_id, nickname=""), message=Message(text), raw_message=text)
-        mid = self.ledger.add(Record(kind, openid, [official_id] if official_id else [], None, summary))
-        summary.update(message_id=mid, real_id=mid)
-        return mid
-
-    @staticmethod
-    def _today() -> str:
-        return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 8 * 3600))  # 平台按北京时间计日
-
-    def _everyone_done(self, group_openid: str) -> None:
-        self.idmap.set_meta(f"everyone:{group_openid}", self._today())
-
-    async def api_get_group_at_all_remain(self, group_id: Any, **_: Any) -> dict:
-        """今天在该群是否还能 @全体成员。
-
-        每个群每天一次，而且只限身为群管理员的机器人。这里不查询机器人的身份（编号映射表里记的可能
-        已经过时）：不是管理员时平台会拒绝，消息改为不带 @全体 发出，当天的次数也算用掉。
-        """
-        left = 0 if self.idmap.meta(f"everyone:{self._group(int(group_id))}") == self._today() else 1
-        return {"can_at_all": True, "remain_at_all_count_for_group": left, "remain_at_all_count_for_uin": left}
-
-    def proactive_changed(self, row: sqlite3.Row, allowed: bool) -> None:
-        openid = row["openid"]
-        self.idmap.set_group_muted(openid, not allowed)
-        now = time.monotonic()
-        self._trim_activity(now)
-        state = self._state_asked.get(openid)
-        if state is None:
-            state = self._state_asked[openid] = _Proactive(now)
-        state.asked = now
-        state.finish(allowed)
-        logger.info(f"official bridge: unprompted messages {'allowed' if allowed else 'disabled'} (event)")
-
-    def _muted(self, group_openid: str) -> bool:
-        """平台确认允许主动发言前，拒收标记一直有效，不能靠发消息试探。"""
-        row = self.idmap.group_by_openid(group_openid)
-        return row is not None and bool(row["muted_at"])
-
-    async def takes_unprompted(self, group_openid: str, fresh: float = BOT_STATE_FRESH) -> bool | None:
-        """订阅提示只读主动发言权限，有拒收标记时沿用推送的恢复条件。"""
-        if self._muted(group_openid):
-            return await self._allowed_again(group_openid, fresh)
-        return await self._poll_proactive(group_openid, fresh)
-
-    async def _poll_proactive(self, group_openid: str, fresh: float = BOT_STATE_FRESH) -> bool | None:
-        """订阅提示和推送共用查询配额，没轮到或查不到时返回未知。
-
-        同一个群 fresh 秒内只问一次；全机器人按 BOT_STATE_PACE 排队，要等超过 BOT_STATE_WAIT_MAX 秒就不问。"""
-        now = time.monotonic()
-        self._trim_activity(now)
-        state = self._state_asked.get(group_openid)
-        if state is not None:
-            if not state.ready.is_set():
-                await state.ready.wait()
-                return state.allowed
-            if now - state.asked < fresh:
-                # 已标记的群只能凭新的查询或开启事件恢复，不能复用旧许可。
-                return False if self._muted(group_openid) else state.allowed
-        wait = self._state_next_at - now
-        if wait > BOT_STATE_WAIT_MAX:
-            return None
-        state = self._state_asked[group_openid] = _Proactive(now)
-        self._state_next_at = max(now, self._state_next_at) + BOT_STATE_PACE  # 先占下这一格
-        try:
-            if wait > 0:
-                await asyncio.sleep(wait)
-            if state.ready.is_set():
-                return state.allowed
-            url = self.qq.adapter.get_api_base().joinpath("v2", "groups", group_openid, "bot_state")
-            answer = BotState.model_validate(await self.qq._request(Request("GET", url)))
-            # 开关事件或新的发送拒绝比在途查询更新，即使两者的时钟读数相同。
-            if not state.ready.is_set():
-                state.asked = time.monotonic()
-                state.finish(answer.allow_proactive_msg)
-        except MatcherException:
-            raise
-        except Exception as e:
-            logger.info(f"official bridge: bot_state not read ({type(e).__name__})")
-        finally:
-            state.ready.set()
-        return state.allowed
-
-    async def _allowed_again(self, group_openid: str, fresh: float = BOT_STATE_FRESH) -> bool:
-        """仅在 bot_state 明确允许主动发言时清掉标记，放行本次推送。"""
-        if await self._poll_proactive(group_openid, fresh) is not True:
-            return False
-        if self._muted(group_openid):
-            self.idmap.set_group_muted(group_openid, False)
-            logger.info("official bridge: unprompted messages allowed (bot_state)")
-        return True
-
-    def _group(self, group_id: Any) -> str:
-        openid = self.idmap.group_openid(int(group_id))
-        if openid is None:
-            raise ActionFailed(status="failed", retcode=1200, msg=f"group {group_id} is unknown to the official bot", wording="机器人不在该群")
-        return openid
-
-    def _user(self, user_id: Any) -> str:
-        openid = self.idmap.user_openid(int(user_id))
-        if openid is None:
-            raise ActionFailed(status="failed", retcode=1200, msg=f"user {user_id} has never talked to the official bot", wording="该用户尚未使用过官方机器人")
-        return openid
-
-    # ------------------------------------------------------------------ OneBot API
+        return {"message_id": mid}
 
     async def api_send_msg(self, message: Any = None, message_type: str | None = None, group_id: Any = None, user_id: Any = None, **_: Any) -> dict:
         if message_type == "private" or (message_type is None and not group_id):
             return await self.api_send_private_msg(user_id=user_id, message=message)
         return await self.api_send_group_msg(group_id=group_id, message=message)
 
-    async def api_send_group_msg(self, group_id: Any, message: Any, **_: Any) -> dict:
-        return {"message_id": await self.send(GROUP, self._group(group_id), message)}
+    async def api_send_group_msg(self, group_id: Any, message: Any, wait: bool = True, **_: Any) -> dict:
+        return self._noted(await sending.send(self.idmap, self._chat(group_id=group_id), message, wait), message)
+
+    async def api_send_private_msg(self, user_id: Any, message: Any, **_: Any) -> dict:
+        return self._noted(await sending.send(self.idmap, self._chat(user_id=user_id), message), message)
 
     async def api_send_card(self, text: Any = "", rows: Any = None, group_id: Any = None, user_id: Any = None, mention: Any = None, **_: Any) -> dict:
-        """不是 OneBot 调用：一行文字，下面带几排指令按钮（见 send_card）。
+        """不是 OneBot 调用：一段 markdown，下面带几排指令按钮。插件通过 plugins/quick_buttons.py 请求。
 
-        rows：按钮为 [按钮上的字, 指令, 是否直接发送]，省略第三项时直接发送。
-        mention：在群里开头 @ 这位成员（QQ 号或编号）。
+        rows：按钮为 [按钮上的字, 指令, 是否直接发送]，省略第三项时直接发送。mention：在群里开头 @ 这位成员（编号）。
         """
-        kind, openid = (GROUP, self._group(group_id)) if group_id else (C2C, self._user(user_id))
-        buttons: list[list[CardButton]] = [
-            [(str(label), str(command), *enter) for label, command, *enter in row]
-            for row in rows or [] if row
-        ]
+        buttons = [[(str(label), str(command), *send) for label, command, *send in row] for row in rows or [] if row]
         if not buttons:
             raise ActionFailed(status="failed", retcode=1200, msg="no buttons to send", wording="没有按钮")
-        text = str(text or "").strip() or "请选择"
-        if kind == GROUP and str(mention or "").isdigit():
-            member = self.idmap.user_openid(int(mention))
-            real = self.mention_markup and member is not None
-            text = f"{mention_tag(member) if real else markdown_escaped('@' + self._name_of(int(mention), openid))} {text}"
-        official_id = await self.send_card(kind, openid, text, buttons)
-        return {"message_id": self._note_own(kind, openid, official_id, str(text or ""))}
+        words = str(text or "").strip() or "请选择"
+        asker = int(mention) if str(mention or "").isdigit() else None
+        sent = await sending.send_card(self.idmap, self._chat(group_id, user_id), words, buttons, asker)
+        return self._noted(sent, words)
 
     async def api_send_hints(self, text: Any = "", commands: Any = None, user_id: Any = None, group_id: Any = None, **_: Any) -> dict:
-        """不是 OneBot 调用：一条下面带指令、点一下即发送的私聊消息（见 send_hints）。
-
-        插件通过 plugins/quick_buttons.py 请求。
-        """
+        """不是 OneBot 调用：一条下面带指令、点一下即发送的私聊消息。插件通过 plugins/quick_buttons.py 请求。"""
         wanted = [str(command).strip() for command in commands or [] if str(command).strip()]
         if group_id or user_id is None or not wanted:
             raise ActionFailed(status="failed", retcode=1200, msg="suggested commands need a private chat and a command", wording="没有可发送的指令")
-        openid = self._user(user_id)
         words = str(text or "").strip() or "可以直接点下面的指令"
-        return {"message_id": self._note_own(C2C, openid, await self.send_hints(openid, words, wanted), words)}
-
-    async def api_send_private_msg(self, user_id: Any, message: Any, **_: Any) -> dict:
-        return {"message_id": await self.send(C2C, self._user(user_id), message)}
+        return self._noted(await sending.send_hints(self._chat(user_id=user_id), words, wanted), words)
 
     async def api_delete_msg(self, message_id: Any, **_: Any) -> None:
         record = self.ledger.get(int(message_id))
         if record is None:
             raise ActionFailed(status="failed", retcode=1200, msg="message not found", wording="消息不存在")
-        for official in record.official_ids:
-            if record.kind == GROUP:
-                await self.qq.delete_group_message(group_openid=record.openid, message_id=official)
-            else:
-                await self.qq.delete_c2c_message(openid=record.openid, message_id=official)
+        for official_id in record.official_ids:
+            await bot.platform.recall(Chat("group" if record.kind == GROUP else "private", record.openid), official_id)
+
+    async def api_get_group_at_all_remain(self, group_id: Any, **_: Any) -> dict:
+        """今天在该群是否还能 @全体成员：每个群每天一次。身份不在这里查：不是管理员时平台会拒绝，那时不带 @全体 发出。"""
+        left = 0 if bot.outbox.everyone_used(self._chat(group_id=group_id)) else 1
+        return {"can_at_all": True, "remain_at_all_count_for_group": left, "remain_at_all_count_for_uin": left}
+
+    # ------------------------------------------------------------------ OneBot API：查询
 
     async def api_get_msg(self, message_id: Any, **_: Any) -> dict:
         record = self.ledger.get(int(message_id))
@@ -1633,13 +656,16 @@ class Bridge:
             raise ActionFailed(status="failed", retcode=1200, msg="file not found", wording="文件不存在")
         return {"url": address}
 
-    async def api_get_login_info(self, **_: Any) -> dict:
-        name = ""
+    def own_name(self) -> str:
+        """我在平台上的昵称；还没连上时是空的。"""
         try:
-            name = self.qq.self_info.username or ""
+            return self.qq.self_info.username or ""
         except Exception:
-            pass
-        return {"user_id": self.self_id, "nickname": name or next(iter(self.bot.config.nickname), "") or str(self.self_id)}
+            return ""
+
+    async def api_get_login_info(self, **_: Any) -> dict:
+        name = self.own_name() or next(iter(self.bot.config.nickname), "") or str(self.self_id)
+        return {"user_id": self.self_id, "nickname": name}
 
     async def api_get_friend_list(self, **_: Any) -> list[dict]:
         return [{"user_id": row["uid"], "nickname": row["nickname"] or str(row["uid"]), "remark": ""} for row in self.idmap.friends()]
@@ -1668,9 +694,9 @@ class Bridge:
 
     def _member_info(self, gid: int, row: Any) -> dict:
         uid = self.idmap.user_id(row["openid"])
-        nickname = self._name_of(uid, None)
-        if uid >= USER_BASE and nickname == str(uid):
-            nickname = ""  # 名字还不知道（比如只收到过他的进群事件）：占位号不是 QQ 号，不拿它充当名字
+        nickname = self.idmap.name_of(row["openid"])
+        if not nickname and uid < USER_BASE:  # 名字还不知道（比如只收到过他的进群事件）：占位号不是 QQ 号，不拿它充当名字
+            nickname = str(uid)
         return {
             "group_id": gid, "user_id": uid, "nickname": nickname, "card": row["nickname"] or "", "sex": "unknown", "age": 0, "area": "",
             "join_time": int(row["joined_at"] or 0), "last_sent_time": int(row["last_seen"] or 0), "level": "0",
@@ -1680,7 +706,7 @@ class Bridge:
     def _roster_info(self, gid: int, row: Any) -> dict:
         uid = row["uid"]
         return {
-            "group_id": gid, "user_id": uid, "nickname": row["nickname"] or self._name_of(uid, None), "card": row["card"] or "", "sex": "unknown", "age": 0, "area": "",
+            "group_id": gid, "user_id": uid, "nickname": row["nickname"] or self.idmap.name_of(self.idmap.user_openid(uid) or "") or str(uid), "card": row["card"] or "", "sex": "unknown", "age": 0, "area": "",
             "join_time": int(row["joined_at"] or 0), "last_sent_time": 0, "level": "0",
             "role": row["role"] or "member", "unfriendly": False, "title": "", "title_expire_time": 0, "card_changeable": False,
         }
@@ -1705,7 +731,7 @@ class Bridge:
             if role is None:
                 raise ActionFailed(status="failed", retcode=1200, msg=f"group {gid} is unknown", wording="机器人不在该群")
             return {"group_id": gid, "user_id": uid, "nickname": info["nickname"], "card": "", "role": role, "sex": "unknown", "age": 0, "join_time": 0, "last_sent_time": 0, "level": "0", "title": ""}
-        group_openid = self._group(gid)
+        group_openid = self._chat(group_id=gid).id
         openid = self.idmap.user_openid(uid)
         if openid and self.idmap.has_departed(group_openid, openid):  # 平台说他已退群
             raise ActionFailed(status="failed", retcode=1200, msg="member not found", wording="群成员不存在")
@@ -1785,7 +811,7 @@ class Bridge:
         started = int(time.time())  # 取整到秒：平台事件的时间是整秒，同一秒里收到的退群不算在开读之前
         complete = False
         try:
-            known = self.idmap.known_in(group_openid, gid)  # 只有开读之前就在记录里的人，才可能因为名单上没有而记成退群
+            known = self.idmap.known_in(group_openid)  # 只有开读之前就在记录里的人，才可能因为名单上没有而记成退群
             doubted = self.idmap.unlisted_in(group_openid) & known
             if doubted:
                 counted = await self._member_count(group_openid, gid)
@@ -1859,7 +885,7 @@ class Bridge:
                 logger.info(f"official bridge: the member list of group {gid} does not prove anyone gone ({len(listed)} entries, {len(humans)} of them people, count {counted} then {recounted}, "
                             f"{len(moved)} came or went meanwhile, ids seen speaking: {same_ids})")
                 waiting = set()  # 这次不确认；新缺席的照样记下第一次，早先记下的时间不动
-        noted = self.idmap.mark_absent(group_openid, gid, listed | present, started, known, waiting)
+        noted = self.idmap.mark_absent(group_openid, listed | present, started, known, waiting)
         if noted:
             logger.info(f"official bridge: the member list of group {gid} was read in full: {noted} members on record are not on it, noted as gone")
         return True
@@ -1883,11 +909,7 @@ class Bridge:
         一次只排一个群，别人现要的名单插得进来。最久没读的先读；上次没读成的（报错、没读完、没权限）6 小时内不再试，
         而且排在读成过的后面：一个总是失败的群挡不住别的群，重启也一样。没权限的那几个小时里不查表、不发请求。
         """
-        # 回复窗口和读名单间隔都较长，借每小时这一轮清掉闲置会话，收消息时不用遍历。
-        self._trim_activity(time.monotonic())
         now = time.time()
-        for chat in [k for k, items in self.recent.items() if not items or now - items[-1].at >= PASSIVE[k[0]][0]]:
-            del self.recent[chat]
         for group in [k for k, at in self._members_read_at.items()
                       if now - at >= MEMBERS_REFRESH_EVERY and k not in self._member_tasks]:
             del self._members_read_at[group]
@@ -2028,10 +1050,7 @@ class Bridge:
 
     def _forget_group(self, openid: str) -> int | None:
         """重进群时不沿用旧查询和回复上下文，在途的旧许可也不能解除新群的拒收标记。"""
-        if state := self._state_asked.pop(openid, None):
-            state.finish(False)
-        self.recent.pop((GROUP, openid), None)
-        self._unprompted.pop((GROUP, openid), None)
+        bot.outbox.tickets.forget(Chat("group", openid))
         self._members_read_at.pop(openid, None)
         return self.idmap.forget_group(openid)
 
@@ -2047,9 +1066,11 @@ class Bridge:
 
     async def check_groups(self) -> dict[str, int]:
         """逐个查询各群：更新群名（群改名后跟着变），清掉已解散的群。节奏由 group_info 按平台的频率限制控制。
-        清掉就找不回来，所以全部查完再清：一下子不见一大片多半是平台答错了，这时一个都不清，算查询失败。"""
+        清掉就找不回来，所以全部查完再清：一下子不见一大片多半是平台答错了，这时一个都不清，算查询失败。
+
+        记着关了主动发言的群顺便再问一次：群主打开时我们可能正在重启，没收到那个事件。"""
         tally: dict[str, int] = {}
-        asked, gone = 0, []
+        asked, gone, ask_closed = 0, [], True
         for row in self.idmap.groups(active_only=False):
             if not row["active"]:  # 标成停用、还没清掉的群
                 self.leave_group(row["openid"])
@@ -2063,8 +1084,10 @@ class Bridge:
                 logger.info(f"official bridge: group {row['gid']} info not read ({type(e).__name__})")
             if outcome == "gone":
                 gone.append(row["openid"])
-            else:
-                tally[outcome] = tally.get(outcome, 0) + 1
+                continue
+            tally[outcome] = tally.get(outcome, 0) + 1
+            if ask_closed and not bot.switch.allows(chat := Chat("group", row["openid"])):
+                ask_closed = await bot.switch.ask(chat) is not None  # 问不到了，多半是问得太快：今天不再问，平台对反复被拒的会罚
         if doubtful := len(gone) > GONE_AT_ONCE and len(gone) * 4 > asked:
             logger.error(f"official bridge: {len(gone)} of {asked} groups reported as gone at once: "
                          "none removed, asked again at the next check")
@@ -2080,7 +1103,7 @@ class Bridge:
 
     async def api_get_group_member_list(self, group_id: Any, no_cache: bool = False, **_: Any) -> list[dict]:
         gid = int(group_id)
-        group_openid = self._group(gid)
+        group_openid = self._chat(group_id=gid).id
         task = self._member_task(group_openid)  # 平台成员名单（开了权限才有）在后台读
         complete = False
         if no_cache and task is not None:

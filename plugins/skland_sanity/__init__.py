@@ -5,8 +5,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from nonebot import on_command, require
-from nonebot.adapters.onebot.v11 import MessageEvent
+from nonebot import require
 from nonebot.plugin import PluginMetadata
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,7 +21,7 @@ from plugins.skland.replies import NOT_BOUND, reason
 from plugins.skland.schemas.account import CRED
 from plugins.skland.services.auth import refresh_credentials
 from plugins.skland_roles import default_role
-from plugins.strict_command import strict
+from priestess import Asked, command, finish
 from priestess.database import get_session
 
 __plugin_meta__ = PluginMetadata(
@@ -31,9 +30,6 @@ __plugin_meta__ = PluginMetadata(
     usage="/理智",
     type="application",
 )
-
-sanity = on_command("理智", rule=strict, priority=5, block=True)
-
 
 @dataclass
 class Sanity:
@@ -78,9 +74,9 @@ async def _fetch(session: AsyncSession, owner_id: int, game: str) -> Sanity | No
     return await GAMES[game][1](*selected) if selected is not None else None
 
 
-async def _member_for_qq(session: AsyncSession, qq: str) -> int | None:
-    """绑定了至少一个森空岛账号的 QQ 对应的成员 id。"""
-    owner_id = await owner_id_of(session, qq)
+async def _bound(session: AsyncSession, person: str) -> int | None:
+    """这个人的成员编号；一个森空岛账号都没绑的是 None。"""
+    owner_id = await owner_id_of(session, person)
     if owner_id is None or (await session.scalars(select(SkUser.id).where(SkUser.owner_id == owner_id).limit(1))).first() is None:
         return None
     return owner_id
@@ -91,13 +87,13 @@ def _remaining(seconds: float) -> str:
     return f"{seconds // 3600}小时{seconds % 3600 // 60}分"
 
 
-@sanity.handle()
-async def _(event: MessageEvent) -> None:
+@command("理智")
+async def sanity(asked: Asked) -> None:
     lines = []
     async with get_session(autoflush=False) as session:  # 刷新的 token 留到最后才提交：查下一个游戏时不占着写锁
-        user = await _member_for_qq(session, str(event.user_id))
+        user = await _bound(session, asked.sender.id)
         if user is None:
-            await sanity.finish(NOT_BOUND, at_sender=True)
+            await finish(NOT_BOUND, at_sender=True)
         for game, (label, _) in GAMES.items():
             try:
                 state = await _fetch(session, user, game)
@@ -109,4 +105,4 @@ async def _(event: MessageEvent) -> None:
             note = "已回满" if state.is_full else f"约 {_remaining(state.full_ts - time.time())}后回满"
             lines.append(f"{label}：理智 {min(state.current, state.maximum)}/{state.maximum}，{note}")
         await keep_tokens(session, "Sanity")
-    await sanity.finish("\n".join(lines) or "没有找到已绑定的明日方舟或终末地角色", at_sender=True)
+    await finish("\n".join(lines) or "没有找到已绑定的明日方舟或终末地角色", at_sender=True)

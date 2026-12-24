@@ -22,17 +22,18 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  nonebot-adapter-qq  -->  pl
                                                            +-- SQLite (data/) 或 PostgreSQL，无头 Chromium 出图
 ```
 
-插件都是按 OneBot v11 写的。`plugins/official_bridge` 把官方平台的事件转成 OneBot v11 事件交给插件，
-再把插件调用的 OneBot 接口换成平台的接口，插件不用知道自己跑在官方机器人上。
+插件大多还是按 OneBot v11 写的。`plugins/official_bridge` 把官方平台的事件转成 OneBot v11 事件交给它们，它们调用的 OneBot 接口
+由 `priestess/` 去办。我正在把插件一个个搬到 `priestess/`，不再绕这一圈；`/公招`、`/理智`、`/本周任务` 已经搬过去了。
 桥接层各文件的分工写在 `official_bridge/__init__.py` 开头。
 
 `bot.py` 注册官方适配器，加载桥接层，所以 `QQ_BOTS` 必须设置。它还注册 OneBot v11 适配器：插件和桥接层的机器人都按它写。
 机器人只往外连，不开端口；事件循环是 uvloop，由 `bot.py` 自己跑，用哪个 NoneBot 驱动也写在那里。
 
+发消息只有一个出口，`priestess/qq/outbox.py`：挂在谁的消息上、一分钟发多少条、没发成的能不能再发，都在那里定。
+按钮放不下或被平台拒收时改发文字，菜单用过以后撤回，在 `priestess/buttons.py`；还没搬的插件经 `plugins/quick_buttons.py` 用它。
+
 插件里和桥接层打交道的地方不多：
 
-- `plugins/quick_buttons.py`：按钮放不下或被平台拒收时，改发调用方给的文字（`fallback`）。
-  按钮菜单和带 `recall_text` 的文字菜单的撤回也在这里。
 - 少数插件用 `sys.modules` 查找桥接层，从不直接导入它：`skland_away` 问谁还在场，`skland_health` 和 `skland_bind_sign` 封禁成员，
   以及 `endfield_guide` 收集战绩和配装时，一个人绑着几个号只算一次，记在官方机器人认的那个号下。
 
@@ -52,12 +53,15 @@ deploy/
   restart_when_idle.py         避开定时任务的时段，等到没有指令在处理时，再重启服务
   restore_health_backup.py     把账号体检删掉的账号、角色和抽卡记录从备份写回数据库（先核对，加 --apply 才写）
 priestess/                     机器人自己的底子，插件从这里拿：启动和停止的步骤、定时任务（app.py），数据库会话（database.py），
-                               数据文件夹（paths.py）。qq/ 和其余几个文件是正在写的收发消息的新做法，以后代替桥接层，现在还没有用上
+                               数据文件夹（paths.py），登记指令（commands.py），回答和问话（answers.py），按钮和菜单（buttons.py）
+  qq/                          和平台打交道：接口（api.py），发消息（outbox.py、content.py），见过的人和群（people.py），
+                               群里让不让主动发言（switch.py），读消息（events.py）。长连接（gateway.py）还由桥接层管
 plugins/
   official_bridge/             QQ 官方机器人桥接层
   members/                     成员：每个人一个编号，记着他在平台上的 OpenID；两张数据表（model.py）和建表的迁移
   answers.py                   回答一条指令：文字、图片，可以 @ 发指令的人、引用他的指令
-  quick_buttons.py             快捷按钮；按钮发不出时的文字；按钮菜单和带 recall_text 的文字菜单的撤回
+  quick_buttons.py             还没搬到 priestess 的插件用的快捷按钮，由 priestess/buttons.py 办
+  command_words.py             指令后面写了什么：选哪个角色、问的是谁，搬过去的插件用
   friend_welcome/              加好友时的欢迎语和可点的指令，机器人进群时的设置说明；/抽卡记录 问看哪一款游戏
   ef_theme/                    共用的终末地风格样式和字体
   ark_theme/                   共用的明日方舟风格样式

@@ -55,7 +55,7 @@ sudo systemctl start nonebot
 - 名字像旧插件的文件夹还在用，不要删：`data/nonebot_plugin_skland/`、`cache/nonebot_plugin_skland/` 里是游戏数据、图片和签到结果，
   `cache/render_image_cache/` 里是图片。
 - 浏览器不用重装：`data/browsers` 里没有时，会去 `data/nonebot_plugin_htmlrender` 和 `~/.cache/ms-playwright` 找。
-- `.env` 里 `DRIVER`、`HOST`、`PORT`、`ONEBOT_ACCESS_TOKEN`、`LOCALSTORE_USE_CWD`、`HELP_USER_GROUP` 和 `SKLAND__` 开头的设置没有用了，
+- `.env` 里 `DRIVER`、`HOST`、`PORT`、`ONEBOT_ACCESS_TOKEN`、`LOCALSTORE_USE_CWD`、`HELP_USER_GROUP`、`HELP_BISON`、`OFFICIAL_BRIDGE_ONEBOT_CLIENTS`、`OFFICIAL_BRIDGE_MENTION_MARKUP` 和 `SKLAND__` 开头的设置没有用了，
   `QQ_BOTS` 里的 `token` 也不用写了，都可以删掉。
 - 明日方舟的数据和图片直接从 GitHub 下载，不再经过 gh-proxy.com，服务器要能访问 `raw.githubusercontent.com` 和 `api.github.com`。
 - 用不着的旧包留着不影响运行，只有 `h2` 要卸掉，不然每次启动都有一条警告，建网络连接也慢一点：`.venv/bin/pip uninstall h2 hpack hyperframe`。

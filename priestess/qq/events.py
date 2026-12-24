@@ -22,9 +22,8 @@ ROLES = ("owner", "admin", "member")
 OPENID_LENGTH = 32
 
 # 正文里的标记：@某人（两种写法）、频道、两种表情。@ 换成人，其余去掉。
-MARKS = re.compile(r'<@!?(?P<at>\w+)>|<qqbot-at-user id="(?P<at2>\w+)"\s*/>|<#\w+>|<emoji:!?\w+>'
-                   r'|<faceType=\d+,faceId="\d+",ext="[\w=]+">')
-EVERYONE = re.compile(r"<@!?all>|<qqbot-at-everyone\s*/>")
+MARKS = re.compile(r'(?P<everyone><@!?all>|<qqbot-at-everyone\s*/>)|<@!?(?P<at>\w+)>|<qqbot-at-user id="(?P<at2>\w+)"\s*/>'
+                   r'|<#\w+>|<emoji:!?\w+>|<faceType=\d+,faceId="\d+",ext="[\w=]+">')
 KINDS = {"image": "picture", "voice": "voice", "audio": "voice", "video": "video"}
 
 
@@ -66,6 +65,7 @@ class Ticket:
     event: bool = False  # 不是消息，是一个可以回复的事件
     arrived: float = field(default_factory=time.time)
     used: int = 0
+    group_only: bool = False  # 平台不让拿这条群里的消息在私聊里回他
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,10 +73,12 @@ class Quoted:
     """被引用的那条消息里的文件，和它是谁发的。
 
     平台给的副本没写是谁发的，但 QQ 引用时自动在最前面 @ 他，author 就是从那个 @ 来的；引用我的时是 None。
+    有的引用不带副本，只说是哪一条（ref，和那条消息自己的 Message.ref 一样）。
     """
 
     files: tuple[File, ...]
     author: Person | None = None
+    ref: str = field(default="", repr=False)
 
 
 @dataclass(slots=True, eq=False)
@@ -250,33 +252,32 @@ def _message(happened: Happened, chat: Chat, sender: Person) -> Message:
     listed = [item for item in mentioned if item.get("scope") != "all" and not item.get("is_you")]
     mine = {str(item.get(key)) for item in mentioned if item.get("is_you") and item.get("scope") != "all"
             for key in ("id", "member_openid") if item.get(key)}
-    parts, quoted = _addressed(_parts(str(data.get("content") or ""), listed, mine), _quoted(data))
+    called = bool(mine) or happened.type == "GROUP_AT_MESSAGE_CREATE"
+    parts, quoted = _addressed(_parts(str(data.get("content") or ""), listed, mine), _quoted(data), called)
     return Message(Ticket(chat, _needed(data, "id")), sender, parts, _files(data.get("attachments")), quoted,
                    _moment(data.get("timestamp")), _index(data, "msg_idx"))
 
 
 def _parts(content: str, listed: list[dict[str, Any]], mine: set[str]) -> list[str | Person | None]:
-    """正文拆成文字和人，我自己是 None；平台只写在名单里、正文里没有的人接在后面。"""
+    """正文拆成文字和人，我自己是 None；平台只写在名单里、正文里没有的人接在后面（别的机器人不算：一起 @ 了两个机器人）。"""
     people = {str(item[key]): person for item in listed if (person := _person(item, "member_openid")) is not None
               for key in ("id", "member_openid") if item.get(key)}
     parts: list[str | Person | None] = []
-    end, content = 0, _everyone_in_words(content)
+    end = 0
     for mark in MARKS.finditer(content):
         _add_words(parts, content[end : mark.start()])
         end = mark.end()
-        if (openid := mark["at"] or mark["at2"]) is None:
-            continue
-        if openid in mine or openid in people or len(openid) == OPENID_LENGTH:
-            parts.append(None if openid in mine else people.get(openid) or Person(openid))
-        else:  # 手打的 <@123>，不是平台写的
-            _add_words(parts, mark[0])
+        openid = mark["at"] or mark["at2"]
+        if mark["everyone"]:  # 以它开头的消息是通知，不是指令，照成员看到的写成字；写在后面的只是想让大家都看到
+            parts.append(" " if any(isinstance(part, Person) or part and part.strip() for part in parts) else "@全体成员 ")
+        elif openid is None:  # 表情和频道：前后的字不连成一个词
+            parts.append(" ")
+        elif openid in mine:
+            parts.append(None)
+        else:  # 手打的 <@123> 不是平台写的
+            parts.append(people.get(openid) or (Person(openid) if len(openid) == OPENID_LENGTH else mark[0]))
     _add_words(parts, content[end:])
-    return parts + [person for person in dict.fromkeys(people.values()) if person not in parts]
-
-
-def _everyone_in_words(content: str) -> str:
-    """@全体成员 照成员看到的写成字：它不是 @ 了谁，以它开头的消息是通知，不是指令。"""
-    return EVERYONE.sub("@全体成员 ", content)
+    return parts + [person for person in dict.fromkeys(people.values()) if person not in parts and not person.bot]
 
 
 def _add_words(parts: list[str | Person | None], words: str) -> None:
@@ -284,17 +285,21 @@ def _add_words(parts: list[str | Person | None], words: str) -> None:
         parts.append(words)
 
 
-def _addressed(parts: list[str | Person | None], quoted: Quoted | None) -> tuple[list[str | Person], Quoted | None]:
-    """去掉 @ 我的，和引用时 QQ 自动加在最前面的那个 @，剩下的才是他说的话；那个 @ 说的是引用了谁。"""
+def _addressed(parts: list[str | Person | None], quoted: Quoted | None, called: bool) -> tuple[list[str | Person], Quoted | None]:
+    """去掉 @ 我的，和引用时 QQ 自动加在最前面的那个 @，剩下的才是他说的话；那个 @ 说的是引用了谁。
+
+    引用的是别的机器人、又没有叫我：后面的指令是发给它的，@ 留着，就不会当成给我的指令。
+    """
     first = next((n for n, part in enumerate(parts) if not isinstance(part, str) or part.strip()), None)
     if quoted is not None and first is not None and isinstance(author := parts[first], Person):
         quoted = replace(quoted, author=author)
-        parts = parts[first + 1 :]
+        if called or not author.bot:
+            parts = parts[first + 1 :]
     return _joined(part for part in parts if part is not None), quoted
 
 
 def _joined(parts: Iterable[str | Person]) -> list[str | Person]:
-    """挨着的字接成一段（中间只隔着表情或者 @ 我的，还是一句话），开头的空白去掉。"""
+    """挨着的字接成一段（中间只隔着 @ 我的，还是一句话），开头的空白去掉。"""
     out: list[str | Person] = []
     for part in parts:
         if isinstance(part, str) and out and isinstance(out[-1], str):
@@ -309,15 +314,15 @@ def _joined(parts: Iterable[str | Person]) -> list[str | Person]:
 
 
 def _quoted(data: dict[str, Any]) -> Quoted | None:
-    """引用的那条。平台给的副本有的原样带着编号；有的编号是 TMP_ 开头，原话写成「=== 消息 1 ===」那样的一段文字。
+    """引用的那条。平台给的副本有的原样带着编号；有的编号是 TMP_ 开头，原话写成「=== 消息 1 ===」那样的一段文字；也有不给副本的。
 
     群里设成“@ 时带上前十条”时，前面的聊天也照后一种附着，和引用分不开：当成引用也不耽误，要的只是里面的图。
     """
     copies, ref = _dicts(data.get("msg_elements")), _index(data, "ref_msg_idx")
-    if not copies or not ref:
+    if not ref:
         return None
-    copy = next((item for item in copies if item.get("msg_idx") == ref), copies[0])
-    return Quoted(_files(copy.get("attachments")))
+    copy = next((item for item in copies if item.get("msg_idx") == ref), copies[0] if copies else {})
+    return Quoted(_files(copy.get("attachments")), ref=ref)
 
 
 def _in_group(happened: Happened) -> Message:

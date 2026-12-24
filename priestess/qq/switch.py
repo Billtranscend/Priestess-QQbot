@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Protocol
 
 from loguru import logger
@@ -28,26 +29,26 @@ class Marks(Protocol):
 class Switch:
     def __init__(self, platform: Platform, marks: Marks) -> None:
         self.platform, self.marks = platform, marks
-        self._news = 0  # 事件和拒收来过几次：问平台的时候又来了新的，那个回答就不算了
+        self._news: Counter[str] = Counter()  # 每个群的事件和拒收来过几次：问平台的时候又来了新的，那个回答就不算了
 
     def allows(self, chat: Chat) -> bool:
         return chat.kind != "group" or not self.marks.muted(chat.id)
 
     def set(self, chat: Chat, allowed: bool, why: str) -> None:
         """平台的事件，或者它收下、拒收了一条主动消息。"""
-        self._news += 1
+        self._news[chat.id] += 1
         if chat.kind == "group" and self.allows(chat) != allowed:
             self.marks.mute(chat.id, not allowed)
             logger.info(f"Switch: unprompted messages {'allowed' if allowed else 'refused'} ({why})")
 
     async def ask(self, chat: Chat) -> bool | None:
         """现在问平台一次，顺便记下；问不到是 None。"""
-        news = self._news
+        news = self._news[chat.id]
         try:
             allowed = await self.platform.takes_unprompted(chat.id)
         except PlatformError as e:
             logger.info(f"Switch: bot_state not read ({type(e).__name__})")
             return None
-        if news == self._news:
+        if news == self._news[chat.id]:
             self.set(chat, allowed, "asked")
         return self.allows(chat)

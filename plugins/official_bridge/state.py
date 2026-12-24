@@ -22,7 +22,6 @@ except ImportError:  # 单独加载时
 
 class Config(BaseModel):
     official_bridge_self_id: str | None = None
-    official_bridge_mention_markup: bool = False
     official_bridge_members_authoritative: bool = False
 
 

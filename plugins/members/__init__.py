@@ -25,6 +25,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from priestess.app import on_start
+from priestess.commands import provide
 from priestess.database import get_session
 
 from .model import OPENID, PLATFORM, Bind, User
@@ -93,6 +94,12 @@ async def member_numbers(session: AsyncSession) -> dict[int, set[str]]:
     return numbers
 
 
+async def members_by_openid(session: AsyncSession) -> dict[str, int]:
+    """openid -> 成员编号，全部成员。"""
+    query = select(Bind.platform_id, Bind.bind_id).where(Bind.platform == OPENID)
+    return dict((await session.execute(query)).tuples().all())
+
+
 async def member_id(who: str | int) -> int:
     """这个人（openid 或号码）的成员编号；第一次见到的人现在就建一个，只有号码的补上 openid。"""
     async with get_session() as session:
@@ -118,6 +125,7 @@ async def _asker(event: Event) -> int:
 
 
 MemberId = Annotated[int, Depends(_asker)]
+provide(MemberId, lambda asked: member_id(asked.sender.id))
 
 
 @on_start

@@ -161,12 +161,14 @@ class Menu:
     timer: asyncio.Task[None] | None = None  # 群里没人理会时到点撤
 
 
-_menus: dict[Chat, list[Menu]] = {}
+_menus: dict[Chat, list[Menu]] = {}  # 还撤得回的
 _recalling: set[asyncio.Task[None]] = set()
 
 
 def _keep(about: Message, sent: Sent, commands: Iterable[str], *, timed: bool) -> None:
     """记下刚发的菜单：选过了，或者到点了，就撤回。"""
+    for old in [menu for kept in _menus.values() for menu in kept if _too_late(menu)]:  # 没有计时的（私聊里的）没人理会，也不能一直记着
+        _drop(old)
     menus = _menus.setdefault(about.chat, [])
     if (menu := next((menu for menu in menus if menu.about is about), None)) is None:
         menus.append(menu := Menu(about, time.monotonic()))
@@ -176,11 +178,14 @@ def _keep(about: Message, sent: Sent, commands: Iterable[str], *, timed: bool) -
         menu.timer = asyncio.create_task(_recall_when_idle(menu))
 
 
+def _too_late(menu: Menu) -> bool:
+    return time.monotonic() - menu.sent_at > MENU_RECALL_SECONDS
+
+
 def _recall_chosen(about: Message) -> None:
     """问的人发出了菜单里的某条指令，已经回答了：撤掉那个菜单。别人发的不算，可能是他自己打的同一条指令。"""
-    now = time.monotonic()
     for menu in [*_menus.get(about.chat, ())]:
-        if now - menu.sent_at > MENU_RECALL_SECONDS:
+        if _too_late(menu):
             _drop(menu)
         elif menu.about is not about and menu.about.sender == about.sender and about.said in menu.commands:
             _drop(menu)

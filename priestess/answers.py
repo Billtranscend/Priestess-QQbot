@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import replace
 from typing import NoReturn
@@ -17,12 +17,12 @@ from loguru import logger
 
 from . import bot
 from .qq.api import Chat
-from .qq.content import Card, Content, Everyone, Hints, Mention, Part, Picture, mention_mark
+from .qq.content import Card, Content, Hints, Mention, has_picture, mention_mark, parts_of
 from .qq.events import Befriended, Invited, Message
 from .qq.outbox import NotSent, Sent
 
 MENTION_WAIT = 4.0  # 秒：图后面这么久没有按钮带上 @，就单独补一句
-MENTION_HOLD_MAX = 120.0  # 秒：这个群还有消息在发（下一张图还在上传）时最多再等这么久
+MENTION_HOLD_MAX = 120.0  # 秒：这个群还有图在发（下一张还在上传）时最多再等这么久
 START = "/"  # 群里的消息这样开头的才是指令
 RESULT_OF = "以上是 {} 的结果"
 RESULT = "以上是结果"
@@ -48,15 +48,10 @@ async def answer(content: Content, *, at_sender: bool = False, reply_to: bool = 
     about = current.get()
     if not isinstance(about, Message):
         return await bot.outbox.answer(about.ticket.chat, content, about.ticket)
-    if not reply_to and (step := _step(content, about)) is not None:
-        card, words = step
-        try:
-            return await _to(about, card, at_sender=True)
-        except NotSent as e:
-            if e.unclear:
-                raise
-            logger.info(f"Answers: next-step buttons not sent ({e}); the plain words are used")
-            content = [*(part for part in _parts(content) if not isinstance(part, str)), words]
+    if not reply_to and (step := _step(content, about.sender.id)) is not None:
+        card, content = step
+        if (sent := await _offered(_to(about, card, at_sender=True))) is not None:
+            return sent
     return await _to(about, content, at_sender=at_sender, reply_to=reply_to)
 
 
@@ -67,16 +62,20 @@ async def finish(content: Content | None = None, *, at_sender: bool = False, rep
     raise Finished
 
 
-async def push(group: str, content: Content) -> Sent:
-    """主动发到一个群。"""
-    return await bot.outbox.push(Chat("group", group), content)
+async def push(group: str, content: Content, *, wait: bool = True) -> Sent:
+    """主动发到一个群。发给很多群的，自己记着谁还没收到，wait 写假（见 Outbox.push）。"""
+    return await bot.outbox.push(Chat("group", group), content, wait=wait)
 
 
 async def whisper(person: str, content: Content) -> Sent:
     """私下对一个人说。正在回答他的群消息时算作对那条的回复，不占主动消息的份额。"""
-    about = current.get(None)
+    about, chat = current.get(None), Chat("private", person)
     ticket = about.ticket if isinstance(about, Message) and about.sender.id == person else None
-    return await bot.outbox.answer(Chat("private", person), content, ticket, person)
+    if (step := _step(content, person)) is not None:
+        card, content = step
+        if (sent := await _offered(bot.outbox.answer(chat, card, ticket, person))) is not None:
+            return sent
+    return await bot.outbox.answer(chat, content, ticket, person)
 
 
 # ── 点出问的人 ─────────────────────────────────────────────────
@@ -102,14 +101,14 @@ async def _to(about: Message, content: Content, *, at_sender: bool = False, repl
     return sent
 
 
-def _parts(content: Content) -> list[Part]:
-    return [content] if isinstance(content, (str, bytes, Mention, Everyone, Picture)) else list(content)
-
-
 def _names(content: Content, person: str) -> bool:
     if isinstance(content, Card):
         return content.text.startswith(mention_mark(person))
-    return not isinstance(content, Hints) and Mention(person) in _parts(content)
+    return Mention(person) in parts_of(content)
+
+
+def _asker(about: Message) -> Mention:
+    return Mention(about.sender.id, bot.people.name_of(about.sender.id, about.chat.id) or about.sender.name)
 
 
 def _named(about: Message, content: Content, always: bool, unless_others: bool) -> Content:
@@ -119,8 +118,7 @@ def _named(about: Message, content: Content, always: bool, unless_others: bool) 
     if isinstance(content, Card):
         mark = mention_mark(about.sender.id)
         return content if content.text.startswith(mark) else replace(content, text=f"{mark} {content.text}")
-    asker = Mention(about.sender.id, bot.people.name_of(about.sender.id, about.chat.id) or about.sender.name)
-    parts = _parts(content)
+    asker, parts = _asker(about), parts_of(content)
     leading = next((part for part in parts if not isinstance(part, str) or part.strip()), None)
     return parts if leading == asker or isinstance(leading, Mention) and not always else [asker, *parts]
 
@@ -129,10 +127,8 @@ def _named(about: Message, content: Content, always: bool, unless_others: bool) 
 
 def _shows_only_a_picture(content: Content) -> bool:
     """最后一条是图，而且除了 @ 没有别的话：这个 @ 成员看不到。"""
-    if isinstance(content, (Card, Hints)):
-        return False
-    parts = _parts(content)
-    return (any(isinstance(part, Mention) for part in parts) and any(isinstance(part, (bytes, Picture)) for part in parts)
+    parts = parts_of(content)
+    return (has_picture(parts) and any(isinstance(part, Mention) for part in parts)
             and not any(isinstance(part, str) and part.strip() for part in parts))
 
 
@@ -151,7 +147,7 @@ def _owe_mention(about: Message) -> None:
 
 
 async def _mention_late(about: Message, key: tuple[Chat, str]) -> None:
-    """单独补一句 @，说明上面是他要的结果。这个群还有消息在发时等它们发完，让 @ 落在最后。"""
+    """单独补一句 @，说明上面是他要的结果。这个群还有图在发时等它们发完，让 @ 落在最后。"""
     await asyncio.sleep(MENTION_WAIT)
     waited = 0.0
     while bot.outbox.sending.get(about.chat) and waited < MENTION_HOLD_MAX:
@@ -163,21 +159,35 @@ async def _mention_late(about: Message, key: tuple[Chat, str]) -> None:
     _owed.pop(key, None)
     words = RESULT_OF.format(about.said[:ASKED_SHOWN]) if about.said.startswith(START) else RESULT
     try:
-        await bot.outbox.answer(about.chat, [Mention(about.sender.id), words], about.ticket, about.sender.id)
+        await bot.outbox.answer(about.chat, [_asker(about), words], about.ticket, about.sender.id)
     except NotSent as e:
         logger.info(f"Answers: the mention after a picture was not sent ({e})")
 
 
 # ── 接着发哪条指令 ───────────────────────────────────────────────
 
-def _step(content: Content, about: Message) -> tuple[Card, str] | None:
-    """只有文字、至多 @ 了问的人的回答，看看是不是叫他接着发某条指令。"""
+def _step(content: Content, person: str) -> tuple[Card, Content] | None:
+    """只有文字、至多 @ 了他的话，是叫他接着发某条指令的：带按钮的一段，和按钮发不出时换用的。"""
     if isinstance(content, (Card, Hints)):
         return None
-    parts = _parts(content)
-    if any(not isinstance(part, str) and part != Mention(about.sender.id) for part in parts):
+    parts = parts_of(content)
+    if any(not isinstance(part, str) and part != Mention(person) for part in parts):
         return None
-    return next_step("".join(part for part in parts if isinstance(part, str)).strip())
+    if (step := next_step("".join(part for part in parts if isinstance(part, str)).strip())) is None:
+        return None
+    card, words = step
+    return card, [*(part for part in parts if not isinstance(part, str)), words]
+
+
+async def _offered(sending: Awaitable[Sent]) -> Sent | None:
+    """发带按钮的那一段。肯定没发成时是 None，改发文字；没等到回答的照样抛出，多半已经到了。"""
+    try:
+        return await sending
+    except NotSent as e:
+        if e.unclear:
+            raise
+        logger.info(f"Answers: next-step buttons not sent ({e}); the plain words are used")
+        return None
 
 
 # ── 问一句，等他回答 ─────────────────────────────────────────────

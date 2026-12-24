@@ -20,7 +20,7 @@ from loguru import logger
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
-from .api import Platform
+from .api import Platform, PlatformError
 
 DISPATCH, HEARTBEAT, IDENTIFY, RESUME, RECONNECT, INVALID_SESSION, HELLO = 0, 1, 2, 6, 7, 9, 10
 
@@ -86,7 +86,8 @@ class Gateway:
             try:
                 found = await self.platform.gateway()
             except Exception as e:
-                logger.error(f"Gateway: address not read ({type(e).__name__}); next try in {IDENTIFY_GAP:.0f} s")
+                why = e if isinstance(e, PlatformError) else type(e).__name__
+                logger.error(f"Gateway: address not read ({why}); next try in {IDENTIFY_GAP:.0f} s")
                 continue
             if found.remaining > 0:
                 self._url = found.url

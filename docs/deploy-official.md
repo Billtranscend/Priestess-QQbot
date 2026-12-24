@@ -183,6 +183,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 ## 按钮和 markdown
 
 很多回复下面带按钮，点一下就等于发了那条指令，哪些地方有见 [按钮](commands.md#按钮)。按钮挂在 markdown 消息下面发。群聊和私聊里的 markdown 和按钮，平台对所有机器人都开放，不用申请。
+群里的 @ 是真正的 @，能点，对方也有提醒：带 @ 的文字也用 markdown 发，图片上 @ 不了人，就挪到后面的按钮消息或者单独一条。
 
 平台不让发的时候：菜单改成文字；`/zmd抽卡记录`、`/mrfz抽卡记录` 直接出第一类卡池的图，其他几类写在图后面；
 `/活动` 两款游戏的日历都发，`/帮助` 直接发帮助图；图后面的那些按钮就不发了。
@@ -233,7 +234,6 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 | `SUPERUSERS` | 超级用户的编号，见部署步骤第 6 步 |
 | `SQLALCHEMY_DATABASE_URL` | 数据库地址。不设时用 SQLite。用 PostgreSQL 的见 [下面](#用-postgresql)。第一次启动前就要定好，仓库里没有换库时搬数据的脚本 |
 | `HELP_BOT_NAME` | 帮助图里「@机器人」处显示的名字 |
-| `OFFICIAL_BRIDGE_MENTION_MARKUP` | 设为 `true` 时，群里的 @ 是真正的 @，能点，对方也有提醒。带 @ 的文字改用 markdown 发，图片上的 @ 挪到后面的按钮消息或者单独一条。不设时 @ 只是文字 |
 | `GC_TUNING` | 不用写。默认让 Python 少做垃圾回收，省 CPU；设为 `false` 用回 Python 原来的做法。两种都每小时在日志里记一行 `GC: …` |
 | `ENVIRONMENT`、`LOG_LEVEL`、`COMMAND_START` | 不用写。`ENVIRONMENT` 默认是 `prod`，机器人才会读 `.env.prod`。`LOG_LEVEL` 不要调高，调高了部署步骤里要找的那几行日志就没了，`deploy/restart_when_idle.py` 也看不出有没有指令在处理 |
 

@@ -34,6 +34,9 @@ from nonebot.exception import AdapterException
 from sqlalchemy import select, text
 from sqlalchemy.dialects import postgresql, sqlite
 
+from priestess.qq.api import PlatformError
+from priestess.qq.outbox import NotSent
+
 SSL_CONTEXT = httpx.create_ssl_context()  # 所有 httpx 客户端共用（verify=SSL_CONTEXT）：每个客户端现建一份证书配置要在主线程卡约 25 毫秒
 HTTPX_CHECKED = "0.28.1"  # share_default_ssl 换的私有函数按这个版本核对过
 _SSL_DEFAULTS = [("verify", True), ("cert", None), ("trust_env", True)]
@@ -167,7 +170,7 @@ def reason(e: Exception) -> str:
     """写进日志的原因：平台的错误码；没有时（桥接这时给 1）是最里面那个异常的名字，比如哪一种超时。"""
     if answered(e):
         return f"{_retcode(e)}"
-    while isinstance(e, AdapterException) and e.__cause__ is not None:
+    while isinstance(e, (AdapterException, NotSent, PlatformError)) and e.__cause__ is not None:
         e = e.__cause__
     return type(e).__name__
 
@@ -189,6 +192,8 @@ def not_taken(e: Exception) -> bool:
 
     等回答时超时、断线的不算：可能已经发出去了，再发会重复。
     """
+    if isinstance(cause := e if isinstance(e, NotSent) else e.__cause__, NotSent):
+        return cause.again
     # 没有错误码的当作 0：None 不是整数，range 会拿一千万个数挨个去比，整个机器人停住三分之一秒
     return too_fast(e) or (_retcode(e) or 0) in PLATFORM_BROKE or _never_connected(e)
 

@@ -12,13 +12,8 @@ import contextlib
 from datetime import datetime, timedelta
 from html import escape
 
-from loguru import logger
-from nonebot import on_command, require
-from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
-from nonebot.params import CommandArg
+from nonebot import require
 from nonebot.plugin import PluginMetadata
-
-from plugins.strict_command import strict
 
 require("plugins.endfield_wiki")
 require("plugins.endfield_guide")
@@ -26,6 +21,7 @@ require("plugins.endfield_guide")
 from plugins import ef_theme
 from plugins import endfield_guide as guide
 from plugins import endfield_wiki as wiki
+from priestess import Asked, command, finish, logger
 
 __plugin_meta__ = PluginMetadata(
     name="Weekly tasks",
@@ -36,9 +32,6 @@ __plugin_meta__ = PluginMetadata(
 
 CN = guide.CN
 WIDTH = 1000
-
-tasks_command = on_command("本周任务", aliases={"每周任务", "周常任务"}, rule=strict, priority=5, block=True)
-
 
 # ── helpers ─────────────────────────────────────────────────────────────
 
@@ -189,14 +182,13 @@ async def build_tasks() -> bytes:
     return await ef_theme.render_page(html, WIDTH, height=600, template_path=wiki.DATA_DIR.as_uri())
 
 
-@tasks_command.handle()
-async def _(bot: Bot, arg: Message = CommandArg()) -> None:
-    action = arg.extract_plain_text().strip()
-    if action:
-        await tasks_command.finish("直接发 /本周任务 就行，后面不用加别的")
+@command("本周任务", "每周任务", "周常任务")
+async def tasks(asked: Asked) -> None:
+    if asked.text:
+        await finish("直接发 /本周任务 就行，后面不用加别的")
     try:
         image = await build_tasks()
     except Exception as e:
         logger.warning(f"Weekly tasks page failed: {type(e).__name__}")
-        await tasks_command.finish("本周任务生成失败，请稍后再试")
-    await tasks_command.send(MessageSegment.image(image))
+        await finish("本周任务生成失败，请稍后再试")
+    await finish(image)
