@@ -22,7 +22,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from nonebot import get_driver, logger, on_command, on_message, require
+from loguru import logger
+from nonebot import on_command, on_message
 from nonebot.adapters.onebot.v11 import Message, MessageEvent
 from nonebot.exception import MatcherException
 from nonebot.matcher import Matcher
@@ -31,15 +32,11 @@ from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
 from nonebot.typing import T_State
 
-require("nonebot_plugin_apscheduler")
-require("nonebot_plugin_localstore")
-
-import nonebot_plugin_localstore as store
-from nonebot_plugin_apscheduler import scheduler
-
 from plugins import answers, ef_theme, group_notice
 from plugins.shared import first_bot, prepare_text, tell_superusers, write_json
 from plugins.strict_command import strict
+from priestess.app import on_start, scheduler
+from priestess.paths import data_dir
 
 from . import changes, data, render
 from .lookup import MAX_NAME, Resolver, Result, normalize
@@ -51,7 +48,7 @@ __plugin_meta__ = PluginMetadata(
     type="application",
 )
 
-DATA_DIR = store.get_plugin_data_dir()
+DATA_DIR = data_dir("endfield_wiki")
 INDEX_FILE = DATA_DIR / "index.json"
 STATE_FILE = DATA_DIR / "state.json"
 IMAGE_DIR = DATA_DIR / "img"
@@ -588,7 +585,7 @@ async def _scheduled_sync() -> None:
             await _sync_succeeded()
 
 
-@get_driver().on_startup
+@on_start
 async def _startup_sync() -> None:
     async def run() -> None:
         await asyncio.sleep(30)

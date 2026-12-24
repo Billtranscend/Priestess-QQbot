@@ -20,16 +20,15 @@ from collections.abc import AsyncIterator, Coroutine, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from nonebot import get_driver, logger, require
+from loguru import logger
 from nonebot.exception import MatcherException
 from playwright.async_api import Browser, CDPSession, Page, PlaywrightContextManager, ViewportSize, async_playwright
 from playwright.async_api import Error as PageError
 from playwright.async_api import TimeoutError as PageTimeout
 
-require("nonebot_plugin_localstore")
-import nonebot_plugin_localstore as store
-
 from plugins.shared import find_browsers
+from priestess.app import on_start, on_stop
+from priestess.paths import cache_dir
 
 from .cache import URL_RE, ImageCache, PageStats
 
@@ -42,7 +41,7 @@ CLOSE_LIMIT = 10  # 秒：关浏览器时每一步的上限
 REPLY_LIMIT = 2  # 秒：要页面自己的进程答话时最多等这么久；它死了、卡住了、脚本停不下来，都只是不再用这一页
 KEEP_USES, KEEP_SECONDS = 50, 600  # 留着重复用的那一页：最多用多少次，空闲多少秒就关掉
 
-_cache = ImageCache(store.get_cache_dir("render_image_cache") / "pictures")  # 换个文件夹名，几千张图就要重下一遍
+_cache = ImageCache(cache_dir("render_image_cache") / "pictures")  # 换个文件夹名，几千张图就要重下一遍
 _background: set[asyncio.Task[Any]] = set()
 
 
@@ -427,7 +426,7 @@ async def _draw(
 # ── 启动和停机 ─────────────────────────────────────────────────
 
 
-@get_driver().on_startup
+@on_start
 async def _open() -> None:
     """浏览器先开好，第一张图不用等它。开不了只记下来：文字的指令照常用，要画图时再试。"""
     removed = _cache.prune()
@@ -438,7 +437,7 @@ async def _open() -> None:
         logger.error(f"Render browser not started, the next picture tries again: {type(e).__name__}: {e}")
 
 
-@get_driver().on_shutdown
+@on_stop
 async def _close() -> None:
     global _current
     chromium, _current = _current, None

@@ -47,7 +47,8 @@ from pathlib import Path
 from weakref import WeakValueDictionary
 
 import httpx
-from nonebot import logger, on_command, require
+from loguru import logger
+from nonebot import on_command, require
 from nonebot.adapters import Message
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, MessageEvent, MessageSegment, PrivateMessageEvent
 from nonebot.exception import MatcherException
@@ -56,17 +57,13 @@ from nonebot.params import CommandArg
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
 
-require("nonebot_plugin_localstore")
 require("nonebot_plugin_orm")
 require("plugins.browser")
 require("plugins.skland")
 require("plugins.skland_auto_gacha")
 require("plugins.skland_ark_gacha")
-require("nonebot_plugin_apscheduler")
 
-import nonebot_plugin_localstore as store
-from nonebot_plugin_apscheduler import scheduler
-from nonebot_plugin_orm import async_scoped_session, get_session
+from nonebot_plugin_orm import async_scoped_session
 from sqlalchemy import delete, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -82,6 +79,9 @@ from plugins.skland.model import Character, CharacterDefault, GachaRecord, SkUse
 from plugins.skland_pools import ef_gacha_pool_data
 from plugins.skland_roles import default_role, other_roles, switch_default
 from plugins.strict_command import strict
+from priestess.app import scheduler
+from priestess.database import get_session
+from priestess.paths import data_dir
 
 from .ark_plan import UNRECORDED, GamePool, PoolIndex, build_ark_plan
 from .plan import Official, Plan, build_plan
@@ -96,7 +96,7 @@ __plugin_meta__ = PluginMetadata(
 TOOL_URL = "https://www.xiaoheihe.cn/game/endfield/card_statistic?user_id={heybox_id}"
 OVERVIEW_PATH = "/game/endfield/player/overview"
 USER_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
-DATA_DIR = store.get_plugin_data_dir()
+DATA_DIR = data_dir("heybox_import")
 COOLDOWN = 300
 FETCH_TIMEOUT = 15000  # 页面本身的毫秒数
 ANSWER_TIMEOUT = 25000  # 等数据到达的毫秒数（通常约 7 秒：脚本一个接一个加载）

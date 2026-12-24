@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from nonebot import logger
+from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_scoped_session
 from sqlalchemy.orm import joinedload

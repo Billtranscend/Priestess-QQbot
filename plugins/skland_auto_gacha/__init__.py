@@ -16,16 +16,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from apscheduler.triggers.cron import CronTrigger
-from nonebot import get_driver, logger, require
+from loguru import logger
+from nonebot import require
 from nonebot.plugin import PluginMetadata
 from sqlalchemy import select, update
 
 require("plugins.skland")
-require("nonebot_plugin_apscheduler")
-require("nonebot_plugin_orm")
-
-from nonebot_plugin_apscheduler import scheduler
-from nonebot_plugin_orm import get_session
 
 import plugins.skland_activity as activity
 from plugins import skland_exits as exits
@@ -35,6 +31,8 @@ from plugins.skland.errors import RequestException
 from plugins.skland.model import Character, GachaRecord, SkUser
 from plugins.skland.schemas.ef_gacha import EndfieldPoolType
 from plugins.skland_away import paused_owners
+from priestess.app import on_start, on_stop, scheduler
+from priestess.database import get_session
 
 from .core import DAY_STARTS, FULL_CHECK_DAYS, TZ, Queue, full_check_turn, login_expired, record_values
 
@@ -380,7 +378,7 @@ async def drain_queue() -> None:
             _active = None
 
 
-@get_driver().on_startup
+@on_start
 async def start_auto_gacha():
     global _queue, _stopping
     try:
@@ -398,7 +396,7 @@ async def start_auto_gacha():
     logger.info(f"auto-efgacha ready timezone=Asia/Shanghai daily={DAY_STARTS[0]:02}:{DAY_STARTS[1]:02} workers={WORKERS}")
 
 
-@get_driver().on_shutdown
+@on_stop
 async def stop_auto_gacha():
     global _stopping
     _stopping = True

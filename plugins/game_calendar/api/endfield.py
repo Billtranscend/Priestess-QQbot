@@ -6,7 +6,7 @@ import re
 from html import unescape
 
 import httpx
-from nonebot import logger
+from loguru import logger
 from pydantic import ValidationError
 
 from ..schemas.endfield import Aggregate, Article, Notice

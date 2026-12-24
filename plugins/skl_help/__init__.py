@@ -20,7 +20,8 @@ import asyncio
 import time
 from functools import lru_cache
 
-from nonebot import get_driver, logger, on_command
+from loguru import logger
+from nonebot import get_driver, on_command
 from nonebot.adapters import Message
 from nonebot.matcher import current_event
 from nonebot.params import CommandArg
@@ -29,6 +30,7 @@ from nonebot.plugin import PluginMetadata
 from plugins import answers
 from plugins.quick_buttons import pages_of, rows_fit, send_buttons
 from plugins.strict_command import strict
+from priestess.app import on_start
 
 from . import guide as help_guide
 from . import render as help_render
@@ -82,7 +84,7 @@ async def _render_at_startup() -> None:
         logger.warning(f"Skland help image not rendered at startup, the next /skl帮助 tries again: {type(e).__name__}: {e}")
 
 
-@driver.on_startup
+@on_start
 async def _schedule_render() -> None:
     task = asyncio.create_task(_render_at_startup())
     _tasks.add(task)

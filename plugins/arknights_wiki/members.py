@@ -10,7 +10,7 @@ from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
 
-from nonebot import logger
+from loguru import logger
 from pydantic import TypeAdapter, ValidationError
 
 from .schemas import Owned

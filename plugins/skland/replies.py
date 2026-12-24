@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from nonebot import logger
+from loguru import logger
 from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot_plugin_orm import async_scoped_session
 

@@ -14,7 +14,8 @@ import asyncio
 import re
 from dataclasses import replace
 
-from nonebot import get_driver, logger, on_command, require
+from loguru import logger
+from nonebot import get_driver, on_command, require
 from nonebot.adapters import Message
 from nonebot.adapters.onebot.v11 import MessageEvent
 from nonebot.exception import MatcherException

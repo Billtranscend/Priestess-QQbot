@@ -7,7 +7,7 @@ from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
-from nonebot import logger
+from loguru import logger
 
 from plugins import ark_theme
 

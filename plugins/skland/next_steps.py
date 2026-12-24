@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from nonebot import logger
+from loguru import logger
 from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
 from nonebot.exception import MockApiException
 from nonebot.matcher import current_event

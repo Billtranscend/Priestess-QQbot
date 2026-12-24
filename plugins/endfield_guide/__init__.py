@@ -31,7 +31,8 @@ from datetime import datetime
 from html import escape
 from types import MappingProxyType
 
-from nonebot import get_driver, logger, on_command, require
+from loguru import logger
+from nonebot import on_command, require
 from nonebot.adapters import Message
 from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, MessageEvent
 from nonebot.exception import MatcherException
@@ -43,14 +44,8 @@ from sqlalchemy import select
 from plugins.quick_buttons import Rows, rows_fit, rows_of, send_buttons
 from plugins.strict_command import strict
 
-require("nonebot_plugin_apscheduler")
-require("nonebot_plugin_localstore")
 require("plugins.skland")
 require("plugins.endfield_wiki")
-
-import nonebot_plugin_localstore as store
-from nonebot_plugin_apscheduler import scheduler
-from nonebot_plugin_orm import get_session
 
 from plugins import answers, ef_theme
 from plugins import endfield_wiki as wiki
@@ -58,6 +53,9 @@ from plugins.endfield_wiki import data as wiki_data
 from plugins.endfield_wiki.lookup import MAX_NAME, normalize, to_pinyin
 from plugins.members import member_numbers
 from plugins.skland.model import Character, SkUser
+from priestess.app import on_start, scheduler
+from priestess.database import get_session
+from priestess.paths import data_dir
 
 from . import stages
 from .builds import HOLDING_MIN_LEVEL, BuildStore
@@ -70,7 +68,7 @@ __plugin_meta__ = PluginMetadata(
     type="application",
 )
 
-DATA_DIR = store.get_plugin_data_dir()
+DATA_DIR = data_dir("endfield_guide")
 DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
 echo_store = EchoStore(DATA_DIR / "echoes.json", DATA_DIR / "optout.json")
 build_store = BuildStore(DATA_DIR / "builds.json")  # endfield_wiki 读取，用于其卡片上的配装统计
@@ -988,7 +986,7 @@ _background: set[asyncio.Task] = set()
 FIRST_RUN_DELAY = 120  # 启动后多少秒再看要不要采集
 
 
-@get_driver().on_startup
+@on_start
 async def _first_collect() -> None:
     """启动后不久：还没有数据或数据按旧规则提取时采集一次，否则只下载仍缺的关卡封面。
 

@@ -21,7 +21,8 @@ from importlib.metadata import version
 from typing import Any
 
 import nonebot.message as dispatch
-from nonebot import get_driver, logger
+from loguru import logger
+from nonebot import get_driver
 from nonebot.adapters import Event
 from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, MessageEvent
 from nonebot.consts import CMD_KEY

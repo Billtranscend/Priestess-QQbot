@@ -13,11 +13,12 @@ from typing import NoReturn
 
 import nonebot
 import uvloop
-from nonebot import logger
+from loguru import logger
 from nonebot.adapters.onebot.v11 import Adapter as OneBotV11Adapter
 from nonebot.adapters.qq import Adapter as QQAdapter
 
 from plugins.shared import share_default_ssl
+from priestess import app
 
 faulthandler.enable()  # 卡死被 systemd 结束时，先把各线程停在哪一行写进日志
 
@@ -213,6 +214,7 @@ async def _serve() -> NoReturn:
     stop = asyncio.Event()
     for name in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(name, stop.set)
+    driver.on_startup(app.start)  # 最后一个登记：数据库检查过了才轮到插件的准备，它们都做好了才连平台
     try:
         await driver._lifespan.startup()
     except BaseException:  # 连 SystemExit、被取消也算：以 0 退出的话 systemd 不会再启动
@@ -221,6 +223,7 @@ async def _serve() -> NoReturn:
     logger.info("Application startup complete.")
     await stop.wait()
     logger.info("Shutting down")
+    driver.on_shutdown(app.stop)  # 后登记的先跑，桥接连上以后还会登记，所以到这时才登记：插件收尾时和平台还连着
     try:
         await driver._lifespan.shutdown()
         logger.info("Application shutdown complete.")

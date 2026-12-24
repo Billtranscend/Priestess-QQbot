@@ -19,13 +19,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from nonebot import logger
-from nonebot_plugin_orm import get_session
+from loguru import logger
 from sqlalchemy import func, select
 
 from plugins.shared import write_json
 from plugins.skland.model import CharacterDefault, GachaRecord
 from plugins.skland.services.gacha import PULL_COLUMNS, Pull
+from priestess.database import get_session
 
 if TYPE_CHECKING:
     from .pictures import Look

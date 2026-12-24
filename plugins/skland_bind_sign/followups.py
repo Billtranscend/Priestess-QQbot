@@ -7,11 +7,11 @@ import sys
 from collections import Counter
 from contextvars import Context
 
-from nonebot import logger
-from nonebot_plugin_orm import get_session
+from loguru import logger
 from plugins.skland.db_handler import get_accounts
 
 from plugins.skland.services.sign import sign_failed
+from priestess.database import get_session
 
 _tasks: set[asyncio.Task] = set()
 

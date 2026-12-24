@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from nonebot import logger
+from loguru import logger
 from nonebot.exception import MatcherException
 
 from plugins import skland_exits as exits

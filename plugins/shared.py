@@ -66,7 +66,7 @@ def share_default_ssl() -> bool:
 
     换的是 httpx 的私有函数，只认核对过的版本和签名；装了 h2 时也不换：http2 客户端会把共用配置的 ALPN 改成含 h2。
     """
-    from nonebot import logger
+    from loguru import logger
 
     if reason := _ssl_skip_reason():
         logger.warning(f"{reason}; httpx shared SSL context patch skipped")
@@ -189,7 +189,8 @@ def not_taken(e: Exception) -> bool:
 
     等回答时超时、断线的不算：可能已经发出去了，再发会重复。
     """
-    return too_fast(e) or _retcode(e) in PLATFORM_BROKE or _never_connected(e)
+    # 没有错误码的当作 0：None 不是整数，range 会拿一千万个数挨个去比，整个机器人停住三分之一秒
+    return too_fast(e) or (_retcode(e) or 0) in PLATFORM_BROKE or _never_connected(e)
 
 
 def nothing_sent(e: Exception) -> bool:
@@ -234,7 +235,8 @@ def first_bot():
 
 async def tell_superusers(text: str | Message, who: str) -> bool:
     """私聊发给每个超级用户，绝不发到群里；who 是写日志时的插件名。至少发到了一个人时返回 True。"""
-    from nonebot import get_driver, logger
+    from loguru import logger
+    from nonebot import get_driver
 
     bot = first_bot()
     if bot is None:

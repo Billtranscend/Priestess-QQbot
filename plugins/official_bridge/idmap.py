@@ -116,6 +116,12 @@ class IdMap:
         self.set_meta(key, str(number))
         return number
 
+    def skip_numbers(self, last: int) -> None:
+        """用户表里已经发到了这个编号，以后只发比它大的。映射表从旧备份恢复过时，它自己不知道后来又发了哪些；
+        没进用户表的编号（只在封禁、退出名单上的）也不知道，所以多跳过一些。"""
+        if last > max(USER_BASE, int(self.meta("last_users_uid") or 0)):
+            self.set_meta("last_users_uid", str(last + 1000))
+
     def user_id(self, openid: str, nickname: str | None = None, friend: bool = False) -> int:
         row = self._db.execute("SELECT uid, nickname, friend FROM users WHERE openid = ?", (openid,)).fetchone()
         if row is None:

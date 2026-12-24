@@ -14,8 +14,10 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from nonebot import get_driver, logger
+from loguru import logger
 from nonebot.exception import MatcherException
+
+from priestess.app import on_stop
 
 ROOT = Path(__file__).resolve().parents[1]
 EXITS_FILE = ROOT / "data" / "skland_health" / "exits.json"
@@ -141,7 +143,7 @@ async def _close(client: httpx.AsyncClient) -> None:
         logger.warning(f"Skland exits: client close failed ({type(e).__name__})")
 
 
-@get_driver().on_shutdown
+@on_stop
 async def close_clients() -> None:
     """连接池大家共用，所以只在机器人关闭时关。"""
     global _stopping

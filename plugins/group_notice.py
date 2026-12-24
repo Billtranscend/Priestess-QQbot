@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable
 from itertools import batched
 from typing import Any
 
-from nonebot import logger
+from loguru import logger
 from nonebot.exception import MatcherException
 
 from plugins import shared

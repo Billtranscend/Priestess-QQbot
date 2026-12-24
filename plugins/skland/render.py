@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from jinja2 import Environment, FileSystemLoader
-from nonebot import logger
+from loguru import logger
 from nonebot.matcher import current_matcher
 from playwright.async_api import TimeoutError as PageTimeout
 

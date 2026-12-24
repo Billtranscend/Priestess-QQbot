@@ -1,10 +1,10 @@
 """游戏数据和图片什么时候更新；超级用户的 /资源更新。
 
-数据：明日方舟的数据表（ark_data.py）和终末地的卡池表（plugins/skland_ef_pools）。启动时只读磁盘上的，启动完成（ready）
-后再在后台联网检查：先等检查的话，全部做完前机器人连不上 QQ，而结果几乎总是“已是最新”。磁盘上缺文件或读不出来
+数据：明日方舟的数据表（ark_data.py）和终末地的卡池表（plugins/skland_ef_pools）。启动时只读磁盘上的，启动以后
+再在后台联网检查：先等检查的话，全部做完前机器人连不上 QQ，而结果几乎总是“已是最新”。磁盘上缺文件或读不出来
 （全新部署）时才先等联网检查。之后每天 09:00 检查一次，/资源更新 随时可以检查。
 
-图片（pictures.py）：启动完成后只比版本号（一个很小的请求），版本变了才下载；每天清晨那次还按目录树补缺，
+图片（pictures.py）：启动以后只比版本号（一个很小的请求），版本变了才下载；每天清晨那次还按目录树补缺，
 版本没变也能补回丢失和零字节的文件。
 """
 
@@ -12,22 +12,21 @@ from __future__ import annotations
 
 import asyncio
 
-from nonebot import get_driver, logger, on_command, require
+from loguru import logger
+from nonebot import on_command, require
 from nonebot.exception import MatcherException
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
 
-require("nonebot_plugin_apscheduler")
 require("plugins.skland")
 require("plugins.skland_ef_pools")
-
-from nonebot_plugin_apscheduler import scheduler  # noqa: E402
 
 from plugins import skland_ef_pools  # noqa: E402
 from plugins.ark_tables import gacha_table_data  # noqa: E402
 from plugins.skland.errors import RequestException  # noqa: E402
 from plugins.skland_pools import ef_gacha_pool_data  # noqa: E402
 from plugins.strict_command import alone  # noqa: E402
+from priestess.app import in_background, on_start, scheduler  # noqa: E402
 
 from . import ark_data, pictures  # noqa: E402
 from .download import open_client  # noqa: E402
@@ -47,9 +46,8 @@ POOLS_CURRENT = "终末地卡池数据已是最新，共 {} 个卡池"
 POOLS_FAILED = "终末地卡池数据更新失败: {}"
 UPDATING = "数据资源正在更新，请稍后再试"
 ROUND_SECONDS = 600  # 一轮图片最多用这么久
+CHECK_DELAY = 10  # 启动后多少秒联网检查：等启动的其他步骤做完，机器人连上 QQ
 
-_data_checked = False  # 启动时已经联网检查过数据，启动完成后只补图片
-_tasks: set[asyncio.Task] = set()
 _data = asyncio.Lock()
 _images = asyncio.Lock()
 
@@ -110,26 +108,24 @@ async def check_images(repair: bool = False) -> None:
             logger.warning(f"Skland image resource check failed: {reason}")
 
 
+@on_start
 async def _load_at_startup() -> None:
-    global _data_checked
     complete = gacha_table_data.load_local()
-    if ef_gacha_pool_data.load_local() and complete:
+    complete = ef_gacha_pool_data.load_local() and complete
+    if complete:
         logger.info("Skland data loaded from local cache; the online check runs after startup")
-        return
-    logger.info("Skland local data incomplete; checking online before startup")
-    await check_data(refresh_profiles=False)
-    _data_checked = True
+    else:
+        logger.info("Skland local data incomplete; checking online before startup")
+        await check_data(refresh_profiles=False)
+    in_background(_check_after_startup(data=complete), "Skland resources: the check after startup")
 
 
-async def _check_after_startup() -> None:
-    async def check() -> None:
-        if not _data_checked:
-            await check_data(refresh_profiles=False)
-        await check_images()
-
-    task = asyncio.get_running_loop().create_task(check())
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+async def _check_after_startup(data: bool) -> None:
+    """data：数据还没有联网检查过；启动时已经检查过的，只看图片。"""
+    await asyncio.sleep(CHECK_DELAY)
+    if data:
+        await check_data(refresh_profiles=False)
+    await check_images()
 
 
 update_command = on_command("资源更新", rule=alone, permission=SUPERUSER, priority=5, block=True)
@@ -140,9 +136,6 @@ async def _() -> None:
     await update_command.finish("\n".join(await update_data()))
 
 
-_driver = get_driver()
-_driver.on_startup(_load_at_startup)
-_driver._lifespan.on_ready(_check_after_startup)  # driver 没有公开的 on_ready
 scheduler.add_job(check_data, "cron", hour=9, timezone="Asia/Shanghai", id="skland_game_data", misfire_grace_time=3600,
                   replace_existing=True)
 scheduler.add_job(check_images, "cron", kwargs={"repair": True}, hour=4, minute=40, timezone="Asia/Shanghai",

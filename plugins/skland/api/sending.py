@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from nonebot import logger
+from loguru import logger
 from nonebot.compat import type_validate_python
 from pydantic import ValidationError
 

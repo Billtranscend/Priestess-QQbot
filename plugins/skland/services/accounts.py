@@ -9,12 +9,12 @@ from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from functools import partial
 
-from nonebot import logger
-from nonebot_plugin_orm import get_session
+from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from plugins.shared import begin_write, retry_deadlock
+from priestess.database import get_session
 
 from ..api import SklandAPI
 from ..db_handler import get_account_characters, get_accounts, get_user_characters

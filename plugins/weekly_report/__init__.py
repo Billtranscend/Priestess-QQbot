@@ -12,7 +12,8 @@ import contextlib
 from datetime import datetime, timedelta
 from html import escape
 
-from nonebot import logger, on_command, require
+from loguru import logger
+from nonebot import on_command, require
 from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata

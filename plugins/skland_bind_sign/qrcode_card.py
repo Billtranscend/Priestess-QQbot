@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import qrcode
-from nonebot import logger
+from loguru import logger
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 from qrcode.constants import ERROR_CORRECT_M
 from qrcode.image.pil import PilImage

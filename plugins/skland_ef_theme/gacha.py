@@ -38,7 +38,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
-from nonebot import logger, on_command
+from loguru import logger
+from nonebot import on_command
 from nonebot.adapters import Event, Message
 from nonebot.exception import MatcherException
 from nonebot.params import CommandArg
@@ -280,9 +281,9 @@ POOL_ART: dict[str, str] = {}  # 卡池 id -> 横幅图的 data: URL
 
 
 def _art_dir() -> Path:
-    import nonebot_plugin_localstore as store
+    from priestess.paths import data_dir
 
-    path = store.get_data_dir("skland_ef_theme") / "pool_art"
+    path = data_dir("skland_ef_theme") / "pool_art"
     path.mkdir(parents=True, exist_ok=True)
     return path
 

@@ -8,7 +8,7 @@ from html import escape
 from pathlib import Path
 
 import httpx
-from nonebot import logger
+from loguru import logger
 
 from plugins import ark_images, ark_theme
 from plugins.ark_tables import OperatorCatalogEntry

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 
-from nonebot import logger
+from loguru import logger
 from nonebot.adapters.onebot.v11 import ActionFailed, Bot, GroupMessageEvent, Message, MessageEvent, MessageSegment
 
 from . import reports

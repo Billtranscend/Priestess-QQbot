@@ -10,10 +10,10 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from nonebot_plugin_orm import get_session
 from sqlalchemy import Select, select
 
 from plugins.shared import begin_write, retry_deadlock
+from priestess.database import get_session
 
 from ..api import SklandAPI, SklandLoginAPI
 from ..db_handler import get_account_characters

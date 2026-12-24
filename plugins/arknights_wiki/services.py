@@ -10,20 +10,20 @@ from functools import lru_cache
 from pathlib import Path
 
 import httpx
-import nonebot_plugin_localstore as store
-from nonebot import get_driver, logger
+from loguru import logger
 from nonebot.exception import MatcherException
-from nonebot_plugin_apscheduler import scheduler
-from nonebot_plugin_orm import get_session
 from sqlalchemy import select
 
 from plugins.shared import SSL_CONTEXT, tell_superusers, write_json
 from plugins.skland.model import Character
 from plugins.skland_activity import status
+from priestess.app import on_start, on_stop, scheduler
+from priestess.database import get_session
+from priestess.paths import data_dir
 
 from . import data, lookup, members
 
-DATA_DIR = store.get_plugin_data_dir()
+DATA_DIR = data_dir("arknights_wiki")
 INDEX_FILE = DATA_DIR / "index.json"
 IMAGE_DIR = DATA_DIR / "img"
 ALIASES_FILE = Path(__file__).with_name("aliases.json")
@@ -199,7 +199,7 @@ async def scheduled_sync() -> None:
         await aggregate()
 
 
-@get_driver().on_startup
+@on_start
 async def startup() -> None:
     async def run() -> None:
         current = await asyncio.to_thread(_warmup) if INDEX_FILE.exists() else None
@@ -251,7 +251,7 @@ async def images(op: dict) -> dict[str, str]:
     return {key: sources[asset] for key, asset in assets.items()}
 
 
-@get_driver().on_shutdown
+@on_stop
 async def _close_images() -> None:
     global _image_client
     if _image_client is not None:

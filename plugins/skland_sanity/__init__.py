@@ -12,9 +12,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 require("plugins.skland")
-require("nonebot_plugin_orm")
-
-from nonebot_plugin_orm import get_session
 
 from plugins.members import owner_id_of
 from plugins.skland.api import BAD_ANSWER, SklandAPI
@@ -26,6 +23,7 @@ from plugins.skland.schemas.account import CRED
 from plugins.skland.services.auth import refresh_credentials
 from plugins.skland_roles import default_role
 from plugins.strict_command import strict
+from priestess.database import get_session
 
 __plugin_meta__ = PluginMetadata(
     name="Sanity",

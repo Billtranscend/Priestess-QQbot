@@ -549,7 +549,7 @@ async def measure(html: str, width: int) -> tuple[list[float], float]:
 async def sheets(summary: Summary, key: str, draw, pools: list[PoolView] | None = None) -> list:
     """一类卡池的图（`pools` 默认是这一类全部卡池）：先量各卡池的高度，再按 arrange 分列、分图。
     `draw(sheet)` 给出这张图的 HTML。"""
-    from nonebot import logger
+    from loguru import logger
 
     from plugins.skland_ef_theme.gacha import MAX_COLUMNS, SCALE, Column, Section, Sheet, arrange
 

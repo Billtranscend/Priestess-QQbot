@@ -17,24 +17,25 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta
 
-from nonebot import logger
+from loguru import logger
 from nonebot.adapters import Event
 from nonebot.matcher import Matcher
 from nonebot.message import run_preprocessor
-from nonebot_plugin_localstore import get_data_dir
-from nonebot_plugin_orm import AsyncSession, get_session
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from plugins.members.model import Bind
 from plugins.skland.model import Character, SkUser
 from plugins.skland_roles import member_roles
+from priestess.database import get_session
+from priestess.paths import data_dir
 
 from . import status as status_api
 from . import tiers
 from .store import Store
 
-STORE = Store(get_data_dir("skland_activity") / "activity.sqlite3")
+STORE = Store(data_dir("skland_activity") / "activity.sqlite3")
 GAP = 1.0  # 一个成员的几个角色之间（秒）
 GATE_TIMEOUT = 120  # 定一个成员的档最多用多久（秒）；超时照读，不占同步本身的时间
 TOKEN_AGE = 3600  # 别的同步刚刷新过的 cred_token：这么久以内的才拿来用

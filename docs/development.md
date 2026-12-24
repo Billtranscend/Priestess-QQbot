@@ -18,7 +18,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  nonebot-adapter-qq  -->  pl
                                                                               v
                                                          NoneBot2 (bot.py, systemd)
                                                            +-- plugins/: 森空岛 (skland/)、资料库、榜单、日历 ...
-                                                           +-- 通用插件: nonebot-plugin-orm、localstore、apscheduler
+                                                           +-- 通用插件: nonebot-plugin-orm、localstore
                                                            +-- SQLite (data/) 或 PostgreSQL，无头 Chromium 出图
 ```
 
@@ -53,9 +53,11 @@ deploy/
   orm_cli.py                   数据库迁移命令行
   restart_when_idle.py         避开定时任务的时段，等到没有指令在处理时，再重启服务
   restore_health_backup.py     把账号体检删掉的账号、角色和抽卡记录从备份写回数据库（先核对，加 --apply 才写）
+priestess/                     机器人自己的底子，插件从这里拿：启动和停止的步骤、定时任务（app.py），数据库会话（database.py），
+                               数据文件夹（paths.py）。qq/ 和其余几个文件是正在写的收发消息的新做法，以后代替桥接层，现在还没有用上
 plugins/
   official_bridge/             QQ 官方机器人桥接层
-  members/                     成员：每个人一个编号，两张数据表（model.py）和建表的迁移
+  members/                     成员：每个人一个编号，记着他在平台上的 OpenID；两张数据表（model.py）和建表的迁移
   answers.py                   回答一条指令：文字、图片，可以 @ 发指令的人、引用他的指令
   quick_buttons.py             快捷按钮；按钮发不出时的文字；按钮菜单和带 recall_text 的文字菜单的撤回
   friend_welcome/              加好友时的欢迎语和可点的指令，机器人进群时的设置说明；/抽卡记录 问看哪一款游戏

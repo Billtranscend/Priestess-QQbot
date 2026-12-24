@@ -237,7 +237,6 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 | `OFFICIAL_BRIDGE_MENTION_MARKUP` | 设为 `true` 时，群里的 @ 是真正的 @，能点，对方也有提醒。带 @ 的文字改用 markdown 发，图片上的 @ 挪到后面的按钮消息或者单独一条。不设时 @ 只是文字 |
 | `OFFICIAL_BRIDGE_ONEBOT_CLIENTS` | 经官方机器人服务的其他 OneBot v11 程序，见 [搭配 nonebot-bison](#搭配-nonebot-bison) |
 | `GC_TUNING` | 不用写。默认让 Python 少做垃圾回收，省 CPU；设为 `false` 用回 Python 原来的做法。两种都每小时在日志里记一行 `GC: …` |
-| `APSCHEDULER_CONFIG` | 定时任务的时区和错过多久还补跑，和 `.env.example` 保持一致 |
 | `ENVIRONMENT`、`LOG_LEVEL`、`COMMAND_START` | 不用写。`ENVIRONMENT` 默认是 `prod`，机器人才会读 `.env.prod`。`LOG_LEVEL` 不要调高，调高了部署步骤里要找的那几行日志就没了，`deploy/restart_when_idle.py` 也看不出有没有指令在处理 |
 
 ### 用 PostgreSQL
@@ -262,7 +261,8 @@ SQLALCHEMY_ENGINE_OPTIONS='{"pool_size": 20, "max_overflow": 60}'
 
 ### 时区
 
-- 定时任务用 `nonebot-plugin-apscheduler` 的时区 Asia/Shanghai，和服务器的系统时区无关。
+- 定时任务都按北京时间跑，和服务器的系统时区无关。机器人正忙时错过的会补跑：夜间签到 30 分钟内，榜单统计一小时内，
+  抽卡同步一天内，没有单独规定的 15 分钟内。
 - 图上有几处时间按机器人进程的本地时间写：开盒的苏醒日和入职日，肉鸽和卫戍的对局时间，图底下的生成时间。
   服务器不在东八区时，给机器人进程设 `TZ=Asia/Shanghai`，示例 systemd 单元里已经有了。不设的话，北京时间 0 点到 8 点之间的日期会早一天。
 

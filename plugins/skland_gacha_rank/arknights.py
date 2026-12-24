@@ -25,7 +25,7 @@ import json
 import re
 from dataclasses import dataclass
 
-from nonebot import logger
+from loguru import logger
 
 from plugins import ark_theme
 from plugins.ark_tables import gacha_table_data

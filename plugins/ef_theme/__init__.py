@@ -177,7 +177,7 @@ async def render_page(
         key = digest.digest()
         entry = _pages.get(key)
         if entry and entry[0] > time.monotonic():
-            from nonebot import logger
+            from loguru import logger
 
             _pages.move_to_end(key)
             logger.info("EF theme WebP cache hit")

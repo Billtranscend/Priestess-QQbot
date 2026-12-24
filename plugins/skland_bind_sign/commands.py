@@ -12,9 +12,10 @@ import sys
 import time
 from typing import Literal
 
-from nonebot import logger, on_command, on_message
+from loguru import logger
+from nonebot import on_command, on_message
 from nonebot.adapters.onebot.v11 import Bot, Message, MessageEvent, MessageSegment
-from nonebot_plugin_orm import async_scoped_session, get_session
+from nonebot_plugin_orm import async_scoped_session
 from plugins.skland.db_handler import get_account_characters, get_accounts
 from plugins.skland.errors import (
     AccountOperationInProgress, BindingStateChangedError, RequestException, SklandException,
@@ -32,6 +33,7 @@ from plugins.skland.replies import BUSY, NOT_BOUND, drawn, reason
 from plugins.skland.services.accounts import managing, nothing_usable, roles_card
 from plugins.skland.services.binding import Login, login_by_scan, rows_of, save_login, unbind
 from plugins.strict_command import alone
+from priestess.database import get_session
 
 from . import reports
 from .asking import ask

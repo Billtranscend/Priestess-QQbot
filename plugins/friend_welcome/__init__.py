@@ -16,7 +16,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from nonebot import logger, on_command, on_notice
+from loguru import logger
+from nonebot import on_command, on_notice
 from nonebot.adapters import Bot, Event
 from nonebot.adapters.onebot.v11.event import FriendAddNoticeEvent, GroupIncreaseNoticeEvent
 from nonebot.plugin import PluginMetadata

@@ -6,7 +6,7 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
-from nonebot import logger
+from loguru import logger
 from pydantic import ValidationError
 
 from ..schemas.arknights import Listed, Listing, Notice, Opened

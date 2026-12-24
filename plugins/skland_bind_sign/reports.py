@@ -9,8 +9,7 @@ import json
 import sqlite3
 import time
 
-import nonebot_plugin_localstore as store
-from nonebot import logger
+from loguru import logger
 from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, MessageEvent, MessageSegment
 from nonebot.matcher import current_event
 
@@ -18,13 +17,14 @@ from plugins import shared
 from plugins import skland_ark_gacha as ark_gacha
 from plugins import skland_auto_gacha as auto_gacha
 from plugins.shared import first_bot, write_json
+from priestess.paths import data_dir
 
 SYNC_BUSY = "正在自动拉取你的抽卡记录，完成后我会{where}通知你，请收到通知后再查看"
 HEYBOX_HINT = "\n" + shared.HEYBOX_HINT
 GAMES = {"ef": ("终末地", "/zmd抽卡记录"), "ark": ("明日方舟", "/mrfz抽卡记录")}  # 绑定后排队同步的游戏：名称、查看记录的指令
 QUEUES = {"ef": auto_gacha, "ark": ark_gacha}
 SYNCED = {"first": "抽卡记录拉取完成：", "add": "新账号的抽卡记录已同步：", "renew": "抽卡记录已重新同步："}
-PENDING_FILE = store.get_plugin_data_file("pending.json")
+PENDING_FILE = data_dir("skland_bind_sign") / "pending.json"
 PENDING_TTL = 3 * 3600  # 队列重试约 35 分钟后放弃；比这更旧的都已失效
 
 # 成员绑定时发的那条消息（只在内存里，重启后就没了）。同步结果在后台报告，这时没有“正在回答谁”：

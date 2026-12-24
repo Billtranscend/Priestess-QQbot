@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
-from nonebot import logger
+from loguru import logger
 
 from ..api.endfield import VERSION_SUFFIX
 from ..schemas.endfield import CN, Article, Event, Version

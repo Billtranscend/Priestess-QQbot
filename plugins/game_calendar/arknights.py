@@ -23,7 +23,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
-from nonebot import logger
+from loguru import logger
 
 from plugins.shared import write_json
 

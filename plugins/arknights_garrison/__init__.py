@@ -31,7 +31,8 @@ from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
 
-from nonebot import get_driver, logger, on_command, require
+from loguru import logger
+from nonebot import get_driver, on_command, require
 from nonebot.adapters import Message
 from nonebot.adapters.onebot.v11 import ActionFailed, Bot, GroupMessageEvent, MessageEvent
 from nonebot.exception import MatcherException
@@ -46,13 +47,9 @@ from plugins.strict_command import MENTION_NOT_SEEN, command_with_mention, stric
 
 require("plugins.skland")
 require("nonebot_plugin_orm")
-require("nonebot_plugin_localstore")
-require("nonebot_plugin_apscheduler")
 require("plugins.arknights_roster")
 
-import nonebot_plugin_localstore as store
-from nonebot_plugin_apscheduler import scheduler
-from nonebot_plugin_orm import async_scoped_session, get_session
+from nonebot_plugin_orm import async_scoped_session
 from sqlalchemy import select
 
 from plugins import skland_exits as exits
@@ -68,6 +65,9 @@ from plugins.skland.schemas.garrison import GarrisonData, GarrisonResources
 from plugins.skland.services.auth import refresh_credentials
 from plugins.skland_away import paused_owners
 from plugins.skland_roles import default_role
+from priestess.app import on_start, scheduler
+from priestess.database import get_session
+from priestess.paths import data_dir
 
 from . import render, server
 from .season import History, role_key
@@ -82,10 +82,10 @@ __plugin_meta__ = PluginMetadata(
 )
 
 RESOURCE_MAX_AGE = 86400  # 资源表缓存多久；换赛季后一天内用上新赛季
-BOARD_FILE = store.get_plugin_data_file("board.json")
-OPTOUT_FILE = store.get_plugin_data_file("optout.json")
-HISTORY = History(store.get_plugin_data_file("history.sqlite3"))  # 本赛季记录到的对局摘要
-RECOUNT_FILE = store.get_plugin_data_file("recount")  # 有这个文件时，启动后统计一次（统计开始前删掉）；内容为 multi 时只读多角色成员
+BOARD_FILE = data_dir("arknights_garrison") / "board.json"
+OPTOUT_FILE = data_dir("arknights_garrison") / "optout.json"
+HISTORY = History(data_dir("arknights_garrison") / "history.sqlite3")  # 本赛季记录到的对局摘要
+RECOUNT_FILE = data_dir("arknights_garrison") / "recount"  # 有这个文件时，启动后统计一次（统计开始前删掉）；内容为 multi 时只读多角色成员
 BOARD_VERSION = 1
 WORKERS = 5  # 每天统计时每个出口同时读取的成员数
 COLLECT_PAUSE = 1.0  # 同一个 worker 两次读取之间的秒数
@@ -614,7 +614,7 @@ async def _count_after_start(multi_only: bool = False) -> None:
         await collect(multi_only)
 
 
-@driver.on_startup
+@on_start
 async def _count_if_nothing_kept() -> None:
     """还没有任何榜单（第一次启动，或统计途中被重启打断），或者放了 RECOUNT_FILE（在服务器上要求重新统计；
     文件内容为 multi 时只读有几个明日方舟角色的成员）：启动后不等 10:30，先统计一次。"""

@@ -10,7 +10,7 @@ from collections.abc import Awaitable
 from typing import Any
 
 from httpx import AsyncClient
-from nonebot import logger
+from loguru import logger
 
 from plugins.ark_tables import BROKEN, TABLES, gacha_table_data
 from plugins.skland.errors import RequestException

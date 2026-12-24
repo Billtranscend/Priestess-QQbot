@@ -17,7 +17,8 @@ import time
 from datetime import timedelta
 from html import escape
 
-from nonebot import logger, on_command, require
+from loguru import logger
+from nonebot import on_command, require
 from nonebot.adapters import Message
 from nonebot.adapters.onebot.v11 import MessageEvent
 from nonebot.exception import MatcherException

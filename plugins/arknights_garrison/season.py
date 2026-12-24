@@ -19,7 +19,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from nonebot import logger
+from loguru import logger
 
 from plugins.skland.schemas.garrison import GarrisonCareer, GarrisonRecord
 

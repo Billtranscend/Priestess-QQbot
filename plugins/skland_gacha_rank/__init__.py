@@ -20,7 +20,8 @@ import asyncio
 import json
 from collections.abc import Callable
 
-from nonebot import get_driver, logger, on_command, require
+from loguru import logger
+from nonebot import on_command, require
 from nonebot.adapters import Message
 from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, MessageEvent
 from nonebot.exception import MatcherException
@@ -28,13 +29,7 @@ from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
 
 require("plugins.skland")
-require("nonebot_plugin_localstore")
-require("nonebot_plugin_orm")
-require("nonebot_plugin_apscheduler")
 
-import nonebot_plugin_localstore as store
-from nonebot_plugin_apscheduler import scheduler
-from nonebot_plugin_orm import get_session
 from sqlalchemy import select
 
 from plugins import answers, ef_theme
@@ -43,6 +38,9 @@ from plugins.quick_buttons import send_buttons
 from plugins.shared import write_json
 from plugins.skland.model import Character, CharacterDefault
 from plugins.strict_command import strict
+from priestess.app import on_start, scheduler
+from priestess.database import get_session
+from priestess.paths import data_dir
 
 from . import arknights, endfield
 from .pictures import render_board, render_overview
@@ -69,9 +67,9 @@ ENDFIELD = Game(
     entry=endfield.Entry,
     count=endfield.stat_of,
     pools_key=endfield.pools_key,
-    snapshot=store.get_plugin_data_file("snapshot.json"),
+    snapshot=data_dir("skland_gacha_rank") / "snapshot.json",
     version=endfield.SNAPSHOT_VERSION,
-    optout=store.get_plugin_data_file("optout.json"),
+    optout=data_dir("skland_gacha_rank") / "optout.json",
     look=endfield.LOOK,
     basis=endfield.BASIS,
     log="Endfield gacha leaderboard",
@@ -87,17 +85,15 @@ ARKNIGHTS = Game(
     entry=arknights.Entry,
     count=arknights.stat_of,
     pools_key=arknights.pools_key,
-    snapshot=store.get_plugin_data_file("arknights_snapshot.json"),
+    snapshot=data_dir("skland_gacha_rank") / "arknights_snapshot.json",
     version=arknights.SNAPSHOT_VERSION,
-    optout=store.get_plugin_data_file("arknights_optout.json"),
+    optout=data_dir("skland_gacha_rank") / "arknights_optout.json",
     look=arknights.LOOK,
     basis=arknights.BASIS,
     log="Arknights gacha leaderboard",
     role_name=arknights.role_name,
 )
 GAMES = (ENDFIELD, ARKNIGHTS)
-
-driver = get_driver()
 
 ef_rank = on_command("zmd欧非榜", aliases={"ef欧非榜", "终末地欧非榜"}, rule=strict, priority=5, block=True)
 char_rank = on_command(
@@ -149,7 +145,7 @@ async def _first_count(game: Game) -> None:
 _tasks: set[asyncio.Task] = set()
 
 
-@driver.on_startup
+@on_start
 async def _count_where_nothing_is_kept() -> None:
     for game in GAMES:
         if not game.kept:  # 这个版本第一次启动：在有人查询之前先把耗时的计算做完

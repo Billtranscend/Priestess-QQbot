@@ -21,7 +21,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from nonebot import logger
+from loguru import logger
 from pydantic import BaseModel
 
 from plugins.skland.config import DATA_DIR, GACHA_DATA_PATH

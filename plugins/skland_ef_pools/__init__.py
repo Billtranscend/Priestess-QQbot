@@ -21,19 +21,18 @@ import time
 from pathlib import Path
 
 import httpx
-from nonebot import logger, require
+from loguru import logger
+from nonebot import require
 from nonebot.plugin import PluginMetadata
 
-require("nonebot_plugin_apscheduler")
 require("plugins.skland")
 require("plugins.endfield_wiki")
-
-from nonebot_plugin_apscheduler import scheduler
 
 from plugins import endfield_wiki
 from plugins.shared import write_json
 from plugins.skland.errors import RequestException
 from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data
+from priestess.app import scheduler
 
 __plugin_meta__ = PluginMetadata(
     name="Skland Endfield pools",

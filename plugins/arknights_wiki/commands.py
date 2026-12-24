@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import re
 
-from nonebot import logger, on_command, on_message
+from loguru import logger
+from nonebot import on_command, on_message
 from nonebot.adapters.onebot.v11 import Message, MessageEvent
 from nonebot.exception import MatcherException
 from nonebot.matcher import Matcher

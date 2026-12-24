@@ -5,9 +5,10 @@
 
 from __future__ import annotations
 
-from nonebot_plugin_orm import Model
 from sqlalchemy import VARCHAR, BigInteger, ForeignKey, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from priestess.database import Model
 
 _CHILDREN = {"cascade": "all, delete-orphan", "passive_deletes": True}  # 删父行时由数据库级联，不逐条读出来
 

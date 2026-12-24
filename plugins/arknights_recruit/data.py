@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from nonebot import logger
+from loguru import logger
 from nonebot.exception import MatcherException
 
 from plugins.ark_tables import POOL_TABLE, OperatorCatalogEntry, gacha_table_data

@@ -10,7 +10,8 @@ import time
 from collections.abc import Callable, Iterable
 from html import escape
 
-from nonebot import logger, on_command
+from loguru import logger
+from nonebot import on_command
 from nonebot.adapters import Event, Message
 from nonebot.exception import MatcherException
 from nonebot.params import CommandArg, RawCommand

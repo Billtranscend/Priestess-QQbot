@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import sqlite3
 
-from nonebot import get_driver, logger, require
+from loguru import logger
 from nonebot.plugin import PluginMetadata
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
-require("nonebot_plugin_orm")  # 它的启动检查在这时登记，排在下面的启动钩子前面
-from nonebot_plugin_orm import get_session
+from priestess.app import on_start
+from priestess.database import get_session
 
 __plugin_meta__ = PluginMetadata(
     name="SQLite foreign keys",
@@ -45,7 +45,7 @@ def _enable_foreign_keys(dbapi_connection, connection_record) -> None:
         cursor.close()
 
 
-@get_driver().on_startup
+@on_start
 async def enforce() -> None:
     """从这里起每个新连接都打开外键；打不开就不让机器人启动。"""
     global _enforced

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from nonebot import logger, on_command
+from loguru import logger
+from nonebot import on_command
 from nonebot.adapters import Message
 from nonebot.exception import MatcherException
 from nonebot.params import CommandArg

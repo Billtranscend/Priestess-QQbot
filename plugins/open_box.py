@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from difflib import get_close_matches
 from typing import TypeVar
 
-from nonebot import logger
+from loguru import logger
 from nonebot.adapters import Message
 from nonebot.exception import MatcherException
 

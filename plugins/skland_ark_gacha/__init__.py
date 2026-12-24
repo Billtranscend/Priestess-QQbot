@@ -31,7 +31,8 @@ from types import SimpleNamespace
 
 import httpx
 from apscheduler.triggers.cron import CronTrigger
-from nonebot import get_driver, logger, on_command, require
+from loguru import logger
+from nonebot import on_command, require
 from nonebot.adapters import Event, Message
 from nonebot.exception import MatcherException
 from nonebot.params import CommandArg
@@ -39,13 +40,11 @@ from nonebot.plugin import PluginMetadata
 from sqlalchemy import select
 
 require("plugins.skland")
-require("nonebot_plugin_apscheduler")
 require("nonebot_plugin_orm")
 require("plugins.skland_ark_assets")
 require("plugins.skland_ef_theme")  # 分列排版（page.sheets 用它的 arrange）
 
-from nonebot_plugin_apscheduler import scheduler
-from nonebot_plugin_orm import async_scoped_session, get_session
+from nonebot_plugin_orm import async_scoped_session
 
 import plugins.skland_activity as activity
 from plugins import answers, ef_theme, skland_ark_assets
@@ -67,6 +66,8 @@ from plugins.skland_auto_gacha.core import DAY_STARTS, TZ, Queue, login_expired
 from plugins.skland_away import paused_owners
 from plugins.skland_ef_theme.gacha import Sheet
 from plugins.strict_command import PullsAsked, asks_pulls, code_for, pulls_asked, role_index, with_role
+from priestess.app import on_start, on_stop, scheduler
+from priestess.database import get_session
 
 from . import page as layout
 
@@ -583,7 +584,7 @@ async def _unseen_tick() -> None:
         logger.error("auto-arkgacha unseen_queue_failed error_type={}", type(exc).__name__)
 
 
-@get_driver().on_startup
+@on_start
 async def _start() -> None:
     global _queue, _stopping
     try:
@@ -599,7 +600,7 @@ async def _start() -> None:
     scheduler.add_job(_unseen_tick, "interval", seconds=SEEN_SECONDS, id=SEEN_ID, replace_existing=True, max_instances=1, coalesce=True)
 
 
-@get_driver().on_shutdown
+@on_stop
 async def _stop() -> None:
     global _stopping
     _stopping = True

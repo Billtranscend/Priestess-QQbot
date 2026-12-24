@@ -128,9 +128,9 @@ A QQ group bot for Arknights: Endfield and Arknights players, running as a QQ of
 | [nonebot/nonebot2](https://github.com/nonebot/nonebot2) | 机器人框架 | MIT |
 | [nonebot/adapter-qq](https://github.com/nonebot/adapter-qq) | 连 QQ 开放平台 | MIT |
 | [nonebot/adapter-onebot](https://github.com/nonebot/adapter-onebot) | OneBot v11，插件都按它编写 | MIT |
-| [nonebot/plugin-orm](https://github.com/nonebot/plugin-orm)、[plugin-apscheduler](https://github.com/nonebot/plugin-apscheduler)、[plugin-localstore](https://github.com/nonebot/plugin-localstore) | 数据库、定时任务、数据目录 | MIT |
+| [nonebot/plugin-orm](https://github.com/nonebot/plugin-orm)、[plugin-localstore](https://github.com/nonebot/plugin-localstore) | 数据库、数据目录 | MIT |
 | [he0119/nonebot-plugin-user](https://github.com/he0119/nonebot-plugin-user) | 成员的两张数据表改写自它 | MIT |
-| [SQLAlchemy](https://github.com/sqlalchemy/sqlalchemy)、[Alembic](https://github.com/sqlalchemy/alembic)、[APScheduler](https://github.com/agronholm/apscheduler)、[pydantic](https://github.com/pydantic/pydantic) | 数据库访问和升级、定时、核对接口返回的数据 | MIT |
+| [SQLAlchemy](https://github.com/sqlalchemy/sqlalchemy)、[Alembic](https://github.com/sqlalchemy/alembic)、[APScheduler](https://github.com/agronholm/apscheduler)、[pydantic](https://github.com/pydantic/pydantic)、[loguru](https://github.com/Delgan/loguru) | 数据库访问和升级、定时任务、核对接口返回的数据、日志 | MIT |
 | [microsoft/playwright-python](https://github.com/microsoft/playwright-python) | 无头浏览器，出图用，读小黑盒的页面也用它 | Apache-2.0 |
 | [python-pillow/Pillow](https://github.com/python-pillow/Pillow) | 图片处理 | MIT-CMU |
 | [pallets/jinja](https://github.com/pallets/jinja) | 图片的模板 | BSD-3-Clause |

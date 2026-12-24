@@ -18,7 +18,8 @@ import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from nonebot import get_driver, logger
+from loguru import logger
+from nonebot import get_driver
 from sqlalchemy import select
 
 from plugins.members.model import Bind
@@ -28,6 +29,7 @@ from plugins.skland.model import SkUser
 AWAY_DAYS = 0  # 发现后多少天才解绑：0 = 遇到的第一次每周体检（包括当场发现的那次）
 AWAY_FILE = Path(__file__).resolve().parents[1] / "data" / "skland_health" / "away.json"
 DAY = 86400
+AT_ONCE, AT_ONCE_SHARE = 30, 0.05  # 说不在了的人多于这么多、又超过绑定成员的这个比例：多半是谁在场的记录坏了，不是真的走了
 
 
 def overdue(since: float, now: float, days: int = AWAY_DAYS) -> bool:
@@ -85,6 +87,9 @@ async def away_owners(session) -> dict[int, float] | None:
         superusers = {str(user) for user in get_driver().config.superusers}
         binds, kept, now = [(str(number), owner) for number, owner in rows], _load(), time.time()
         away = away_members(binds, present | superusers, bridge.recognised, kept, now)
+        if len(away) > max(AT_ONCE, AT_ONCE_SHARE * (bound := len({owner for _, owner in binds}))):
+            logger.error(f"Skland away members: {len(away)} of {bound} bound members would count as away; nobody does until that is looked into")
+            return None
         counting = {number: owner for number, owner in binds if owner in away and owner in kept}
         if counting:  # 计时期间露过面：从最后一次露面重新算
             for number, at in bridge.last_present(list(counting)).items():

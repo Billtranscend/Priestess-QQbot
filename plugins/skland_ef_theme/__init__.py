@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from nonebot import require
 
-require("nonebot_plugin_localstore")
 require("plugins.browser")
 require("plugins.skland")
 

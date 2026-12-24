@@ -29,7 +29,8 @@ from html import escape
 from typing import Callable
 
 import httpx
-from nonebot import get_driver, logger, on_command, on_regex, require
+from loguru import logger
+from nonebot import on_command, on_regex, require
 from nonebot.adapters import Message
 from nonebot.adapters.onebot.v11 import MessageSegment
 from nonebot.exception import MatcherException
@@ -37,15 +38,10 @@ from nonebot.params import CommandArg, RegexDict
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
 
-require("nonebot_plugin_apscheduler")
-require("nonebot_plugin_localstore")
 require("plugins.skland")
 require("plugins.endfield_wiki")
 require("plugins.skland_ef_theme")
 require("plugins.skland_resource_resilience")
-
-import nonebot_plugin_localstore as store
-from nonebot_plugin_apscheduler import scheduler
 
 from plugins import answers, ef_theme, group_notice
 from plugins.skland_ef_theme.gacha import weapon_banner
@@ -56,6 +52,8 @@ from plugins.shared import first_bot, write_json
 from plugins.skland.config import GACHA_DATA_PATH
 from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data
 from plugins.skland_resource_resilience import renew_data
+from priestess.app import on_start, scheduler
+from priestess.paths import data_dir
 
 from . import arknights, themes
 from .schemas.arknights import Snapshot as ArkSnapshot
@@ -70,11 +68,11 @@ __plugin_meta__ = PluginMetadata(
 
 CN = timezone(timedelta(hours=8))  # 北京时间
 WIDTH = 1000
-STATE_FILE = store.get_plugin_data_file("announced.json")
-ARKNIGHTS_FILE = store.get_plugin_data_file("arknights.json")
-ARKNIGHTS_NOTICES_FILE = store.get_plugin_data_file("arknights_notices.json")
+STATE_FILE = data_dir("game_calendar") / "announced.json"
+ARKNIGHTS_FILE = data_dir("game_calendar") / "arknights.json"
+ARKNIGHTS_NOTICES_FILE = data_dir("game_calendar") / "arknights_notices.json"
 ARKNIGHTS_SOURCE = "ArknightsGameResource 游戏解包"
-ENDFIELD_FILE = store.get_plugin_data_file("endfield_sources.json")
+ENDFIELD_FILE = data_dir("game_calendar") / "endfield_sources.json"
 ENDFIELD_REFRESH_MINUTES = 30
 IN_PROGRESS = "进行中"
 THROUGH = "至 {end:%m/%d %H:%M}"
@@ -84,9 +82,9 @@ NO_UPCOMING = "未来 {days} 天暂无已公布的新活动"
 OPEN_COUNT = "{count} 个活动 · 按截止时间排序"
 LIMITED_COUNT = "{count} 个限时活动 · 按截止时间排序"
 RENDER = "#render"  # 武器自身图片的 art 键
-POOL_ART_FILE = store.get_plugin_data_file("endfield_pools.json")  # 卡池 id -> 官方卡池页返回的横幅 URL
+POOL_ART_FILE = data_dir("game_calendar") / "endfield_pools.json"  # 卡池 id -> 官方卡池页返回的横幅 URL
 POOL_ART_AGE = 6 * 3600  # 一次结果（包括“还没有横幅”）保留多久
-ART_DIR = store.get_plugin_data_dir() / "img"  # 已下载的活动和卡池横幅
+ART_DIR = data_dir("game_calendar") / "img"  # 已下载的活动和卡池横幅
 ART_ATTEMPTS = 3
 ART_SECONDS = 60  # 一次横幅请求从头到尾的上限：对方一点一点地发时 httpx 不算超时，出图和开放通知会一直等下去
 ART_LIMIT = 4 * 1024 * 1024  # 字节；比这更大的不会是横幅
@@ -726,7 +724,7 @@ async def _startup_refresh() -> None:
     await _refresh_endfield()
 
 
-@get_driver().on_startup
+@on_start
 async def _first_refresh() -> None:
     task = asyncio.get_running_loop().create_task(_startup_refresh())
     _background.add(task)

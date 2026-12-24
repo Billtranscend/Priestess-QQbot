@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from nonebot import logger
+from loguru import logger
 from nonebot.exception import MatcherException
 from pydantic import BaseModel
 

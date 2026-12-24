@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from nonebot import logger
+from loguru import logger
 
 from plugins.skland.config import DATA_DIR
 from plugins.skland.schemas.ef_gacha import EfGachaContentPool

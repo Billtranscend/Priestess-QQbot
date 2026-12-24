@@ -34,10 +34,12 @@ from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
-from nonebot import get_driver, logger
+from loguru import logger
 from nonebot.adapters import Bot as AnyBot
 from nonebot.adapters import Event
 from nonebot.matcher import current_bot, current_event
+
+from priestess.app import on_stop
 
 # 按钮上的文字，点一下发送的指令；第三项写 False 时不发送，只填进输入框，由成员接着写完
 Button = tuple[str, str] | tuple[str, str, bool]
@@ -225,7 +227,7 @@ async def _recall_when_idle(bot, message_id: int) -> None:
         logger.info("Menu recalled (group, timer)")
 
 
-@get_driver().on_shutdown
+@on_stop
 async def _recall_at_shutdown() -> None:
     """停机时立刻撤回群里还在等着到时撤回的菜单：计时器只在内存里，重启后就没人撤了。私聊的菜单不管。
 

@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timedelta
 
-from nonebot import logger
+from loguru import logger
 
 from ..api.arknights import PICTURE
 from ..schemas.arknights import Event, Notice

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 
-from nonebot import logger
+from loguru import logger
 from nonebot.plugin import PluginMetadata
 
 __plugin_meta__ = PluginMetadata(

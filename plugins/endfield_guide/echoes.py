@@ -24,11 +24,11 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from nonebot import logger
+from loguru import logger
 from nonebot.exception import MatcherException
-from nonebot_plugin_orm import AsyncSession, get_session
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import make_transient_to_detached
 
 import plugins.skland_activity as activity
@@ -40,6 +40,7 @@ from plugins.shared import tell_superusers, write_json
 from plugins.skland.model import Character, CharacterDefault, SkUser
 from plugins.skland_activity.status import RecordError, Unreadable, signed_get
 from plugins.skland_away import paused_owners
+from priestess.database import get_session
 
 from . import members_file
 from .builds import CARD_URL, BuildStore, extract, role_roster

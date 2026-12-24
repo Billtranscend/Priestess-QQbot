@@ -14,17 +14,16 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
-from nonebot import get_driver, logger, require
+from loguru import logger
+from nonebot import require
 
 require("plugins.skland")
-require("nonebot_plugin_apscheduler")
-
-from nonebot_plugin_apscheduler import scheduler
 
 from plugins import ark_images
 from plugins.ark_tables import gacha_table_data
 from plugins.skland.config import CACHE_DIR
 from plugins.skland.errors import RequestException
+from priestess.app import on_start, scheduler
 
 AVATAR_URL = "https://web.hycdn.cn/arknights/game/assets/char/avatar/{}.png"
 TIMEOUT = 20
@@ -110,7 +109,7 @@ async def prefetch() -> None:
     logger.info(f"Skland Arknights assets: {got}/{len(jobs)} fetched")
 
 
-@get_driver().on_startup
+@on_start
 async def _prefetch_at_startup() -> None:
     _in_background(prefetch())
 

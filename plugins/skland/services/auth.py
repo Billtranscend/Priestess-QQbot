@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Concatenate
 
-from nonebot import logger
+from loguru import logger
 
 from ..api import SklandLoginAPI
 from ..errors import LoginException, UnauthorizedException, says_expired

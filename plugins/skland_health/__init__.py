@@ -62,7 +62,8 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from nonebot import get_driver, logger, on_command, require
+from loguru import logger
+from nonebot import get_driver, on_command, require
 from nonebot.adapters import Bot, Event, Message
 from nonebot.compat import type_validate_python
 from nonebot.exception import MatcherException
@@ -73,12 +74,10 @@ from nonebot.typing import T_State
 
 from plugins.strict_command import strict
 
-require("nonebot_plugin_apscheduler")
 require("nonebot_plugin_orm")
 require("plugins.skland")
 
-from nonebot_plugin_apscheduler import scheduler
-from nonebot_plugin_orm import get_scoped_session, get_session
+from nonebot_plugin_orm import get_scoped_session
 from sqlalchemy import bindparam, delete, func, or_, select, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
@@ -100,6 +99,8 @@ from plugins.skland.services.accounts import listed_key, lock_account, managing,
 from plugins.skland.services.auth import CredentialState
 from plugins.skland_away import AWAY_DAYS, away_owners, days_left, overdue, paused_owners, still_away, superuser_owners
 from plugins.skland_roles import sign_roles
+from priestess.app import on_start, scheduler
+from priestess.database import get_session
 
 from . import backup, inactive
 
@@ -1094,7 +1095,7 @@ async def erase_blocked() -> Counter:
     return done
 
 
-@get_driver().on_startup
+@on_start
 async def _erase_blocked() -> None:
     try:
         await erase_blocked()
@@ -1102,7 +1103,7 @@ async def _erase_blocked() -> None:
         logger.warning(f"Skland blocked: accounts not checked ({type(e).__name__})")
 
 
-@get_driver().on_startup
+@on_start
 async def _repair_defaults() -> None:
     try:
         async with get_session() as session:
@@ -1782,7 +1783,7 @@ def _sign_missed(now: datetime) -> bool:
     return now >= due and any(not path.exists() or path.stat().st_mtime < due.timestamp() for path in results)
 
 
-@get_driver().on_startup
+@on_start
 async def _catch_up_sign() -> None:
     """定时任务只记在内存里，错过了不会自己补。已经签上的角色再签一次没有影响。"""
     now = datetime.now(BEIJING)

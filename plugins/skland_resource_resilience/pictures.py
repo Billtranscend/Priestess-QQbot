@@ -16,7 +16,7 @@ from typing import BinaryIO, Literal
 from urllib.parse import quote
 
 from httpx import AsyncClient, HTTPError, Response
-from nonebot import logger
+from loguru import logger
 from pydantic import BaseModel
 
 from plugins import ark_images

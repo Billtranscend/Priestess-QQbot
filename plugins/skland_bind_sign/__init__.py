@@ -17,8 +17,7 @@ from __future__ import annotations
 from nonebot import require
 from nonebot.plugin import PluginMetadata
 
-for name in ("nonebot_plugin_localstore", "nonebot_plugin_orm",
-             "plugins.skland", "plugins.skland_auto_gacha", "plugins.skland_ark_gacha"):
+for name in ("nonebot_plugin_orm", "plugins.skland", "plugins.skland_auto_gacha", "plugins.skland_ark_gacha"):
     require(name)
 
 from . import commands as commands
