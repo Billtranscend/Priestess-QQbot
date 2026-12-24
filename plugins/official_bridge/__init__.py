@@ -10,31 +10,25 @@ bot.py 总是加载本插件。各文件分工：
 - 本文件：接收官方事件，把桥接机器人登记进 `get_bots()`，定时读成员名单，`/群检查`（群名、清除已解散的群）
 - bridge.py：OneBot v11 外壳本身，一头转事件，一头转 API 调用
 - idmap.py：OpenID 与编号的对应、群的关联、保存的成员名单
-- relay.py：通过官方机器人为其他 OneBot v11 程序（nonebot-bison）服务
 - connection.py：发往平台接口的请求复用连接
 - identity.py：官方机器人认识谁
 - state.py：以上各文件共用的东西
 
 运行方式：
 
-- 官方机器人连上后，桥接机器人登记进 `get_bots()`：定时推送由它发出。其他 OneBot v11 程序（nonebot-bison）
-  由桥接去连接（OFFICIAL_BRIDGE_ONEBOT_CLIENTS），见 relay.py。
+- 官方机器人连上后，桥接机器人登记进 `get_bots()`：定时推送由它发出。
 - 要最新完整名单（no_cache）时这样回答：群列表不计还没见过任何成员的占位群；成员名单在占位群号的群里是
   见过的成员，在真实群号的群里是见过的成员加上名单表里该群的名单（没有就只是见过的成员）。每周森空岛检查不读
   这些名单，改问 present_numbers() 和 last_present()（见下）。
 - 名单表（`roster`）里是一些群早先保存的完整成员名单，不再更新：这些群的成员名单（排行榜、周报）是见过的成员
   加上这份名单。名单上的人在 present_numbers() 里算在场，除非已认出、并在那个群有退群标记。
-- 合并转发卡片（多页的回复）没有对应物：各页依次发送，每条消息最多带一张图。设置了
-  OFFICIAL_BRIDGE_FORWARD_STITCH_HEIGHT 时，只含图片的卡片改为拼成不超过该像素高度的长图
-  （默认关闭）。
+- 每条消息最多带一张图，没有合并转发卡片：几页的内容由插件一页一页给，或者自己拼成一张图。
 - 占位编号不会重复分配：映射表用过之后不见了或是空的，机器人不启动，要先从备份恢复（见 idmap.py）。
 - 回复只挂在被回复成员自己的消息上（作为“被动”消息）；平台不会替插件 @ 这位成员，
   插件写的 @ 照样发。推送不挂在任何消息上。
 
 配置（.env）：QQ_BOTS 供适配器使用，另有可选的 OFFICIAL_BRIDGE_SELF_ID（默认为 AppID）、
-OFFICIAL_BRIDGE_MENTION_MARKUP、OFFICIAL_BRIDGE_MEMBERS_AUTHORITATIVE、
-OFFICIAL_BRIDGE_ONEBOT_CLIENTS（[{"url": "ws://...", "access_token": "..."}]）、
-OFFICIAL_BRIDGE_FORWARD_STITCH_HEIGHT。
+OFFICIAL_BRIDGE_MENTION_MARKUP、OFFICIAL_BRIDGE_MEMBERS_AUTHORITATIVE。
 """
 
 from __future__ import annotations
@@ -58,9 +52,8 @@ from pydantic import ValidationError
 
 from .bridge import BOT_STATE_ASKED, Bridge, remember_author
 from .connection import keep_connections
-from .relay import wire
 from .schemas.group_events import GROUP_CHANGES, GroupChange, ProactiveChange, ScopeChange
-from .state import background, bridges, online, config, driver, idmap, relay, strict
+from .state import background, bridges, online, config, driver, idmap, strict
 from .state import block_user, blocked_users  # noqa: F401  （plugins/skland_bind_sign、skland_health 会用）
 from .identity import recognised  # noqa: F401  （plugins/skland_away 会用）
 
@@ -125,7 +118,6 @@ def bridge_for(bot: QQBot) -> Bridge:
             members_authoritative=config.official_bridge_members_authoritative,
         )
     bridge.qq = bot
-    bridge.stitch_height = config.official_bridge_forward_stitch_height
     return bridge
 
 @driver.on_bot_connect
@@ -142,7 +134,6 @@ async def _official_connected(bot: AnyBot) -> None:
     online.add(bot.self_id)
     if bridge.bot.self_id not in get_bots():
         bridge.adapter.bot_connect(bridge.bot)  # 登记进 get_bots()：定时推送经它发出
-    _start_relay()
 
 
 @driver.on_bot_disconnect
@@ -166,17 +157,8 @@ def _unlist(bridge: Bridge) -> None:
     driver._bot_disconnect(bridge.bot)
 
 
-def _start_relay() -> None:
-    """其他 OneBot 程序（Bison）由已登记的桥接机器人服务。"""
-    listed = any(get_bots().get(b.bot.self_id) is b.bot for b in bridges.values())
-    if listed and relay.clients and not relay.active:
-        logger.info("official bridge relay: connecting the other OneBot programs to the official bot")
-        relay.start()
-
-
 @driver.on_shutdown
 async def _close() -> None:
-    relay.stop()
     idmap.close()
 
 # ---------------------------------------------------------------- 接收官方事件
@@ -199,8 +181,6 @@ async def _on_official_event(bot: QQBot, event: qe.Event) -> None:
     ob_event, inbound = converted
     if str(getattr(ob_event, "user_id", "")) in blocked_users():
         return  # 封禁的成员：消息、按钮、通知都不交给插件
-    if relay.connected:
-        relay.forward(wire(ob_event), ob_event)
     bridge.dispatch(ob_event, inbound)
 
 
@@ -210,7 +190,7 @@ GROUP_CHECK_SOON = 6 * 3600  # 离下一次例行检查不到这么久时不补�
 
 
 async def _name_new_group(bridge: Bridge, group_openid: str) -> None:
-    """新进的群马上取一次群名（Bison 等列出的群就有名字），不等每天的检查。"""
+    """新进的群马上取一次群名，不等每天的检查。"""
     await asyncio.sleep(5)
     try:
         await bridge.check_group(group_openid)

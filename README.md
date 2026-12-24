@@ -83,7 +83,7 @@ A QQ group bot for Arknights: Endfield and Arknights players, running as a QQ of
 |---|---|
 | 第一次部署、每项配置的意思 | [部署](docs/deploy-official.md) |
 | 更新、备份，每天自动做什么，存了什么 | [运行和维护](docs/operation.md) |
-| 推送 B 站动态 | [搭配 nonebot-bison](docs/deploy-official.md#搭配-nonebot-bison) |
+| 推送 B 站动态 | 现在的版本没有，要用的话看 [这里](docs/deploy-official.md#推送-b-站动态) |
 | 改代码、了解结构 | [开发说明](docs/development.md) |
 | 从 NapCat 版换过来 | [从 NapCat 版迁移](docs/migrate-to-official.md)。NapCat 版登录的是普通 QQ 号，停在旧仓库 [Priestess-bot](https://github.com/Billtranscend/Priestess-bot/tree/napcat-final) 的 `napcat-final` 标签，不再更新 |
 
@@ -102,7 +102,7 @@ A QQ group bot for Arknights: Endfield and Arknights players, running as a QQ of
 
 用的时候遇到问题，或者有改进的想法，到 [Issues](https://github.com/Billtranscend/Priestess-QQbot/issues) 提。先看一眼 [部署](docs/deploy-official.md#常见问题) 和 [运行](docs/operation.md#常见问题) 的常见问题。
 
-提交前把日志和截图里的 Token、Cookie、AppSecret、二维码、QQ 号和群号去掉。nonebot-bison 本身的问题，请到它的仓库反馈。
+提交前把日志和截图里的 Token、Cookie、AppSecret、二维码、QQ 号和群号去掉。
 
 ## 致谢
 
@@ -142,9 +142,8 @@ A QQ group bot for Arknights: Endfield and Arknights players, running as a QQ of
 | [jpt/barlow](https://github.com/jpt/barlow) | Barlow Condensed 字体，图上的数字和英文 | SIL OFL 1.1 |
 | [文泉驿正黑](http://wenq.org/) | 图上的中文，部署时另外装 | GPL-2.0，允许嵌入 |
 | [psycopg/psycopg](https://github.com/psycopg/psycopg) | 用 PostgreSQL 时的驱动，另外装 | LGPL-3.0 |
-| [MountainDash/nonebot-bison](https://github.com/MountainDash/nonebot-bison) | 可选搭配的动态推送，不在这个仓库里 | MIT |
 
-也谢谢 [nonebot-plugin-htmlrender](https://github.com/kexue-z/nonebot-plugin-htmlrender)、[nonebot-plugin-alconna](https://github.com/nonebot/plugin-alconna)、
+也谢谢 [nonebot-bison](https://github.com/MountainDash/nonebot-bison)、[nonebot-plugin-htmlrender](https://github.com/kexue-z/nonebot-plugin-htmlrender)、[nonebot-plugin-alconna](https://github.com/nonebot/plugin-alconna)、
 [nonebot-plugin-waiter](https://github.com/RF-Tar-Railt/nonebot-plugin-waiter) 和 [nonebot-plugin-uninfo](https://github.com/RF-Tar-Railt/nonebot-plugin-uninfo)，这个机器人用过它们。
 
 改写自别人的代码，仓库里的字体、图标和外号表，出处和许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

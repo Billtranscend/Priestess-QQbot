@@ -7,7 +7,7 @@
 
 带按钮的消息在有人从中做出选择后撤回（由 quick_buttons 统一处理）：选了分类或图片就撤回菜单，点返回就撤回分类。
 
-图片按本部署的情况从 help.html 生成（render.py：按配置取舍的 Bison 指令，机器人的名字），
+图片按本部署的情况从 help.html 生成（render.py：机器人的名字，本机的插件自己的几行），
 存在 data/skl_help/。自上次以来 help.html 或设置有变化时，启动时渲染一次，否则直接从磁盘读取，
 这样重复发送用的是同一个文件，QQ 可以复用上传。启动时渲染失败的话（例如浏览器还没装好），
 至少五分钟后的 /skl帮助 会再试；这期间如果有旧图就发旧图。
@@ -23,7 +23,6 @@ from functools import lru_cache
 from loguru import logger
 from nonebot import get_driver, on_command
 from nonebot.adapters import Message
-from nonebot.matcher import current_event
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
 
@@ -91,7 +90,7 @@ async def _schedule_render() -> None:
     task.add_done_callback(_tasks.discard)
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=1)
 def _guide(page: str) -> help_guide.Guide:
     return help_guide.parse(page)
 
@@ -100,9 +99,8 @@ def in_words(asked: str) -> tuple[str, list[tuple[str, str]]] | None:
     """代替图片要说的文字，以及挂在下面的按钮；该发图片（或页面读不了）时返回 None。"""
     if asked.strip() in help_guide.PICTURE_WORDS:
         return None
-    group_id = getattr(current_event.get(None), "group_id", None)
     try:
-        page = help_render.page(**help_render.settings(driver.config, group_id))
+        page = help_render.page(**help_render.settings(driver.config))
         return help_guide.answer(_guide(page), asked)
     except Exception as e:  # 还有图片可以发
         logger.warning(f"Skland help in words not built, the image is sent: {type(e).__name__}: {e}")

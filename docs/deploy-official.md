@@ -14,7 +14,7 @@
 - [群名，和机器人退出的群](#群名和机器人退出的群)
 - [帮助图](#帮助图)
 - [配置](#配置)
-- [搭配 nonebot-bison](#搭配-nonebot-bison)
+- [推送 B 站动态](#推送-b-站动态)
 - [常见问题](#常见问题)
 
 ## 工作方式
@@ -211,15 +211,15 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 
 ## 群名，和机器人退出的群
 
-- 平台不给群号，但给群名。机器人进群时和每天北京时间 0 点，桥接层向平台查一遍各群的群名，要列出群的地方（比如下面说的 Bison 的管理页）就用这个名字，
+- 平台不给群号，但给群名。机器人进群时和每天北京时间 0 点，桥接层向平台查一遍各群的群名，要列出群的地方就用这个名字，
   群改名后第二天跟上。超级用户发 `/群检查` 可以马上查一遍。
 - 机器人被移出的群，以及平台说已经不存在的群，桥接层马上删掉它的全部记录，并像被移出时一样通知各插件。
   之后再被拉进来，就是一个新群。
 
 ## 帮助图
 
-`/帮助` 先回复各分类的按钮，点「完整帮助图」发帮助图。机器人启动时按 `.env` 自动出图：`HELP_BOT_NAME` 是图里「@机器人」处显示的名字，默认是「机器人」；
-搭配了 nonebot-bison 的设 `HELP_BISON=true`，图里会列出 Bison 的订阅指令。改了这两项要重启才生效。
+`/帮助` 先回复各分类的按钮，点「完整帮助图」发帮助图。机器人启动时按 `.env` 自动出图：`HELP_BOT_NAME` 是图里「@机器人」处显示的名字，默认是「机器人」。
+改了它要重启才生效。
 
 想改图里的内容，比如标题「普瑞赛斯系统」，见 [修改帮助图](development.md#修改帮助图)。
 
@@ -233,9 +233,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 | `SUPERUSERS` | 超级用户的编号，见部署步骤第 6 步 |
 | `SQLALCHEMY_DATABASE_URL` | 数据库地址。不设时用 SQLite。用 PostgreSQL 的见 [下面](#用-postgresql)。第一次启动前就要定好，仓库里没有换库时搬数据的脚本 |
 | `HELP_BOT_NAME` | 帮助图里「@机器人」处显示的名字 |
-| `HELP_BISON` | 搭配了 nonebot-bison 时设为 `true`，帮助图里列出 Bison 的订阅指令 |
 | `OFFICIAL_BRIDGE_MENTION_MARKUP` | 设为 `true` 时，群里的 @ 是真正的 @，能点，对方也有提醒。带 @ 的文字改用 markdown 发，图片上的 @ 挪到后面的按钮消息或者单独一条。不设时 @ 只是文字 |
-| `OFFICIAL_BRIDGE_ONEBOT_CLIENTS` | 经官方机器人服务的其他 OneBot v11 程序，见 [搭配 nonebot-bison](#搭配-nonebot-bison) |
 | `GC_TUNING` | 不用写。默认让 Python 少做垃圾回收，省 CPU；设为 `false` 用回 Python 原来的做法。两种都每小时在日志里记一行 `GC: …` |
 | `ENVIRONMENT`、`LOG_LEVEL`、`COMMAND_START` | 不用写。`ENVIRONMENT` 默认是 `prod`，机器人才会读 `.env.prod`。`LOG_LEVEL` 不要调高，调高了部署步骤里要找的那几行日志就没了，`deploy/restart_when_idle.py` 也看不出有没有指令在处理 |
 
@@ -266,27 +264,10 @@ SQLALCHEMY_ENGINE_OPTIONS='{"pool_size": 20, "max_overflow": 60}'
 - 图上有几处时间按机器人进程的本地时间写：开盒的苏醒日和入职日，肉鸽和卫戍的对局时间，图底下的生成时间。
   服务器不在东八区时，给机器人进程设 `TZ=Asia/Shanghai`，示例 systemd 单元里已经有了。不设的话，北京时间 0 点到 8 点之间的日期会早一天。
 
-## 搭配 nonebot-bison
+## 推送 B 站动态
 
-[nonebot-bison](https://github.com/MountainDash/nonebot-bison) 是把 B 站等平台的动态推到群里的机器人，要自己另外部署。它开着一个 WebSocket 地址等别的程序来连，
-例如 `ws://127.0.0.1:8081/onebot/v11/ws`。在 `.env` 的 `OFFICIAL_BRIDGE_ONEBOT_CLIENTS` 里填上这个地址，和 Bison 那边设的 access token（连接用的密码），
-桥接层就会连过去，Bison 的推送经官方机器人发出。
-
-机器人连上官方平台后马上去连。连上了，日志里是 `official bridge relay: connected to <地址> …`；连不上是 `… not connected (…), trying again in …`，它会自己一直重试。
-
-Bison 那边不用为官方机器人改别的，只有它自己的 `SUPERUSERS` 要注意：Bison 看到的成员也是桥接层的编号，
-要填和这个机器人 `.env` 里 `SUPERUSERS` 一样的号码。从零部署的就是第 6 步查到的编号，不是 QQ 号。
-
-Bison 的 `/添加订阅`、`/查询订阅`、`/删除订阅` 原本是纯文字问答，桥接层把它们换成带说明和按钮的卡片，平台、类别、标签、序号都能点。
-群里没开「机器人主动在群聊内发言」时推送发不出去，`/添加订阅` 会先被拦下，提示怎么打开，打开了再发一次。
-
-动态里有好几张图时，Bison 设 `BISON_USE_PIC_MERGE=1`：正文先单独发一条，图片都装进一张合并转发卡片。
-官方没有这种卡片，桥接层就只发第一张图，附一句「这条动态共 N 张图，我只发了第 1 张，其余的请看上面的详情链接」，不会一张图一条消息地刷屏。
-设成 0 或 2 时，图片还是一张一条。
-
-各群的订阅由群主和管理员用 Bison 自带的指令管理，比如 `@机器人 /添加订阅`。Bison 默认不给新群添加订阅。
-Bison 发的推送不会 @ 任何人。Bison 自带的 `/echo` 不转给它，不然谁都能让官方机器人照着发任意内容。
-Bison 自己不会在机器人退群时删订阅，退群后去 Bison 的后台删。
+现在的版本不带 B 站推送，也不能再接 [nonebot-bison](https://github.com/MountainDash/nonebot-bison) 了：替它转发的那部分代码已经拆掉。
+要接 Bison 的，用 [`with-bison`](https://github.com/Billtranscend/Priestess-QQbot/tree/with-bison) 这个标签，怎么接写在那里的部署说明里。那个版本不再更新。
 
 ## 常见问题
 

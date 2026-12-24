@@ -1,13 +1,11 @@
 """本部署的 /skl帮助 图片，由 help.html 生成。
 
-help.html 用注释把只适用于部分部署的内容括起来：
+help.html 里有两处在这里填：
 
-    <!--bison-->...<!--/bison-->  只在机器人旁边运行着 nonebot-bison 时（HELP_BISON=true）：
-                                  它的订阅指令不属于本项目。本机的插件自己管订阅时（own_rows），
-                                  换成那个插件给的几行
+    BOT_NAME          机器人的名字（HELP_BOT_NAME，默认“机器人”）
+    <!--own_rows-->   本机的插件给的几行指令（own_rows），它们不属于本项目；没有就什么都不加
 
-机器人的名字写作 BOT_NAME（HELP_BOT_NAME，默认“机器人”）。只要生成的页面与上次渲染时的不同，
-就会重新渲染图片，所以改 help.html 或换机器人都不需要手动操作。
+只要生成的页面与上次渲染时的不同，就会重新渲染图片，所以改 help.html 或换机器人都不需要手动操作。
 
 这里不导入 NoneBot：deploy/render_skl_help.py 会单独加载这个文件。
 """
@@ -17,9 +15,7 @@ from __future__ import annotations
 import hashlib
 import html as markup
 import os
-import re
 import threading
-from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -32,37 +28,27 @@ STAMP = OUT_DIR / "help.sha256"
 VERSION = "1"  # 渲染方式改变时加一，让每个部署都重新渲染
 DEFAULT_NAME = "机器人"
 
-# 本机的插件可以换掉它：给出它在这个群（None 是所有群共用的帮助图）管订阅用的几行表格，不归它管时是空的
-own_rows: Callable[[int | None], str] = lambda group_id: ""
+own_rows = ""  # 本机的插件可以换掉它：它的指令，写成「其他」那张表里的几行
 
 _rendering = threading.Lock()
 
 
-def _flag(value: Any) -> bool:
-    return value is True or str(value).strip().lower() in {"1", "true", "yes", "on"}
+def settings(config: Any) -> dict[str, str]:
+    """决定页面内容的设置：机器人的名字从 NoneBot 配置（.env）读取，加上本机的插件给的几行。"""
+    return {"name": str(getattr(config, "help_bot_name", "") or "").strip() or DEFAULT_NAME, "rows": own_rows}
 
 
-def settings(config: Any, group_id: int | None = None) -> dict[str, Any]:
-    """决定页面内容的设置，从 NoneBot 配置（.env）读取；group_id 是问的人所在的群，帮助图各群共用一张，不写。"""
-    return {
-        "bison": _flag(getattr(config, "help_bison", False)),
-        "name": str(getattr(config, "help_bot_name", "") or "").strip() or DEFAULT_NAME,
-        "rows": own_rows(group_id),
-    }
+def page(*, name: str, rows: str = "") -> str:
+    """填好机器人名字、本机的几行和主题字体的 help.html。"""
+    return _page(SOURCE, SOURCE.stat().st_mtime_ns, name, rows)
 
 
-def page(*, name: str, bison: bool = False, rows: str = "") -> str:
-    """只保留本部署适用部分的 help.html，并填入机器人名字和主题字体。rows 不空时代替 Bison 的那几行。"""
-    return _page(SOURCE, SOURCE.stat().st_mtime_ns, name, bison, rows)
-
-
-@lru_cache(maxsize=2)  # 各群的订阅可能有两种管法
-def _page(source: Path, changed: int, name: str, bison: bool, rows: str) -> str:
+@lru_cache(maxsize=1)
+def _page(source: Path, changed: int, name: str, rows: str) -> str:
     # 用到时再取：不依赖插件的加载顺序
     from plugins import ef_theme
 
-    html = source.read_text("utf-8")
-    html = re.sub(r"<!--bison-->(.*?)<!--/bison-->", lambda part: rows or (part[1] if bison else ""), html, flags=re.S)
+    html = source.read_text("utf-8").replace("<!--own_rows-->", rows)
     # 字体 URL 是本检出目录下的 file:// 路径，所以在这里填入，而不是写死在文件里
     return html.replace("BOT_NAME", markup.escape(name)).replace("/*EF_FONTS*/", ef_theme.fonts_css())
 

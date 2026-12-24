@@ -24,10 +24,9 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  nonebot-adapter-qq  -->  pl
 
 插件都是按 OneBot v11 写的。`plugins/official_bridge` 把官方平台的事件转成 OneBot v11 事件交给插件，
 再把插件调用的 OneBot 接口换成平台的接口，插件不用知道自己跑在官方机器人上。
-桥接层还能替其他 OneBot v11 程序连官方机器人，我用它接 [nonebot-bison](https://github.com/MountainDash/nonebot-bison)，见 `relay.py`。
 桥接层各文件的分工写在 `official_bridge/__init__.py` 开头。
 
-`bot.py` 注册官方适配器，加载桥接层，所以 `QQ_BOTS` 必须设置。它还注册 OneBot v11 适配器：插件和桥接层的机器人都按它写，`relay.py` 也用它。
+`bot.py` 注册官方适配器，加载桥接层，所以 `QQ_BOTS` 必须设置。它还注册 OneBot v11 适配器：插件和桥接层的机器人都按它写。
 机器人只往外连，不开端口；事件循环是 uvloop，由 `bot.py` 自己跑，用哪个 NoneBot 驱动也写在那里。
 
 插件里和桥接层打交道的地方不多：
@@ -36,7 +35,6 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  nonebot-adapter-qq  -->  pl
   按钮菜单和带 `recall_text` 的文字菜单的撤回也在这里。
 - 少数插件用 `sys.modules` 查找桥接层，从不直接导入它：`skland_away` 问谁还在场，`skland_health` 和 `skland_bind_sign` 封禁成员，
   以及 `endfield_guide` 收集战绩和配装时，一个人绑着几个号只算一次，记在官方机器人认的那个号下。
-- `plugins/skl_help/help.html` 里用注释标出只在某种情况下出现的内容，见 [修改帮助图](#修改帮助图)。
 
 ## 目录结构
 
@@ -135,13 +133,14 @@ Python 也只在 3.12 上跑过：`bot.py` 的垃圾回收阈值是按它调的�
 
 ## 修改帮助图
 
-帮助图来自 `plugins/skl_help/help.html`。只在某种情况下出现的内容用注释包起来，生成时按配置保留或去掉：
+帮助图来自 `plugins/skl_help/help.html`。生成时有两处会换掉：
 
-| 标记 | 保留的条件 |
+| 标记 | 换成什么 |
 |---|---|
-| `<!--bison-->…<!--/bison-->` | `HELP_BISON=true`。Bison 的指令不属于这个项目，没装 Bison 时不应该出现 |
+| `BOT_NAME` | `.env` 的 `HELP_BOT_NAME`，默认「机器人」 |
+| `<!--own_rows-->` | 你自己写的插件要列在图里的几行（`skl_help/render.py` 的 `own_rows`），没有就什么都不加 |
 
-文中的 `BOT_NAME` 会换成 `.env` 的 `HELP_BOT_NAME`，默认「机器人」。机器人启动时比较这次生成的页面和上次的是否一样，
+机器人启动时比较这次生成的页面和上次的是否一样，
 不一样才重新出图，所以改完重启就行。
 
 只改了 `help.html` 时，可以不重启，用运行机器人的那个用户运行 `.venv/bin/python deploy/render_skl_help.py` 马上生成。

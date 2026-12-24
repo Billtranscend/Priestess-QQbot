@@ -14,8 +14,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 from loguru import logger
 from nonebot import on_command, on_notice
 from nonebot.adapters import Bot, Event
@@ -38,7 +36,7 @@ SUGGESTED = ["/skl绑定", f"/{GACHA_COMMAND}", "/帮助"]
 WELCOME = "欢迎使用！先发送 /skl绑定 扫码绑定森空岛账号，之后就能查抽卡记录、看角色卡、每晚自动签到。下面三个指令可以直接点，在输入框输入 / 能看到更多。"
 GACHA_GAMES = [("明日方舟：终末地", "/zmd抽卡记录"), ("明日方舟", "/mrfz抽卡记录")]
 PUSHES = ["活动通知", "资料库更新通知"]  # 要群主打开主动发言才发得出来的
-own_pushes: Callable[[int], list[str]] = lambda group_id: []  # 本机的插件可以换掉它：它在这个群还有哪些这样的推送
+own_pushes: list[str] = []  # 本机的插件可以换掉它：它还有哪些这样的推送
 # 两项设置用的是 QQ 显示给群主的名称。
 GROUP_WELCOME = (
     "我可以查抽卡记录、看角色卡、每晚自动签到森空岛、看活动日历。@我 再发指令就能用，下面两个按钮可以直接点。",
@@ -68,7 +66,7 @@ async def greet_newcomer(event: FriendAddNoticeEvent) -> None:
 
 @greet.handle()
 async def greet_group(bot: Bot, event: GroupIncreaseNoticeEvent) -> None:
-    said = "\n".join(GROUP_WELCOME).format(pushes="、".join([*PUSHES, *own_pushes(event.group_id)]))
+    said = "\n".join(GROUP_WELCOME).format(pushes="、".join([*PUSHES, *own_pushes]))
     # 无文字兜底：按钮被拒时下面自己发同样的文字，而且发不出就算了（进群时说的话不是回答指令）
     if await send_buttons(said, [GROUP_SUGGESTED]):
         return

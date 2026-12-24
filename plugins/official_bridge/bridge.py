@@ -90,70 +90,6 @@ MEMBERS_BACKOFF = 60.0  # 平台说请求太频繁（429）时，全机器人暂
 MEMBERS_BACKOFF_MAX = 600.0
 MEMBERS_DAILY_AFTER = 15 * 3600  # 距上次读完这么久的群，每小时那一轮就再读：留出轮询和一次失败后等 6 小时，一天至少一次
 MEMBER_IDS_SEEN = "member_ids_seen"  # meta：平台名单上出现过在那个群发过言的人（名单和事件用的是同一套编号）
-STITCH_GAP = 16  # 拼成一张图的两页之间的间隔像素
-FORWARD_WORDS_MAX = 2000  # 合并转发卡片的文字页合成一条消息时，每条消息的字数上限
-FORWARD_LINE_MAX = 80  # 这么短的文字页写成一行，跟在它的标题后面
-STITCH_MAX_BYTES = 8 * 1024 * 1024  # 拼好的图存成 PNG 超过这个大小时改存 JPEG
-
-
-def page_of_words(name: str, text: str) -> str:
-    """合并转发卡片里只有文字的一页，按它在卡片之外读起来的样子给出。
-
-    卡片里每一页都挂在自己的名字下面，这个名字往往是区分各页的唯一线索（这是谁的结果），所以把它
-    放在文字前面。
-    """
-    text = text.strip()
-    if "\n" in text and len(text) <= FORWARD_LINE_MAX:
-        text = " ".join(line.strip() for line in text.split("\n") if line.strip())
-    if not name:
-        return text
-    return f"{name}\n{text}\n" if "\n" in text else f"{name}：{text}"
-
-
-def gathered(pages: list[str], limit: int = FORWARD_WORDS_MAX) -> list[str]:
-    """把文字页合成尽量少的消息，每条不超过 `limit` 个字；不会把一页拆开。"""
-    out: list[str] = []
-    for page in pages:
-        if out and len(out[-1]) + 1 + len(page) <= limit:
-            out[-1] += "\n" + page
-        else:
-            out.append(page)
-    return [text.strip() for text in out if text.strip()]
-
-
-def stitch(pictures: list[bytes], max_height: int) -> list[bytes]:
-    """把图片上下拼接，在高度允许的范围内拼成尽量少的长图（阻塞操作：放到线程里跑）。"""
-    from io import BytesIO
-
-    from PIL import Image
-
-    pages = [Image.open(BytesIO(blob)).convert("RGB") for blob in pictures]
-    stacks: list[list[int]] = []
-    for index, page in enumerate(pages):
-        height = sum(pages[i].height + STITCH_GAP for i in stacks[-1]) + page.height if stacks else 0
-        if stacks and height <= max_height:
-            stacks[-1].append(index)
-        else:
-            stacks.append([index])
-    out: list[bytes] = []
-    for stack in stacks:
-        if len(stack) == 1:
-            out.append(pictures[stack[0]])  # 原样
-            continue
-        width = max(pages[i].width for i in stack)
-        canvas = Image.new("RGB", (width, sum(pages[i].height for i in stack) + STITCH_GAP * (len(stack) - 1)), pages[stack[0]].getpixel((0, 0)))
-        top = 0
-        for i in stack:
-            canvas.paste(pages[i], ((width - pages[i].width) // 2, top))
-            top += pages[i].height + STITCH_GAP
-        buffer = BytesIO()
-        canvas.save(buffer, "PNG")
-        if buffer.tell() > STITCH_MAX_BYTES:
-            buffer = BytesIO()
-            canvas.save(buffer, "JPEG", quality=88)
-        out.append(buffer.getvalue())
-    return out
-
 _URL = re.compile(r"https?://[^\s]+|(?<![\w@])(?:[\w-]+\.)+[a-z]{2,}(?:/[^\s]*)?", re.I)
 
 # 群里真正的 @（能点、有提醒）只在 markdown 消息里有效；文字消息和图片消息里平台都原样显示标记。
@@ -203,13 +139,9 @@ def _plugin_extra(flag: str, default: bool) -> bool:
     return bool((meta.extra if meta is not None else {}).get(flag, default))
 
 
-from_relay: contextvars.ContextVar[bool] = contextvars.ContextVar("official_bridge_from_relay", default=False)  # 正在执行另一个程序（Bison）发来的调用
-
-
 def _names_asker() -> bool:
-    """插件可以在元数据里写 extra={"mention_asker": False}：它回答指令时不点名提问的成员。
-    另一个程序（Bison）发的一律不点名：它的推送和成员刚发的消息无关；它自己写了 @ 或回复的照发。"""
-    return not from_relay.get() and _plugin_extra("mention_asker", True)
+    """插件可以在元数据里写 extra={"mention_asker": False}：它回答指令时不点名提问的成员。"""
+    return _plugin_extra("mention_asker", True)
 
 
 def _quotes_question() -> bool:
@@ -232,38 +164,6 @@ def with_mentions(text: str, mentions: dict[str, str]) -> str:
     return "".join(out + [markdown_escaped(text[last:])])
 
 
-
-def as_message(value: Any) -> Message:
-    """调用方传进来的各种形式的 OneBot 消息：文字、消息段，或它们的 dict 形式。"""
-    if isinstance(value, Message):
-        return value
-    if isinstance(value, (MessageSegment, str)):
-        return Message(value)
-    if isinstance(value, Mapping):
-        value = (value,)
-    out = Message()
-    for item in value or []:
-        if isinstance(item, Mapping):
-            out.append(MessageSegment(str(item.get("type")), dict(item.get("data") or {})))
-        else:
-            out += as_message(item)
-    return out
-
-
-def lone_pictures(messages: Any) -> list[MessageSegment] | None:
-    """每一页都恰好是一张图片（空白文字不算）的合并转发卡片，至少两页：返回这些图片消息段；其他卡片返回 None。"""
-    pictures: list[MessageSegment] = []
-    for node in as_message(messages):
-        content = node.data.get("content") if node.type == "node" else None
-        if content is None:
-            return None
-        parts = [seg for seg in as_message(content) if not (seg.type == "text" and not str(seg.data.get("text", "")).strip())]
-        if len(parts) != 1 or parts[0].type != "image":
-            return None
-        pictures.append(parts[0])
-    return pictures if len(pictures) > 1 else None
-
-
 _current: contextvars.ContextVar["Inbound | None"] = contextvars.ContextVar("official_bridge_inbound", default=None)
 
 
@@ -282,10 +182,6 @@ def remember_author(message_id: str, data: Mapping[str, Any]) -> None:
         AUTHOR_EXTRAS.popitem(last=False)
 
 
-class CardBuildError(Exception):
-    """本地构造卡片失败，尚未调用平台，可以安全回退文字。"""
-
-
 class _Muted(ActionFailed):
     """对外报 OneBot 拒收码，内部也要能按平台错误码阻止改写消息后再发。"""
 
@@ -301,8 +197,7 @@ class _Muted(ActionFailed):
 def without_trailing_space(message: Message) -> Message:
     """去掉最后一个词后面空白的消息。
 
-    按钮发出的指令后面，平台会带一个空格。在这里统一去掉，插件和转发的另一端（relay.py）收到的就是指令本身，
-    不用各自处理。
+    按钮发出的指令后面，平台会带一个空格。在这里统一去掉，插件收到的就是指令本身，不用各自处理。
     """
     if message and message[-1].type == "text":
         text = str(message[-1].data.get("text", "")).rstrip()
@@ -519,7 +414,7 @@ class Bridge:
         self.self_id = int(self_id)
         self.mention_markup = mention_markup
         self._waiting_mentions: dict[tuple[str, str], tuple[str, asyncio.Task]] = {}  # (群, 成员) -> 图片里没 @ 上的他，等着交给他的下一条按钮消息
-        self._sending: dict[str, int] = {}  # 群 -> 正在发往这个群的消息（含合并转发的整组）有几处：补发的 @ 等它们发完
+        self._sending: dict[str, int] = {}  # 群 -> 正在发往这个群的消息有几处：补发的 @ 等它们发完
         self._addressed: deque[int] = deque(maxlen=500)  # 已经点过名的指令消息：同一次回复只 @ 一次
         self.members_authoritative = members_authoritative
         self.ledger = Ledger()
@@ -541,7 +436,6 @@ class Bridge:
         self._state_next_at = 0.0  # time.monotonic() 到这个时刻之前不问 bot_state（全机器人共用）
         # 正在读成员名单的群 -> 每次读一组（读期间发言、进群的人，读期间发言、进群、退群的人，读期间进群、退群的人）
         self._reading: dict[str, list[tuple[set[str], set[str], set[str]]]] = {}
-        self.stitch_height = 0  # 合并转发卡片的各页拼成不超过这个高度的图（0：每页单独发）
         self._unprompted: dict[tuple[str, str], deque[float]] = {}
         self._next_trim = 0.0
 
@@ -786,8 +680,8 @@ class Bridge:
             return GroupDecreaseNoticeEvent(**common, notice_type="group_decrease", sub_type="kick_me"), None
 
         if isinstance(event, (qe.GroupMemberAddEvent, qe.GroupMemberRemoveEvent)):
-            # 群成员进群、退群（intent GROUP_MEMBER_EVENT）：只维护编号映射表里的成员和退群记录，不生成 OneBot 通知，
-            # 也不转给中继。日志只写群号。
+            # 群成员进群、退群（intent GROUP_MEMBER_EVENT）：只维护编号映射表里的成员和退群记录，不生成 OneBot 通知。
+            # 日志只写群号。
             removed = isinstance(event, qe.GroupMemberRemoveEvent)
             # 先于任何写库。没写是谁的也记一笔：正在读的名单变了
             self._present(event.group_openid, event.member_openid, left=removed, moved=True)
@@ -976,9 +870,6 @@ class Bridge:
                 part = parts[-1]
                 part.file_type = {"image": 1, "video": 2, "record": 3, "file": 4}[kind]
                 part.data, part.url, part.name = blob, url, str(data.get("name") or "")
-            elif kind == "share":  # 分享卡片官方没有：写成标题和网址
-                words = [str(data.get(k) or "").strip() for k in ("title", "url")]
-                parts[-1].text += "\n".join(w for w in words if w)
             elif kind not in ("face",):
                 logger.debug(f"official bridge: segment {kind} has no official counterpart, dropped")
         out: list[Part] = []
@@ -1415,7 +1306,7 @@ class Bridge:
         return str(result.id or ""), ref
 
     async def send(self, kind: str, openid: str, message: Any) -> int:
-        message = as_message(message)
+        message = Message(message)
         parts = self._split(message, openid if kind == GROUP else None)
         if not parts:
             raise ActionFailed(status="failed", retcode=1200, msg="nothing to send", wording="消息为空")
@@ -1464,7 +1355,7 @@ class Bridge:
 
     async def _mention_alone(self, openid: str, member: str, asked: str = "") -> None:
         await asyncio.sleep(MENTION_WAIT)
-        # 这个群还有消息在发（多页图片的下一张还在上传、整组合并转发还没发完）：等它们都发完，再等 MENTION_WAIT，
+        # 这个群还有消息在发（多页图片的下一张还在上传）：等它们都发完，再等 MENTION_WAIT，
         # 让紧跟着的按钮消息有时间把 @ 带走；@ 因此落在最后。为在发的消息最多等 MENTION_HOLD_MAX 秒。
         # 同一成员后面又有带他 @ 的图时，会重新计时并取消这一次。等的期间仍登记在 _waiting_mentions 里，按钮消息随时可以带走它。
         hold_until = time.monotonic() + MENTION_HOLD_MAX
@@ -1495,23 +1386,18 @@ class Bridge:
         每个按钮是（按钮上的字，指令），第三项为 False 时只填入输入框。最多五排，每排五个。机器人不允许发送时，
         抛出平台的应答（自定义按钮权限是逐个机器人单独开通的）。
         """
-        try:
-            keyboard = MessageKeyboard(content=InlineKeyboard(rows=[
-                InlineKeyboardRow(buttons=[
-                    Button(
-                        id=f"{r}-{c}",
-                        render_data=RenderData(label=label, visited_label=label, style=1),
-                        action=Action(type=2, permission=Permission(type=2), data=command,
-                                      enter=enter[0] if enter else True, unsupport_tips=f"请手动发送：{command}"),
-                    )
-                    for c, (label, command, *enter) in enumerate(row[:5])
-                ])
-                for r, row in enumerate(rows[:5])
-            ]))
-        except MatcherException:
-            raise
-        except Exception as e:
-            raise CardBuildError from e
+        keyboard = MessageKeyboard(content=InlineKeyboard(rows=[
+            InlineKeyboardRow(buttons=[
+                Button(
+                    id=f"{r}-{c}",
+                    render_data=RenderData(label=label, visited_label=label, style=1),
+                    action=Action(type=2, permission=Permission(type=2), data=command,
+                                  enter=enter[0] if enter else True, unsupport_tips=f"请手动发送：{command}"),
+                )
+                for c, (label, command, *enter) in enumerate(row[:5])
+            ])
+            for r, row in enumerate(rows[:5])
+        ]))
         post = self._post_group_message if kind == GROUP else self.qq.post_c2c_messages
         target = {"group_openid": openid} if kind == GROUP else {"openid": openid}
         inbound = self._pick_inbound(kind, openid)
@@ -1531,10 +1417,7 @@ class Bridge:
             if (member := self.idmap.user_openid(asker)) is not None:
                 text = f"{mention_tag(member)} {text}"
         try:
-            try:
-                markdown = MessageMarkdown(content=text)
-            except (TypeError, ValueError) as e:
-                raise CardBuildError from e
+            markdown = MessageMarkdown(content=text)
             result = await post(**target, msg_type=2, markdown=markdown, keyboard=keyboard, **attached)
         except Exception:
             if waiting is not None:
@@ -1683,9 +1566,6 @@ class Bridge:
         return await self.api_send_group_msg(group_id=group_id, message=message)
 
     async def api_send_group_msg(self, group_id: Any, message: Any, **_: Any) -> dict:
-        message = as_message(message)
-        if any(seg.type == "node" for seg in message):
-            return await self.api_send_group_forward_msg(group_id=group_id, messages=list(message))
         return {"message_id": await self.send(GROUP, self._group(group_id), message)}
 
     async def api_send_card(self, text: Any = "", rows: Any = None, group_id: Any = None, user_id: Any = None, mention: Any = None, **_: Any) -> dict:
@@ -1722,99 +1602,7 @@ class Bridge:
         return {"message_id": self._note_own(C2C, openid, await self.send_hints(openid, words, wanted), words)}
 
     async def api_send_private_msg(self, user_id: Any, message: Any, **_: Any) -> dict:
-        message = as_message(message)
-        if any(seg.type == "node" for seg in message):
-            return await self.api_send_private_forward_msg(user_id=user_id, messages=list(message))
         return {"message_id": await self.send(C2C, self._user(user_id), message)}
-
-    async def _forward(self, kind: str, openid: str, messages: Any) -> dict:
-        """官方一侧没有合并转发卡片：它的各页依次发出（见 _forward_pages）。整组发完之前都算在发，补发的 @ 落在最后一页之后。"""
-        self._sending_more(kind, openid)
-        try:
-            return await self._forward_pages(kind, openid, messages)
-        finally:
-            self._sending_less(kind, openid)
-
-    async def _forward_pages(self, kind: str, openid: str, messages: Any) -> dict:
-        """官方一侧没有合并转发卡片：它的各页依次发出。
-
-        每页只有一张图的卡片这样发会刷屏（而且每条消息最多带一张图），所以把这些图在 stitch_height
-        允许的范围内拼成尽量少的长图。
-
-        文字页则根本不逐页发：这样的卡片就是一个列表（给全体成员签到的结果有 194 页，就是 194 条消息）。它们一起发出，每页跟在它原来所挂的名字后面，按长度合成尽量少的消息。
-        """
-        first: int | None = None
-        words: list[str] = []  # 前后相连、等着一起发出的文字页
-        own_name = (getattr(getattr(self.qq, "self_info", None), "username", None) or "").strip()
-
-        async def say_words() -> None:
-            nonlocal first
-            for text in gathered(words):
-                sent = await self.send(kind, openid, Message(MessageSegment.text(text)))
-                first = first or sent
-            words.clear()
-
-        pictures = self._lone_pictures(messages) if self.stitch_height else None
-        if pictures:
-            try:
-                joined = await asyncio.to_thread(stitch, pictures, self.stitch_height)
-            except Exception as e:
-                logger.warning(f"official bridge: pages not joined into one picture ({type(e).__name__}: {e}); sent one by one")
-                joined = pictures
-            if len(joined) < len(pictures):
-                for blob in joined:
-                    sent = await self.send(kind, openid, Message(MessageSegment.image(blob)))
-                    first = first or sent
-                return {"message_id": first, "forward_id": "", "res_id": ""}
-        for node in as_message(messages):
-            if node.type != "node":
-                continue
-            data = node.data
-            content = data.get("content")
-            if content is None:
-                continue
-            content = as_message(content)
-            nested = [seg for seg in content if seg.type == "node"]
-            if not nested and all(seg.type == "text" for seg in content):
-                name = str(data.get("nickname") or data.get("name") or "").strip()
-                page = page_of_words("" if name == own_name else name, "".join(str(seg.data.get("text", "")) for seg in content))
-                if page:
-                    words.append(page)
-                continue
-            await say_words()
-            if nested:
-                sent = (await self._forward(kind, openid, nested))["message_id"]
-            else:
-                sent = await self.send(kind, openid, content)
-            first = first or sent
-        await say_words()
-        if first is None:
-            raise ActionFailed(status="failed", retcode=1200, msg="empty forward", wording="消息为空")
-        return {"message_id": first, "forward_id": "", "res_id": ""}
-
-    def _lone_pictures(self, messages: Any) -> list[bytes] | None:
-        """每一页都恰好是一张这里存着的图片的卡片，返回这些图片；其他卡片（或图片只有网址的）返回 None。"""
-        pictures: list[bytes] = []
-        for seg in lone_pictures(messages) or []:
-            try:
-                blob, _ = self._read_file(seg.data.get("file") or seg.data.get("url"))
-            except ActionFailed:
-                return None
-            if blob is None:
-                return None
-            pictures.append(blob)
-        return pictures or None
-
-    async def api_send_group_forward_msg(self, group_id: Any, messages: Any = None, **_: Any) -> dict:
-        return await self._forward(GROUP, self._group(group_id), messages)
-
-    async def api_send_private_forward_msg(self, user_id: Any, messages: Any = None, **_: Any) -> dict:
-        return await self._forward(C2C, self._user(user_id), messages)
-
-    async def api_send_forward_msg(self, messages: Any = None, message_type: str | None = None, group_id: Any = None, user_id: Any = None, **_: Any) -> dict:
-        if message_type == "private" or (message_type is None and not group_id):
-            return await self.api_send_private_forward_msg(user_id=user_id, messages=messages)
-        return await self.api_send_group_forward_msg(group_id=group_id, messages=messages)
 
     async def api_delete_msg(self, message_id: Any, **_: Any) -> None:
         record = self.ledger.get(int(message_id))
@@ -1852,10 +1640,6 @@ class Bridge:
         except Exception:
             pass
         return {"user_id": self.self_id, "nickname": name or next(iter(self.bot.config.nickname), "") or str(self.self_id)}
-
-    async def api_get_stranger_info(self, user_id: Any, **_: Any) -> dict:
-        row = self.idmap.user(int(user_id))
-        return {"user_id": int(user_id), "nickname": (row["nickname"] if row else "") or str(user_id), "sex": "unknown", "age": 0}
 
     async def api_get_friend_list(self, **_: Any) -> list[dict]:
         return [{"user_id": row["uid"], "nickname": row["nickname"] or str(row["uid"]), "remark": ""} for row in self.idmap.friends()]
@@ -2319,33 +2103,3 @@ class Bridge:
         # 照旧算他们，两者口径一致。
         gone = self.idmap.departed_uids(group_openid)
         return [member for member in self._members_known(gid, group_openid) if member["user_id"] not in gone]
-
-    async def _upload_file(self, kind: str, openid: str, file: Any, name: str | None) -> None:
-        blob, url = self._read_file(file)
-        await self._post(kind, openid, Part(file_type=4, data=blob, url=url, name=name or "file"))
-
-    async def api_upload_group_file(self, group_id: Any, file: Any, name: str | None = None, **_: Any) -> None:
-        await self._upload_file(GROUP, self._group(group_id), file, name)
-
-    async def api_upload_private_file(self, user_id: Any, file: Any, name: str | None = None, **_: Any) -> None:
-        await self._upload_file(C2C, self._user(user_id), file, name)
-
-    async def api_get_version_info(self, **_: Any) -> dict:
-        # 这里应答其扩展接口的客户端名称（消息表情回应，空操作）。
-        return {"app_name": "NapCat.Onebot", "app_version": "official-bridge", "protocol_version": "v11"}
-
-    async def api_get_status(self, **_: Any) -> dict:
-        return {"online": True, "good": True}
-
-    async def api_can_send_image(self, **_: Any) -> dict:
-        return {"yes": True}
-
-    async def api_can_send_record(self, **_: Any) -> dict:
-        return {"yes": True}
-
-    # 官方一侧没有这些概念的操作；回答“完成”让调用方不再报错。
-    async def _noop(self, **_: Any) -> None:
-        return None
-
-    api_set_msg_emoji_like = api_set_group_reaction = api_set_reaction = _noop
-    api_set_group_add_request = api_set_friend_add_request = _noop

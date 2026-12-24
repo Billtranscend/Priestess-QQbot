@@ -14,7 +14,6 @@ import nonebot_plugin_localstore as store  # noqa: E402
 
 from .bridge import Bridge  # noqa: E402
 from .idmap import IdMap  # noqa: E402
-from .relay import Relay  # noqa: E402
 
 try:
     from ..strict_command import strict  # noqa: E402
@@ -22,11 +21,9 @@ except ImportError:  # 单独加载时
     strict = None
 
 class Config(BaseModel):
-    official_bridge_onebot_clients: list[dict] = []
     official_bridge_self_id: str | None = None
     official_bridge_mention_markup: bool = False
     official_bridge_members_authoritative: bool = False
-    official_bridge_forward_stitch_height: int = 0  # 合并转发卡片的各页图片拼成不超过这个高度的长图；0：逐页发送
 
 
 config = get_plugin_config(Config)
@@ -76,5 +73,3 @@ def block_user(user_id: int | str) -> None:
 
 online: set[str] = set()  # 当前连着的官方机器人（AppID）
 background: set[asyncio.Task] = set()  # 运行中的任务放在这里，免得被垃圾回收
-
-relay = Relay(config.official_bridge_onebot_clients, lambda: next((b for q, b in bridges.items() if q in online), None))

@@ -12,7 +12,6 @@ from __future__ import annotations
 import html as markup
 import re
 from dataclasses import dataclass, field
-from functools import lru_cache
 
 MENU_COMMAND = "/帮助"
 PICTURE = "完整帮助图"  # 按钮的文字；也是让指令发送图片的参数
@@ -130,12 +129,8 @@ HELP_COMMANDS = {MENU_COMMAND, "/skl帮助", "/help"}
 BARE_ANSWERS = {"/导入小黑盒", "/公招"}  # 要带参数，但不带参数发送时会回复用法：按钮发不带参数的指令
 
 
-@lru_cache(maxsize=512)
 def _bare(command: str) -> str:
-    """按钮自带 @，无参数指令去掉开头的称呼，BARE_ANSWERS 里的指令省略参数。"""
-    mentioned = re.fullmatch(r"@\S+\s+(/\S+)", command)
-    if mentioned:
-        return mentioned.group(1)
+    """BARE_ANSWERS 里的指令去掉要自己填的参数，其余原样。"""
     head = command.split(" ", 1)[0]
     return head if head in BARE_ANSWERS else command
 
