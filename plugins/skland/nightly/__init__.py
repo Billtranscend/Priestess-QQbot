@@ -1,0 +1,54 @@
+"""每晚签到：23:30 起先续 token，00:05 一轮签完两款游戏，按批读取账号，每个账号刷了凭证就单独保存。
+
+/全体签到 也用这一轮；成员自己的 /zmd签到、绑定之后的那次用 sign_account。超级用户自己的账号在 00:05 那轮
+说登录已过期时私聊告诉他一次，重新签上之前不再说。
+
+    accounts.py   要处理哪些账号，读凭证和角色，存回刷新过的凭证
+    workers.py    账号分给各个出口，每个出口的限速器和队列
+    signing.py    签一个账号
+    rounds.py     一整轮，和出错的重签一遍
+    notices.py    私聊超级用户的几句话
+    warming.py    零点前的预刷新
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from loguru import logger
+
+from priestess.app import on_start, scheduler
+
+from ..services import sign
+from ..services.sign import BEIJING
+from .rounds import SIGN_GAMES as SIGN_GAMES
+from .rounds import SignRound as SignRound
+from .rounds import run_daily_sign as run_daily_sign
+from .signing import sign_account as sign_account
+from .warming import warm_tokens as warm_tokens
+
+SIGN_AT = (0, 5)
+CATCH_UP_AFTER = 60  # 启动后多少秒补签，等机器人先连上 QQ
+WARM_AT = (23, 30)
+
+scheduler.add_job(run_daily_sign, "cron", kwargs={"tell": True}, hour=SIGN_AT[0], minute=SIGN_AT[1], timezone="Asia/Shanghai",
+                  id="skland_nightly_sign", misfire_grace_time=1800, replace_existing=True)
+scheduler.add_job(warm_tokens, "cron", hour=WARM_AT[0], minute=WARM_AT[1], timezone="Asia/Shanghai",
+                  id="skland_token_warmup", misfire_grace_time=300, replace_existing=True)
+
+
+def _sign_missed(now: datetime) -> bool:
+    """今天该签的那一轮没有写完结果：到点时机器人没在运行，或签到中途停了。"""
+    due = now.astimezone(BEIJING).replace(hour=SIGN_AT[0], minute=SIGN_AT[1], second=0, microsecond=0)
+    results = [sign.results_file(game) for game in SIGN_GAMES]
+    return now >= due and any(not path.exists() or path.stat().st_mtime < due.timestamp() for path in results)
+
+
+@on_start
+async def _catch_up_sign() -> None:
+    """定时任务只记在内存里，错过了不会自己补。已经签上的角色再签一次没有影响。"""
+    now = datetime.now(BEIJING)
+    if _sign_missed(now):
+        logger.warning("Nightly sign-in: today's round is missing or unfinished, starting it now")
+        scheduler.add_job(run_daily_sign, "date", kwargs={"tell": True}, run_date=now + timedelta(seconds=CATCH_UP_AFTER),
+                          id="skland_sign_catch_up", replace_existing=True)

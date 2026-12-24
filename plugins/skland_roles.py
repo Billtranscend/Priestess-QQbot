@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from plugins.skland.db_handler import get_default_character, get_user_characters, set_default_character
 from plugins.skland.model import Character, CharacterDefault, SkUser
-from plugins.skland.services.accounts import managing
+from plugins.skland.services.accounts import GAME_NAMES, managing
 
 
 def default_roles(app_code: str = "endfield"):
@@ -84,3 +84,28 @@ async def switch_default(session, owner_id: int, character_id: int, app_code: st
         await session.rollback()
         return False
     return True
+
+
+async def ensure_defaults(session, owner_ids: list[int] | None = None) -> int:
+    """给每个成员在其有角色的每个游戏里设一个默认角色；返回设置了多少个。
+
+    绑定时只给还没有默认角色的游戏选一个。默认角色随角色一起消失时（上面被移除），成员的指令就会要求他先选一个。
+    一次查出所有还缺默认角色的（成员, 游戏）的候选角色，每组取排在最前的一个。
+    """
+    has_default = select(CharacterDefault.owner_id).where(CharacterDefault.owner_id == SkUser.owner_id, CharacterDefault.app_code == Character.app_code)
+    query = (
+        select(SkUser.owner_id, Character.app_code, Character.id)
+        .select_from(Character)
+        .join(Character.account)
+        .where(Character.app_code.in_(GAME_NAMES), Character.role_id != "", ~has_default.exists())
+        .order_by(SkUser.owner_id, Character.app_code, Character.is_skland_default.desc(), Character.id)
+    )
+    if owner_ids is not None:
+        query = query.where(SkUser.owner_id.in_(owner_ids))
+    fixed: set[tuple[int, str]] = set()
+    for owner_id, app_code, role_id in await session.execute(query):
+        if (owner_id, app_code) not in fixed:
+            fixed.add((owner_id, app_code))
+            session.add(CharacterDefault(owner_id=owner_id, app_code=app_code, character_id=role_id))
+    await session.flush()
+    return len(fixed)

@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 SELF = "@self"  # 群成员里我自己的那一行，记着我在那个群的身份
 
 # 表不能改样子：退回上一个版本时，它还要打得开同一个文件。uid、gid 是桥接发的旧编号，linked 说它是不是真的 QQ 号、群号，
-# 这里都不看（见 _add）。
+# 这里都不看（见 _add）；active 也只是还占着位置：离开的群删掉记录，记着的都是我在的。
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     openid TEXT PRIMARY KEY,
@@ -104,6 +104,8 @@ class People:
         self._db.executescript(_SCHEMA)
         if "muted_at" not in {row["name"] for row in self._db.execute("PRAGMA table_info(groups)")}:
             self._db.execute("ALTER TABLE groups ADD COLUMN muted_at REAL NOT NULL DEFAULT 0")
+        # 很早的版本把离开的群标成停用，记录留着。重新算上，每天查群时平台说没有了再清
+        self._db.execute("UPDATE groups SET active = 1 WHERE active = 0")
 
     def close(self) -> None:
         self._db.close()
@@ -201,16 +203,9 @@ class People:
     # ── 群 ─────────────────────────────────────────────────────
 
     def touch_group(self, group: str) -> None:
-        """在一个群里见到了什么：头一回就记下，记着停用的重新算在用。"""
-        row = self._db.execute("SELECT active FROM groups WHERE openid = ?", (group,)).fetchone()
-        if row is None:
+        """在一个群里见到了什么：头一回就记下。"""
+        if self._db.execute("SELECT 1 FROM groups WHERE openid = ?", (group,)).fetchone() is None:
             self._add("groups", "gid", openid=group)
-        elif not row["active"]:
-            self.set_group_active(group, True)
-
-    def set_group_active(self, group: str, active: bool) -> None:
-        self._db.execute("UPDATE groups SET active = ?, updated_at = ? WHERE openid = ?",
-                         (int(active), time.time(), group))
 
     def note_group(self, group: str, *, name: str) -> None:
         """记下向平台查到的群名；没变就不写。"""
@@ -226,7 +221,7 @@ class People:
 
     def group(self, group: str) -> Group | None:
         """这个群；我不在里面时是 None。"""
-        found = self._groups("AND openid = ?", group)
+        found = self._groups("WHERE openid = ?", group)
         return found[0] if found else None
 
     def groups(self) -> list[Group]:
@@ -239,7 +234,7 @@ class People:
 
     def _groups(self, only: str = "", *values: Any) -> list[Group]:
         """这个类里要用群时从这里取，不调 group 和 groups：桥接在时，IdMap 把那两个名字改成了按编号问。"""
-        rows = self._db.execute(f"SELECT openid, name, muted_at FROM groups WHERE active = 1 {only}", values)
+        rows = self._db.execute(f"SELECT openid, name, muted_at FROM groups {only}", values)
         return [Group(row["openid"], row["name"], bool(row["muted_at"])) for row in rows]
 
     def forget_group(self, group: str) -> bool:
@@ -422,19 +417,19 @@ class People:
     def present(self) -> set[str]:
         """还能证明在场的人：我在的群里见过、没从那个群退掉的，和我的好友。没露过面的看不到：不在这里不等于已经走了。"""
         rows = self._db.execute(
-            "SELECT m.openid FROM members m JOIN groups g ON g.openid = m.group_openid AND g.active = 1 "
+            "SELECT m.openid FROM members m JOIN groups g ON g.openid = m.group_openid "
             f"WHERE m.openid != ? AND {_STILL_IN} UNION SELECT openid FROM users WHERE friend = 1", (SELF,))
         return {person for (person,) in rows}
 
     def last_present(self, ids: Iterable[str]) -> dict[str, float]:
         """这些人最后一次能证明在场是什么时候：现在就在场（口径同 present）的是现在；否则取最晚的一次：
-        发言、退群、加删好友、他在的群没了，或者头一回见到他。没有任何痕迹的不在结果里。"""
+        发言、退群、加删好友、他在的群没了，或者头一回见到他。没有任何痕迹的不在结果里，只记着退过群、从没见过的也不在。"""
         rows = self._db.execute(
             "WITH asked AS (SELECT value FROM json_each(:ids)) SELECT openid, MAX(at) FROM ("
             "SELECT openid, CASE WHEN friend = 1 THEN :now ELSE updated_at END AS at FROM users WHERE openid IN asked "
-            f"UNION ALL SELECT m.openid, CASE WHEN g.active = 1 AND {_STILL_IN} THEN :now ELSE m.last_seen END "
+            f"UNION ALL SELECT m.openid, CASE WHEN g.openid IS NOT NULL AND {_STILL_IN} THEN :now ELSE m.last_seen END "
             "FROM members m LEFT JOIN groups g ON g.openid = m.group_openid WHERE m.openid IN asked "
-            "UNION ALL SELECT openid, left_at FROM departed WHERE openid IN asked"
+            "UNION ALL SELECT openid, left_at FROM departed WHERE openid IN asked AND openid IN (SELECT openid FROM users)"
             ") GROUP BY openid", {"ids": json.dumps([*ids]), "now": time.time()})
         return {person: float(at) for person, at in rows}
 

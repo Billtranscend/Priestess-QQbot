@@ -240,15 +240,16 @@ def _dispatch(event: Event) -> asyncio.Task[None] | None:
     if hasattr(event, "ticket"):
         answers.current.set(event)
     if isinstance(event, Message):
-        bot.outbox.tickets.note(event.sender.id, event.ticket)
         if answers.takes(event):
             return None
         tidy(event)
         if (job := whose(event)) is None:
             return None
         task = asyncio.create_task(run(job, event))
-    else:
+    elif _told[type(event)]:
         task = asyncio.create_task(_tell(event))
+    else:
+        return None
     _running.add(task)
     task.add_done_callback(_running.discard)
     return task

@@ -71,8 +71,8 @@ sudo systemctl start nonebot
 
 | 时间 | 做什么 | 代码在哪 |
 |---|---|---|
-| 00:00 | 查一遍各群的群名，清掉已解散的群 | `official_bridge` |
-| 00:05 | 两款游戏自动签到 | `skland_health` |
+| 00:00 | 查一遍各群的群名，清掉已解散的群 | `group_check` |
+| 00:05 | 两款游戏自动签到 | `skland/nightly` |
 | 00:30 | 两款游戏的抽卡记录自动同步 | `skland_auto_gacha`、`skland_ark_gacha` |
 | 01:08 | 收集高难关卡战绩和成员的配装、持有干员，更新竞速榜、出场率和各种统计 | `endfield_guide` |
 | 01:15 | 两款游戏的欧非榜全员重算 | `skland_gacha_rank` |
@@ -82,7 +82,7 @@ sudo systemctl start nonebot
 | 06:10、18:10 | 续期小黑盒登录，用 `/小黑盒登录` 登录过才运行 | `heybox_import` |
 | 09:00 | 更新明日方舟的数据和终末地卡池表 | `skland_resource_resilience`、`skland_ef_pools` |
 | 10:30 | 卫戍榜统计 | `arknights_garrison` |
-| 23:30 | 签到前先把各账号的森空岛 token 刷新好 | `skland_health`、`skland_exits` |
+| 23:30 | 签到前先把各账号的森空岛 token 刷新好 | `skland/nightly`、`skland_exits` |
 
 每周一 04:00 还会做一次 [账号体检](#账号体检)（`skland_health`）。
 
@@ -192,6 +192,16 @@ sudo systemctl start nonebot
 - 解绑不等于离开机器人：还在同一个群里说话，编号和昵称照样记。
 
 ## 备份
+
+数据库和 `data/` 要用同一次的备份：谁的成绩、谁退出了榜单，`data/` 里按成员编号记，编号在数据库里。
+只恢复数据库的话，启动之前把成员编号往后挪，不然新来的人会分到别人用过的编号，连同他的成绩：
+
+```bash
+# SQLite
+sqlite3 data/nonebot_plugin_orm/db.sqlite3 "INSERT INTO nonebot_plugin_user_user (id, name, created_at) SELECT max(id) + 10000, '-', current_timestamp FROM nonebot_plugin_user_user"
+# PostgreSQL
+sudo -u postgres psql -d priestess -c "SELECT setval(pg_get_serial_sequence('nonebot_plugin_user_user', 'id'), max(id) + 10000) FROM nonebot_plugin_user_user"
+```
 
 仓库里没有自动备份，要自己安排。先停下机器人再拷，或者用数据库自己的备份命令：SQLite 的文件在运行中直接拷可能不完整。
 

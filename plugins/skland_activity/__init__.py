@@ -6,7 +6,7 @@
 - 指令（B）由这里的 run_preprocessor 记下。
 - 一晚读不到状态的人超过 max(BRAKE_MIN, BRAKE_SHARE)，这一晚剩下的都照读（读不到状态的本来就照读）。刹车记在内存里，重启后从头数。
 - 两款游戏的同步同时读到同一个森空岛账号时排队（_accounts），另一个同步刚刷新掉的 cred_token 换成刷新后的（_tokens）。
-上次读的时间：抽卡同步看同步队列最后一次成功的时间，竞速看 echoes.json 里这个人的时间。
+上次读的时间：抽卡同步看同步队列最后一次成功的时间，竞速看保存的成绩里这个人的时间。
 """
 
 from __future__ import annotations
@@ -104,7 +104,8 @@ def boosted(game: str, now: float) -> bool:
 
 
 async def _numbers(session, owner: int) -> list[str]:
-    return [str(n) for n in await session.scalars(select(Bind.platform_id).where(Bind.platform == "QQClient", Bind.bind_id == owner))]
+    """他在绑定表里的每一行，哪个平台的都算：指令按发的时候认出他的那个号记。"""
+    return [str(n) for n in await session.scalars(select(Bind.platform_id).where(Bind.bind_id == owner))]
 
 
 async def _prune_once(session, now: float) -> None:

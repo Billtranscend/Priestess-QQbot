@@ -8,8 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 
 
-def data_dir(name: str) -> Path:
-    """丢了找不回来的东西放这里；没有就建好。"""
+def data_dir(name: str = "") -> Path:
+    """丢了找不回来的东西放这里；没有就建好。不写名字就是装着它们的那个文件夹。"""
     return _made(Path.cwd() / "data" / name)
 
 

@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
-from . import members_file
+from plugins import members_file
 
 CARD_URL = "https://zonai.skland.com/web/v1/game/endfield/card/detail"
 SLOTS = ("bodyEquip", "armEquip", "firstAccessory", "secondAccessory")
@@ -68,12 +68,12 @@ def role_roster(detail: dict) -> dict:
     return {"level": int((detail.get("base") or {}).get("level") or 0), "owned": roster(detail)}
 
 
-def holdings(members: dict, exclude: set[str] = frozenset()) -> tuple[int, dict[str, tuple[int, float]]]:
+def holdings(members: dict, exclude: set[int] = frozenset()) -> tuple[int, dict[str, tuple[int, float]]]:
     """（计入的角色数，干员名 -> （持有它的角色数，这些角色的平均潜能））；空名单是隐藏了名片，不是没有干员的玩家。"""
     rosters = [
         role["owned"]
-        for qq, member in members.items()
-        if qq not in exclude
+        for owner, member in members.items()
+        if owner not in exclude
         for role in (member.get("rosters") or {}).values()
         if role.get("owned") and role.get("level", 0) >= HOLDING_MIN_LEVEL
     ]
@@ -105,7 +105,7 @@ def _set_block(rows: list[tuple], suit: str, out_of: int) -> dict:
     return {"set": suit, "set_count": len(in_set), "n": out_of, "count": count, "pieces": pieces}
 
 
-def aggregate(members: dict, exclude: set[str] = frozenset()) -> dict:
+def aggregate(members: dict, exclude: set[int] = frozenset()) -> dict:
     """对激活了套装效果的配装做统计：{"operators": {name: {n, builds, by_potential}}, "sets": {name: {n, operators}}}。
 
     `builds`：该干员全部 `n` 份配装中最常用的 TOP_SETS 个套装，每个是一个 _set_block。
@@ -114,8 +114,8 @@ def aggregate(members: dict, exclude: set[str] = frozenset()) -> dict:
     """
     rows_of: dict[str, list[tuple]] = {}  # 干员 -> [(潜能, 套装, 配装, 装备)]
     by_set: dict[str, Counter] = {}
-    for qq, member in members.items():
-        if qq in exclude:
+    for owner, member in members.items():
+        if owner in exclude:
             continue
         for name, build in (member.get("chars") or {}).items():
             suits = Counter(e[1] for e in build["equips"] if e and e[1])
@@ -144,14 +144,14 @@ def aggregate(members: dict, exclude: set[str] = frozenset()) -> dict:
     return {"operators": operators, "sets": sets}
 
 
-def wearers(members: dict, names: set[str], exclude: set[str] = frozenset(), top: int = 8) -> dict:
+def wearers(members: dict, names: set[str], exclude: set[int] = frozenset(), top: int = 8) -> dict:
     """至少穿了 `names` 中一件的配装（Lv70+ 干员）：{"n", "operators": [(干员, 穿着的份数, 该干员全部配装数)]}。
 
     用于不属于任何套装的散件，它们不在 aggregate() 的套装统计里。
     """
     wearing, totals = Counter(), Counter()
-    for qq, member in members.items():
-        if qq in exclude:
+    for owner, member in members.items():
+        if owner in exclude:
             continue
         for name, build in (member.get("chars") or {}).items():
             totals[name] += 1
@@ -183,24 +183,24 @@ class BuildStore:
     def save(self, members: dict) -> None:
         members_file.prepare(self.data_file, self.snapshot(members)).replace(self.data_file)
 
-    def forget(self, numbers: set[str]) -> int:
-        """删掉这些号的配装（封禁）；返回删了几个。调用方持有 EchoStore.builds_lock。"""
+    def forget(self, owners: set[int]) -> int:
+        """删掉这些成员的配装（封禁）；返回删了几个。调用方持有 EchoStore.builds_lock。"""
         members = self.load().get("members") or {}
-        gone = [qq for qq in numbers if members.pop(qq, None) is not None]
+        gone = [owner for owner in owners if members.pop(owner, None) is not None]
         if gone:
             self.save(members)
         return len(gone)
 
-    def wearers(self, names: set[str], exclude: set[str] = frozenset()) -> dict:
+    def wearers(self, names: set[str], exclude: set[int] = frozenset()) -> dict:
         return wearers(self.load().get("members") or {}, names, exclude)
 
-    def holdings(self, exclude: set[str] = frozenset()) -> tuple[int, dict[str, tuple[int, float]]]:
+    def holdings(self, exclude: set[int] = frozenset()) -> tuple[int, dict[str, tuple[int, float]]]:
         return self._sum(holdings, exclude)
 
-    def stats(self, exclude: set[str] = frozenset()) -> dict:
+    def stats(self, exclude: set[int] = frozenset()) -> dict:
         return self._sum(aggregate, exclude)
 
-    def _sum[T](self, compute: Callable[[dict, set[str]], T], exclude: set[str]) -> T:
+    def _sum[T](self, compute: Callable[[dict, set[int]], T], exclude: set[int]) -> T:
         """汇总结果；文件或退出名单变化时重新计算。"""
         try:
             key = self.data_file.stat().st_mtime, frozenset(exclude)

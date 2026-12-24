@@ -1,4 +1,4 @@
-"""竞速成绩和配装的文件：{"schema": 版本, "members": {号码: 他的数据}}，一行一个成员。
+"""一个成员一份数据的大文件（竞速成绩、配装）：{"schema": 版本, "members": {成员编号: 他的数据}}，一行一个成员。
 
 文件有几十 MB。整份一次编码或解析要占住解释器半秒，在别的线程里也一样，这期间机器人谁也不理；
 一个成员一行，逐行处理，主循环随时插得进来。写出来的仍是普通的 JSON。
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from plugins.shared import prepare_text
@@ -30,8 +30,10 @@ def prepare(path: Path, data: dict) -> Path:
     return prepare_text(path, lines())
 
 
-def read(path: Path) -> dict:
-    """读这样的文件；不是一行一个成员的（以前写的、手改过的）整份解析。读不了时抛 OSError 或 ValueError。"""
+def read(path: Path, key: Callable[[str], int | str] = int) -> dict:
+    """读这样的文件；不是一行一个成员的（以前写的、手改过的）整份解析。读不了时抛 OSError 或 ValueError。
+
+    JSON 的键只能是文字，key 把它换回来：成员编号是整数，旧文件里的号码照样是文字（str）。"""
     with path.open(encoding="utf-8", newline="\n") as file:
         if (head := file.readline().removesuffix("\n")).endswith('"members": {'):
             data = json.loads(head + CLOSED)
@@ -39,6 +41,12 @@ def read(path: Path) -> dict:
                 for line in file:
                     if line == CLOSED:
                         return data
-                    data["members"].update(json.loads("{" + line.removesuffix("\n").removesuffix(",") + "}"))
+                    member = json.loads("{" + line.removesuffix("\n").removesuffix(",") + "}")
+                    data["members"].update(_keyed(member, key))
         file.seek(0)
-        return json.loads(file.read())
+        data = json.loads(file.read())
+        return data | {"members": _keyed(data.get("members") or {}, key)}
+
+
+def _keyed(members: dict[str, dict], key: Callable[[str], int | str]) -> dict[int | str, dict]:
+    return {key(text): member for text, member in members.items()}

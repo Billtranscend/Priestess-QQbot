@@ -1,7 +1,7 @@
 """到平台网关的长连接：鉴权、心跳，断了接着连；收到的事件原样交出去。
 
-平台每天能开的会话有限，所以断线后先拿旧会话恢复（断线期间的事件会补发），恢复不了才重新鉴权，而且两次
-鉴权之间至少隔 IDENTIFY_GAP 秒。连接看着还开着、其实已经断了的，靠 SILENCE_SECONDS 认出来。
+平台每天能开的会话有限，所以断线后先拿旧会话恢复（断线期间的事件会补发），恢复不了才重新鉴权：头一次没成的马上再试
+一次，再往后平均 IDENTIFY_GAP 秒一次。连接看着还开着、其实已经断了的，靠 SILENCE_SECONDS 认出来。
 """
 
 from __future__ import annotations
@@ -25,8 +25,10 @@ from .api import Platform, PlatformError
 DISPATCH, HEARTBEAT, IDENTIFY, RESUME, RECONNECT, INVALID_SESSION, HELLO = 0, 1, 2, 6, 7, 9, 10
 
 RECONNECT_SECONDS = 3.0
-IDENTIFY_GAP = 30.0  # 两次问网关地址、两次重新鉴权之间至少隔这么久
+IDENTIFY_GAP = 30.0  # 问网关地址至少隔这么久，重新鉴权平均隔这么久
 SILENCE_SECONDS = 180.0  # 心跳约 41 秒一次，每次都有应答；这么久什么都没收到，连接其实已经断了
+RESUMES = 5  # 旧会话接连这么多次接不上，就不要它了
+RESUMED_SECONDS = 120.0  # 拿旧会话接上了，这么久却只有心跳的应答：其实没有接上
 RESUMABLE = (4008, 4009)  # 平台的关闭码里只有这两个还能接着用旧会话，别的都要重新鉴权
 EARLY_EVENTS = 100  # 赶在 READY 前面到的事件最多留这么多
 OPEN_SECONDS = 30.0
@@ -42,7 +44,7 @@ class Happened:
     id: str = field(default="", repr=False)
 
 
-class _LoginLost(Exception):
+class _Lost(Exception):
     """这条连接用不了了，从头再连。"""
 
 
@@ -55,45 +57,63 @@ class Gateway:
         self.on_event, self.on_state = on_event, on_state
         self.name = ""  # 机器人的昵称，鉴权时平台说的
         self._session, self._seq = "", 0
+        self._resumes, self._resumed_by = 0, 0.0  # 拿旧会话试了几次，还一件事都没来；最晚等到什么时候
         self._online = False
-        self._url, self._login_at = "", float("-inf")
+        self._url, self._asked_at = "", float("-inf")
+        self._logins = deque([float("-inf")] * 2, maxlen=2)  # 最近两次鉴权的时刻
         self._early: deque[Happened] = deque(maxlen=EARLY_EVENTS)
 
     # ── 连接 ────────────────────────────────────────────────
 
     async def run(self) -> None:
         """一直连着，直到被取消。"""
+        opened = False
         while True:
+            if self._resumes >= RESUMES:
+                logger.warning(f"Gateway: the session did not come back in {RESUMES} tries")
+                self._forget_session()
             if not self._session:
-                await self._may_log_in()
+                await asyncio.sleep(max(0.0, self._logins[0] + 2 * IDENTIFY_GAP - time.monotonic()))
+            if not (self._session and opened):
+                await self._find_address()
+            opened, pause = False, RECONNECT_SECONDS
             try:
                 async with connect(self._url, open_timeout=OPEN_SECONDS, close_timeout=RECONNECT_SECONDS,
                                    max_size=PAYLOAD_MAX) as socket:
+                    opened = True
                     await self._serve(socket)
             except ConnectionClosed as e:
                 self._closed(e.rcvd.code if e.rcvd else None)
+            except PlatformError as e:  # 没有 token：会话留着，隔久一点再要
+                logger.warning(f"Gateway: {e}")
+                pause = IDENTIFY_GAP
             except Exception as e:  # 异常的文字里可能有会话编号
                 logger.warning(f"Gateway: connection failed ({type(e).__name__})")
             finally:
-                self._set_online(False)
-            await asyncio.sleep(RECONNECT_SECONDS)
+                self._gone()
+            await asyncio.sleep(pause)
 
-    async def _may_log_in(self) -> None:
-        """重新鉴权之前：离上一次够久，问得到网关地址，今天的会话次数也还有剩；等到都行了为止。"""
+    async def _find_address(self) -> None:
+        """问网关地址，刚问过的不再问。问不到就用上次的；从来没问到过、或者要重新鉴权而今天的次数用完了，等到行了为止。"""
+        if time.monotonic() - self._asked_at < IDENTIFY_GAP:
+            return
         while True:
-            await asyncio.sleep(max(0.0, self._login_at + IDENTIFY_GAP - time.monotonic()))
-            self._login_at = time.monotonic()
+            self._asked_at = time.monotonic()
             try:
                 found = await self.platform.gateway()
             except Exception as e:
                 why = e if isinstance(e, PlatformError) else type(e).__name__
+                if self._url:
+                    logger.warning(f"Gateway: address not read ({why}); the last one is used")
+                    return
                 logger.error(f"Gateway: address not read ({why}); next try in {IDENTIFY_GAP:.0f} s")
+                await asyncio.sleep(IDENTIFY_GAP)
                 continue
-            if found.remaining > 0:
+            if found.remaining > 0 or self._session:
                 self._url = found.url
                 return
             logger.error(f"Gateway: no session starts left today; next try in {found.reset_after:.0f} s")
-            await asyncio.sleep(found.reset_after)
+            await asyncio.sleep(max(IDENTIFY_GAP, found.reset_after))
 
     def _closed(self, code: int | None) -> None:
         logger.warning(f"Gateway: closed by the platform (code {code})" if code else "Gateway: connection lost")
@@ -101,19 +121,25 @@ class Gateway:
             self._forget_session()
 
     def _forget_session(self) -> None:
-        self._session, self._seq = "", 0
+        self._session, self._seq, self._resumes = "", 0, 0
 
     def _set_online(self, online: bool) -> None:
         if online != self._online:
             self._online = online
             self.on_state(online)
 
+    def _gone(self) -> None:
+        try:
+            self._set_online(False)
+        except Exception as e:
+            logger.opt(exception=e).error("Gateway: whoever wants to know about the connection failed")
+
     # ── 一条连接从头到尾 ───────────────────────────────────────
 
     async def _serve(self, socket: ClientConnection) -> None:
         hello = await self._next(socket)
         if hello.get("op") != HELLO:
-            raise _LoginLost
+            raise _Lost
         await self._log_in(socket)
         beating = asyncio.create_task(self._beat(socket, hello["d"]["heartbeat_interval"] / 1000))
         try:
@@ -127,10 +153,11 @@ class Gateway:
             beating.cancel()
 
     async def _next(self, socket: ClientConnection) -> dict[str, Any]:
+        """下一条。只有事件的编号算数：恢复时平台从它后面补发。"""
         async with asyncio.timeout(SILENCE_SECONDS):
             payload = json.loads(await socket.recv())
-        if payload.get("s") is not None:
-            self._seq = payload["s"]
+        if payload.get("op") == DISPATCH:
+            self._resumes, self._seq = 0, payload.get("s") or self._seq
         return payload
 
     async def _handle(self, payload: dict[str, Any]) -> bool:
@@ -143,6 +170,10 @@ class Gateway:
         elif op == INVALID_SESSION:
             logger.warning("Gateway: the session is no longer valid")
             self._forget_session()
+        elif self._resumes and time.monotonic() > self._resumed_by:
+            logger.warning("Gateway: only heartbeats are answered since resuming, the session is given up")
+            self._forget_session()
+            return False
         return op not in (RECONNECT, INVALID_SESSION)
 
     def _hand_on(self, happened: Happened) -> None:
@@ -164,9 +195,12 @@ class Gateway:
     # ── 鉴权 ────────────────────────────────────────────────
 
     async def _log_in(self, socket: ClientConnection) -> None:
-        """有旧会话就接着用（补发的事件随后就到），没有就重新鉴权。"""
+        """有旧会话就接着用（补发的事件随后就到，都补完了再说一声 RESUMED），没有就重新鉴权。"""
+        if not self._session:
+            self._logins.append(time.monotonic())
         token = f"QQBot {await self.platform.token()}"
         if self._session:
+            self._resumes, self._resumed_by = self._resumes + 1, time.monotonic() + RESUMED_SECONDS
             await self._send(socket, RESUME, {"token": token, "session_id": self._session, "seq": self._seq})
             return
         await self._send(socket, IDENTIFY, {
@@ -175,8 +209,8 @@ class Gateway:
         })
         while True:  # 群消息可能赶在 READY 前面到：先留着，不能当成鉴权失败
             payload = await self._next(socket)
-            if payload.get("op") == INVALID_SESSION:
-                raise _LoginLost
+            if payload.get("op") in (INVALID_SESSION, RECONNECT):
+                raise _Lost
             if payload.get("op") != DISPATCH:
                 continue
             if payload.get("t") != "READY":

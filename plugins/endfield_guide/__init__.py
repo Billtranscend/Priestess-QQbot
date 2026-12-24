@@ -51,7 +51,7 @@ from plugins import answers, ef_theme
 from plugins import endfield_wiki as wiki
 from plugins.endfield_wiki import data as wiki_data
 from plugins.endfield_wiki.lookup import MAX_NAME, normalize, to_pinyin
-from plugins.members import member_numbers
+from plugins.members import MemberId, marks_of, member_numbers, owner_id_of
 from plugins.skland.model import Character, SkUser
 from priestess.app import on_start, scheduler
 from priestess.database import get_session
@@ -70,19 +70,20 @@ __plugin_meta__ = PluginMetadata(
 
 DATA_DIR = data_dir("endfield_guide")
 DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-echo_store = EchoStore(DATA_DIR / "echoes.json", DATA_DIR / "optout.json")
-build_store = BuildStore(DATA_DIR / "builds.json")  # endfield_wiki 读取，用于其卡片上的配装统计
+# 两份 member_ 开头的按成员编号记，启动时由旧版本按号码记的 echoes.json、builds.json 换来（plugins/members/keys.py）
+echo_store = EchoStore(DATA_DIR / "member_echoes.json", DATA_DIR / "optout.json")
+build_store = BuildStore(DATA_DIR / "member_builds.json")  # endfield_wiki 读取，用于其卡片上的配装统计
 
 
-async def forget_members(numbers: set[str]) -> int:
-    """封禁的号：通关记录和配装都删掉，返回删了几份（plugins/skland_health 调用）。全员采集正占着锁时不等它：
+async def forget_members(owners: set[int]) -> int:
+    """封禁的成员：通关记录和配装都删掉，返回删了几份（plugins/skland_health 调用）。全员采集正占着锁时不等它：
     那一轮遇到没有默认角色的人会自己删掉；采集前就拉到了的，下一晚删。"""
     dropped = 0
     for lock, store in ((echo_store.lock, echo_store), (echo_store.builds_lock, build_store)):
         if lock.locked() and (store is build_store or echo_store.collecting):  # 只是有人在 /竞速更新，等几秒就好
             continue
         async with lock:
-            dropped += await asyncio.to_thread(store.forget, numbers)
+            dropped += await asyncio.to_thread(store.forget, owners)
     return dropped
 covers = stages.Covers(wiki.IMAGE_DIR)
 CN = stages.CN
@@ -127,10 +128,10 @@ collect_now = on_command("攻略数据更新", rule=strict, permission=SUPERUSER
 speed_refresh = on_command("竞速更新", aliases={"更新竞速"}, rule=strict, priority=5, block=True)
 REFRESH_COOLDOWN = 300  # 同一群友两次 /竞速更新 之间的秒数
 RETRY_AFTER_FAILURE = 60  # /竞速更新 失败后多少秒可以再试
-_retry_at: dict[str, float] = {}  # qq -> 上次失败后，monotonic 到这个时间才可以再试
+_retry_at: dict[int, float] = {}  # 成员 -> 上次失败后，monotonic 到这个时间才可以再试
 REFRESH_LISTED = 8  # 回复里最多列出几关变快的成绩
-_refreshed: dict[str, float] = {}  # qq -> 上次成功（或仍在进行）的 /竞速更新 的 monotonic 时间
-_refreshing: set[str] = set()  # /竞速更新 正在进行中的群友
+_refreshed: dict[int, float] = {}  # 成员 -> 上次成功（或仍在进行）的 /竞速更新 的 monotonic 时间
+_refreshing: set[int] = set()  # /竞速更新 正在进行中的群友
 
 
 
@@ -299,7 +300,8 @@ async def team_partners() -> dict[str, dict]:
         key = (frozenset(wiki._resolver()[0]["operators"]), *written)
         if _partners_cache["key"] != key:
             data, out = await _load_echoes(), echo_store.optout()
-            members = {qq: member for qq, member in data["members"].items() if qq not in out}  # 退出统计的人不算进资料卡；共用的数据不能改，另建一份
+            # 退出统计的人不算进资料卡；共用的数据不能改，另建一份
+            members = {owner: member for owner, member in data["members"].items() if owner not in out}
             _partners_cache.update(key=key, value=await asyncio.to_thread(partners, {"members": members}, ENDMIN_IDS))
         return _partners_cache["value"]
 
@@ -499,42 +501,41 @@ async def _(arg: Message = CommandArg(), command: tuple[str, ...] = Command()) -
 
 
 @stats_opt.handle()
-async def _(event: MessageEvent, arg: Message = CommandArg()) -> None:
+async def _(asker: MemberId, arg: Message = CommandArg()) -> None:
     action = arg.extract_plain_text().strip()
     if action not in ("退出", "加入"):
         await stats_opt.finish("用法：/攻略统计 退出  或  /攻略统计 加入\n（竞速榜、/干员统计 和资料卡上的常用队友会使用已绑定用户的战争回响 / 影拓丰碑最佳记录和干员持有情况）")
-    await asyncio.to_thread(echo_store.set_optout, str(event.user_id), action == "退出")
+    await asyncio.to_thread(echo_store.set_optout, asker, await marks_of(asker), action == "退出")
     await stats_opt.finish("已退出统计，你的记录不会再被收集，也不会出现在竞速榜上" if action == "退出" else "已重新加入通关阵容统计，下次更新后生效", at_sender=True)
 
 
 @speed_refresh.handle()
-async def _(event: MessageEvent) -> None:
-    qq = str(event.user_id)
-    wait = _retry_at.get(qq, 0) - time.monotonic()
+async def _(asker: MemberId) -> None:
+    wait = _retry_at.get(asker, 0) - time.monotonic()
     if wait > 0:
         await speed_refresh.finish(f"上次没有拉到你的战绩，请 {int(wait) + 1} 秒后再试", at_sender=True)
-    since = time.monotonic() - _refreshed.get(qq, -REFRESH_COOLDOWN)
+    since = time.monotonic() - _refreshed.get(asker, -REFRESH_COOLDOWN)
     if since < REFRESH_COOLDOWN:
         ago = "刚刚" if since < 10 else f"{int(since)} 秒前" if since < 60 else f"{int(since // 60)} 分钟前"
-        if qq in _refreshing:
+        if asker in _refreshing:
             await speed_refresh.finish("正在更新你的记录，请稍等", at_sender=True)
         await speed_refresh.finish(f"你 {ago}已更新成功，成绩已在榜上；{int(REFRESH_COOLDOWN // 60)} 分钟内不用重复更新", at_sender=True)
-    _refreshing.add(qq)
-    _refreshed[qq] = time.monotonic()
+    _refreshing.add(asker)
+    _refreshed[asker] = time.monotonic()
     try:
-        outcome, before, after = await echo_store.refresh(qq)
+        outcome, before, after = await echo_store.refresh(asker)
     except Exception as e:
         logger.warning(f"Speed refresh failed: {type(e).__name__}")
         outcome, before, after = "failed", {}, {}
     finally:
-        _refreshing.discard(qq)
+        _refreshing.discard(asker)
     if outcome == "ok":
-        _refreshed[qq] = time.monotonic()  # 冷却从更新完成时算起
+        _refreshed[asker] = time.monotonic()  # 冷却从更新完成时算起
     elif outcome == "failed":  # 森空岛没回答：一分钟后可以再试（不是马上，免得一直失败的人不停地请求）
-        _refreshed.pop(qq, None)
-        _retry_at[qq] = time.monotonic() + RETRY_AFTER_FAILURE
+        _refreshed.pop(asker, None)
+        _retry_at[asker] = time.monotonic() + RETRY_AFTER_FAILURE
     else:
-        _refreshed.pop(qq, None)  # 什么也没读：可以马上重试
+        _refreshed.pop(asker, None)  # 什么也没读：可以马上重试
     if outcome != "ok":
         await speed_refresh.finish({
             "busy": "全员战绩正在更新中，结束后榜单就会包含你的最新记录，不用再发",
@@ -570,20 +571,24 @@ async def _() -> None:
 NAMELESS = "群友"  # 不知道名字的成员：绝不显示号码（可能是占位编号，也可能是真 QQ 号）
 
 
-async def _member_pool(bot: Bot, event: MessageEvent) -> tuple[set[str], dict[str, str]]:
-    """群成员的 QQ（私聊时只有发送者）及其显示名。"""
+async def _member_pool(bot: Bot, event: MessageEvent) -> tuple[set[int], dict[int, str], int | None]:
+    """榜上可以有谁（在本群、现在绑着终末地角色、没有退出；私聊时只有发送者），他们显示的名字，和发送者是哪个成员。
+
+    群成员名单上只有号码，在这里换成成员编号，后面都按编号。"""
     if isinstance(event, GroupMessageEvent):
         members = await bot.get_group_member_list(group_id=event.group_id)
-        names = {str(m["user_id"]): m.get("card") or m.get("nickname") or NAMELESS for m in members}
+        cards = {str(m["user_id"]): m.get("card") or m.get("nickname") or NAMELESS for m in members}
     else:
-        names = {str(event.user_id): event.sender.nickname or NAMELESS}
+        cards = {str(event.user_id): event.sender.nickname or NAMELESS}
     bound = (select(SkUser.owner_id).join(Character, Character.account_id == SkUser.id)
              .where(Character.app_code == "endfield"))
     async with get_session() as session:
         owners = set((await session.scalars(bound)).all())
         numbers = await member_numbers(session)
-    eligible = {number for owner in owners for number in numbers.get(owner, ())}
-    return (names.keys() & eligible) - echo_store.optout(), names
+        asker = await owner_id_of(session, event.user_id)
+    names = {owner: cards[number] for owner in owners
+             for number in sorted(numbers.get(owner, ()), reverse=True) if number in cards}
+    return names.keys() - echo_store.optout(), names, asker
 
 
 def _fmt_time(seconds: int) -> str:
@@ -681,15 +686,15 @@ async def _speed_card(data, pool, names, group, difficulty, requester, limit) ->
         level = f" {difficulty} 难度" if difficulty in set(wiki_data.TIERS) else difficulty
         return f'<div class="ef-sec">{header}<div class="ef-empty">本群还没有这关{level}的用时记录</div></div>'
     shown = ranking[:limit]
-    me = next((i for i, (qq, _) in enumerate(ranking, 1) if qq == requester), None)
+    me = next((i for i, (owner, _) in enumerate(ranking, 1) if owner == requester), None)
     if me and me > limit:
         shown = shown + [ranking[me - 1]]
     rows = []
-    for qq, rec in shown:
-        rank = next(i for i, (q, _) in enumerate(ranking, 1) if q == qq)
+    for owner, rec in shown:
+        rank = next(i for i, (one, _) in enumerate(ranking, 1) if one == owner)
         when = datetime.fromtimestamp(rec["at"], CN).strftime("%m/%d") if rec["at"] else ""
         rows.append(
-            f'<tr class="{"me" if qq == requester else ""}"><td class="rk">{_rank(rank)}</td><td class="nm">{escape(names.get(qq) or NAMELESS)}</td>'
+            f'<tr class="{"me" if owner == requester else ""}"><td class="rk">{_rank(rank)}</td><td class="nm">{escape(names.get(owner) or NAMELESS)}</td>'
             f'<td class="tm">{_fmt_time(rec["time"])}<small>{when}{" · 增辉" if rec.get("plus") else ""}</small></td>'
             f"<td>{await _team_icons(rec['team'], operators)}</td></tr>"
         )
@@ -753,9 +758,8 @@ def _stage_buttons(board: list[dict], difficulty: str | None) -> Rows:
 
 async def _send_speed(bot: Bot, event: MessageEvent, matcher, groups: list[dict], difficulty: str | None, title: str, subtitle: str) -> None:
     try:
-        pool, names = await _member_pool(bot, event)
+        pool, names, requester = await _member_pool(bot, event)
         data = await _load_echoes()
-        requester = str(event.user_id)
         limit = 20 if len(groups) == 1 else 5
         cards = []
         for g in groups:
@@ -931,7 +935,8 @@ async def _(arg: Message = CommandArg()) -> None:
         data = await _load_echoes()
         pool = set(data.get("members", {})) - optout  # 所有绑定的玩家，不只本群
         clears, raw = await asyncio.to_thread(usage_rates, data, pool, keys)
-        players = sum(1 for qq, m in data.get("members", {}).items() if qq in pool and any(k in keys for k in m.get("records", {})))
+        players = sum(1 for owner, m in data.get("members", {}).items()
+                      if owner in pool and any(k in keys for k in m.get("records", {})))
         operators = wiki._resolver()[0]["operators"]
         used = Counter()
         for cid, n in raw.items():

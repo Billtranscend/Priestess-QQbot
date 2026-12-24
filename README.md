@@ -126,8 +126,7 @@ A QQ group bot for Arknights: Endfield and Arknights players, running as a QQ of
 | 项目 | 用途 | 许可证 |
 |---|---|---|
 | [nonebot/nonebot2](https://github.com/nonebot/nonebot2) | 机器人框架 | MIT |
-| [nonebot/adapter-qq](https://github.com/nonebot/adapter-qq) | 连 QQ 开放平台 | MIT |
-| [nonebot/adapter-onebot](https://github.com/nonebot/adapter-onebot) | OneBot v11，插件都按它编写 | MIT |
+| [nonebot/adapter-onebot](https://github.com/nonebot/adapter-onebot) | OneBot v11，还没改写完的插件用它 | MIT |
 | [nonebot/plugin-orm](https://github.com/nonebot/plugin-orm)、[plugin-localstore](https://github.com/nonebot/plugin-localstore) | 数据库、数据目录 | MIT |
 | [he0119/nonebot-plugin-user](https://github.com/he0119/nonebot-plugin-user) | 成员的两张数据表改写自它 | MIT |
 | [SQLAlchemy](https://github.com/sqlalchemy/sqlalchemy)、[Alembic](https://github.com/sqlalchemy/alembic)、[APScheduler](https://github.com/agronholm/apscheduler)、[pydantic](https://github.com/pydantic/pydantic)、[loguru](https://github.com/Delgan/loguru) | 数据库访问和升级、定时任务、核对接口返回的数据、日志 | MIT |
@@ -143,7 +142,7 @@ A QQ group bot for Arknights: Endfield and Arknights players, running as a QQ of
 | [文泉驿正黑](http://wenq.org/) | 图上的中文，部署时另外装 | GPL-2.0，允许嵌入 |
 | [psycopg/psycopg](https://github.com/psycopg/psycopg) | 用 PostgreSQL 时的驱动，另外装 | LGPL-3.0 |
 
-也谢谢 [nonebot-bison](https://github.com/MountainDash/nonebot-bison)、[nonebot-plugin-htmlrender](https://github.com/kexue-z/nonebot-plugin-htmlrender)、[nonebot-plugin-alconna](https://github.com/nonebot/plugin-alconna)、
+也谢谢 [nonebot/adapter-qq](https://github.com/nonebot/adapter-qq)、[nonebot-bison](https://github.com/MountainDash/nonebot-bison)、[nonebot-plugin-htmlrender](https://github.com/kexue-z/nonebot-plugin-htmlrender)、[nonebot-plugin-alconna](https://github.com/nonebot/plugin-alconna)、
 [nonebot-plugin-waiter](https://github.com/RF-Tar-Railt/nonebot-plugin-waiter) 和 [nonebot-plugin-uninfo](https://github.com/RF-Tar-Railt/nonebot-plugin-uninfo)，这个机器人用过它们。
 
 改写自别人的代码，仓库里的字体、图标和外号表，出处和许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

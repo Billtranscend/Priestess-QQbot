@@ -1,7 +1,7 @@
 """签到：/zmd签到、/mrfz签到（自己的），/签到详情 和分游戏的签到详情，超级用户的 /全体签到、/全体签到详情。
 
 改自 nonebot-plugin-skland 的 commands/arksign.py 和 commands/endfield/sign.py（MIT，见 THIRD_PARTY_NOTICES）。
-签的都是每晚签到那一套（plugins/skland_health）。
+签的都是每晚签到那一套（nightly/）。
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from plugins.strict_command import alone, role_index, with_role
 
 from ..db_handler import get_accounts
 from ..errors import SignCacheFormatError, says_expired
+from ..nightly import run_daily_sign, sign_account
 from ..replies import NOT_BOUND, SHORT_NAMES, check_user_character, reason, send_roles
 from ..schemas.sign import SignCacheEntry, SignGame
 from ..services.sign import BEIJING, read_sign_cache, sign_failed
@@ -103,8 +104,6 @@ def _game_of(raw: str) -> SignGame:
 @sign.handle()
 async def _(owner_id: MemberId, session: async_scoped_session, raw: str = RawCommand()) -> None:
     """签自己这款游戏的全部角色；指令后面写了角色序号也一样，签过的不会再签。"""
-    from plugins import skland_health  # 在本插件之后加载
-
     game = _game_of(raw)
     account_ids = [account.id for account in await get_accounts(owner_id, session)]
     await session.rollback()
@@ -112,7 +111,7 @@ async def _(owner_id: MemberId, session: async_scoped_session, raw: str = RawCom
         await sign.finish(NOT_BOUND, at_sender=True)
     entries, broken = [], [0]
     for account_id in account_ids:
-        entries += await skland_health.sign_account(account_id, game, broken, "Sign-in command")
+        entries += await sign_account(account_id, game, broken, "Sign-in command")
     if not entries and not broken[0]:
         await send_roles(owner_id, session, NO_ROLES.format(SHORT_NAMES[game]))
         return
@@ -233,9 +232,7 @@ def failures_text() -> str:
 
 @sign_all.handle()
 async def _() -> None:
-    from plugins import skland_health  # 在本插件之后加载
-
-    await sign_all.finish(round_text(await skland_health.run_daily_sign(), datetime.now(BEIJING)))
+    await sign_all.finish(round_text(await run_daily_sign(), datetime.now(BEIJING)))
 
 
 @sign_all_status.handle()

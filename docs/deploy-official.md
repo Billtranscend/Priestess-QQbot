@@ -19,7 +19,7 @@
 
 ## 工作方式
 
-机器人是 NoneBot2 加 nonebot-adapter-qq，连的是 QQ 开放平台，不用登录任何 QQ 号。
+机器人跑在 NoneBot2 上，自己连 QQ 开放平台，不用登录任何 QQ 号。
 
 插件都是按 OneBot v11 写的，这是一套通用的聊天机器人接口，和 QQ 开放平台自己的不一样。`plugins/official_bridge` 夹在中间，下面叫它「桥接层」：
 把平台发来的消息转成 OneBot v11 事件交给插件，再把插件调用的 OneBot 接口换成平台的接口。所以插件不用为官方机器人改写。
@@ -118,7 +118,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 
    第一条命令没有报错就是好了。启动以后看日志：
 
-   - `official bridge: <AppID> connected`：连上平台了，一般几秒。没有出现的话，见下面的 [常见问题](#常见问题)；
+   - `official bridge: connected, serving as OneBot <AppID>`：连上平台了，一般几秒。没有出现的话，见下面的 [常见问题](#常见问题)；
    - `Endfield wiki index built`：终末地的资料库建好了，不到一分钟，在这之前查资料没有回应。
 
    第一次启动会有几行 WARNING，说哪个数据还没有、要去下载，是正常的。
@@ -200,7 +200,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
   编号不是 QQ 号，也不会重复分配。
 - 群成员列表要平台另外开通。没开通的，榜单上的「本群」标记和群里的统计，按机器人在这个群里见过的成员算。
 - 成员在不在群也是推断的：看机器人在哪些群里见过他，是不是好友。平台给了群成员变动事件的机器人，
-  在 `QQ_BOTS` 的 `intent` 里加上 `"group_members": true`，有人退群就马上知道。没有这个权限的不要加，加了会一直连不上平台，日志里是 `code=4014`。
+  在 `QQ_BOTS` 的 `intent` 里加上 `"group_members": true`，有人退群就马上知道。没有这个权限的不要加，加了会一直连不上平台，日志里是 `code 4014`。
   推断错了会怎样，见 [账号体检](operation.md#账号体检)。
 - 一条消息只能带一张图片或一个文件，没有合并转发卡片、表情回应和精华消息。好几页的结果一次出一页，用按钮翻；
   `/全部活动` 这类有好几张图的，逐张发。
@@ -283,10 +283,10 @@ SQLALCHEMY_ENGINE_OPTIONS='{"pool_size": 20, "max_overflow": 60}'
 | 日志 | 多半是 |
 |---|---|
 | `QQ_BOTS is not set` | `.env.prod` 里没有写 `QQ_BOTS`，或者那一行还带着 `#` |
-| `gateway address not read (UnauthorizedException)` | 平台上设了 IP 白名单，服务器的公网 IP 不在里面 |
-| `gateway address not read (NetworkError)` | AppID 或者 AppSecret 不对；也可能是连不上 `api.sgroup.qq.com` |
-| `gateway address not read (ConnectError)` | 服务器连不上 `bots.qq.com` |
-| `WebSocketClosed(code=4014, …)` | `QQ_BOTS` 的 `intent` 里有机器人没有权限的项，改回 `false` 或者删掉 |
+| `Gateway: address not read (no token (code …))` | AppID 或者 AppSecret 不对 |
+| `Gateway: address not read (status 401, …)` | 平台上设了 IP 白名单，服务器的公网 IP 不在里面 |
+| `Gateway: address not read (…)`，括号里有 `Connect` | 服务器连不上 `api.bot.qq.com` |
+| `Gateway: closed by the platform (code 4014)` | `QQ_BOTS` 的 `intent` 里有机器人没有权限的项，改回 `false` 或者删掉 |
 
 除了第一种，机器人都会自己一直重试。在平台上改好的不用重启，改了 `.env.prod` 的要重启。
 

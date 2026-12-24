@@ -15,7 +15,6 @@ import nonebot
 import uvloop
 from loguru import logger
 from nonebot.adapters.onebot.v11 import Adapter as OneBotV11Adapter
-from nonebot.adapters.qq import Adapter as QQAdapter
 
 from plugins.shared import share_default_ssl
 from priestess import app, under_nonebot
@@ -35,9 +34,8 @@ driver = nonebot.get_driver()
 GC_TUNING = str(getattr(driver.config, "gc_tuning", True)).lower() not in ("false", "0", "no", "off")
 if GC_TUNING:
     gc.set_threshold(50_000, 20, 10)
-# 桥接把官方事件转成 OneBot V11 事件，插件都按它写。
+# 桥接把平台来的事转成 OneBot V11 事件，还没搬到 priestess 的插件按它写。
 driver.register_adapter(OneBotV11Adapter)
-driver.register_adapter(QQAdapter)
 
 GC_FREEZE_DELAY = 180  # 启动后多少秒冻结现有对象：启动任务和第一批缓存到那时都已装好
 GC_REPORT_EVERY = 3600
@@ -162,8 +160,11 @@ def load_required_plugin(module_name: str) -> None:
 load_required_plugin("plugins.log_privacy")
 load_required_plugin("plugins.sqlite_foreign_keys")
 under_nonebot.take_part()  # 搬到 priestess 的插件从这里开始登记
+# 排在定时任务和别的插件前面：它启动时先给按号码记人的旧文件补上成员编号，它们才能开始读
+load_required_plugin("plugins.members")
 load_required_plugin("plugins.command_tolerance")
 load_required_plugin("plugins.official_bridge")
+load_required_plugin("plugins.group_check")
 load_required_plugin("plugins.browser")
 load_required_plugin("plugins.skland")
 load_required_plugin("plugins.endfield_wiki")
@@ -186,6 +187,7 @@ load_required_plugin("plugins.skland_sanity")
 load_required_plugin("plugins.endfield_guide")
 load_required_plugin("plugins.weekly_report")
 load_required_plugin("plugins.game_calendar")
+load_required_plugin("plugins.bans")
 load_required_plugin("plugins.skland_health")
 load_required_plugin("plugins.heybox_import")
 

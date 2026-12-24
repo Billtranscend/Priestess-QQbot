@@ -54,7 +54,7 @@ from sqlalchemy import select
 
 from plugins import skland_exits as exits
 from plugins.arknights_roster.tiles import AVATAR_TIMEOUT, _avatar, fill_avatars
-from plugins.members import MemberId, member_id, member_numbers
+from plugins.members import MemberId, mark, marks_of, member_id, member_numbers, to_list
 from plugins.shared import write_json
 from plugins.skland.api import SklandAPI
 from plugins.skland.errors import NotPlayed, SklandException, SklandUnreachable
@@ -710,9 +710,10 @@ async def _bound_ids() -> dict[int, set[str]]:
 
 
 def visible(standings: list[Standing], ids: dict[int, set[str]]) -> list[Standing]:
-    """榜上显示的人（排好序）：还绑定着、没有退出的。/卫戍榜 的图和 /卫戍榜 更新 的名次都按这个算。"""
+    """榜上显示的人（排好序）：还绑定着、没有退出的（名单上写着他的编号或号码，有一样就算）。
+    /卫戍榜 的图和 /卫戍榜 更新 的名次都按这个算。"""
     optout = _load_optout()
-    return ranked([s for s in standings if s.owner in ids and not (ids[s.owner] & optout)])
+    return ranked([s for s in standings if s.owner in ids and optout.isdisjoint({mark(s.owner), *ids[s.owner]})])
 
 
 async def _names(bot: Bot, event: MessageEvent, rows: list[Standing]) -> tuple[dict[int, tuple[str, bool]], dict[int, set[str]]]:
@@ -737,9 +738,8 @@ async def _(bot: Bot, event: MessageEvent, asker: MemberId, arg: Message = Comma
     action = arg.extract_plain_text().strip()
     qq = str(event.user_id)
     if action in ("退出", "加入"):
-        optout = _load_optout()
-        (optout.add if action == "退出" else optout.discard)(qq)
-        write_json(OPTOUT_FILE, sorted(optout))
+        marks, optout = await marks_of(asker), _load_optout()
+        write_json(OPTOUT_FILE, sorted(optout | to_list(marks) if action == "退出" else optout - marks))
         await garrison_board.finish("已退出卫戍榜，不会再出现在榜单上" if action == "退出" else "已重新加入卫戍榜")
     if action == "刷新":
         if qq not in {str(s) for s in driver.config.superusers}:

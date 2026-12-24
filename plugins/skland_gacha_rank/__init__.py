@@ -9,7 +9,7 @@
 并标注“本群”；其他人用游戏角色名显示，这样 QQ 名字不会从一个群流到另一个群。
 
 退出按游戏分开：/zmd欧非榜 退出 只退终末地的榜，/mrfz欧非榜 退出 只退明日方舟的，/欧非榜 退出 两款都退
-（加入同理）。每款游戏一份名单，记号码，也记“这个人”（o<成员 id>）。
+（加入同理）。每款游戏一份名单，怎么写一个人见 plugins/members。
 
 每款游戏的统计规则见 endfield.py 和 arknights.py，排名和在指令之间保存的数字见 ranking.py，图见 pictures.py。
 """
@@ -33,7 +33,7 @@ require("plugins.skland")
 from sqlalchemy import select
 
 from plugins import answers, ef_theme
-from plugins.members import member_numbers, owner_id_of
+from plugins.members import marks_of, member_id, member_numbers, owner_id_of, to_list
 from plugins.quick_buttons import send_buttons
 from plugins.shared import write_json
 from plugins.skland.model import Character, CharacterDefault
@@ -210,14 +210,10 @@ async def _send(matcher, game: Game, bot: Bot, event: MessageEvent, render: Call
 
 async def _opt(matcher, event: MessageEvent, action: str, games: tuple[Game, ...]) -> None:
     """退出或重新加入这几款游戏的欧非榜。"""
-    qq = str(event.user_id)
-    async with get_session() as session:
-        owner = await owner_id_of(session, qq)
-    # 号码之外也记下“这个人”（o<所有者 id>）：他的号以后变了（占位编号换成认出的 QQ 号），照样不上榜
-    marks = {qq} | ({f"o{owner}"} if owner is not None else set())
+    marks = await marks_of(await member_id(event.user_id))
     for game in games:
         optout = _load_optout(game)
-        _save_optout(game, optout | marks if action == "退出" else optout - marks)
+        _save_optout(game, optout | to_list(marks) if action == "退出" else optout - marks)
     which = "和".join(game.name for game in games) + ("的" if len(games) > 1 else "")
     await matcher.finish(f"已退出{which}欧非榜，不会再出现在榜单上" if action == "退出" else f"已重新加入{which}欧非榜")
 

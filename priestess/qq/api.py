@@ -62,6 +62,10 @@ class Chat:
     kind: Literal["group", "private"]
     id: str = field(repr=False)
 
+    def __str__(self) -> str:
+        """日志里写的：看得出是不是同一个，看不出是哪一个。"""
+        return f"{self.kind} {self.id[:4]}"
+
     @property
     def path(self) -> str:
         return f"/v2/{'groups' if self.kind == 'group' else 'users'}/{self.id}"

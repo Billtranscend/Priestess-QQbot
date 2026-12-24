@@ -12,10 +12,8 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
-from collections.abc import Iterable
 from pathlib import Path
 
 from nonebot import logger
@@ -97,29 +95,10 @@ class IdMap(People):
     def user_by_openid(self, openid: str) -> sqlite3.Row | None:
         return self._db.execute("SELECT * FROM users WHERE openid = ?", (openid,)).fetchone()
 
-    def _numbers(self, openids: Iterable[str]) -> dict[str, int]:
-        """这些人的编号。没有编号的（只有退群记录、从没见过的人）不在里面。"""
-        rows = self._db.execute("SELECT openid, uid FROM users WHERE openid IN (SELECT value FROM json_each(?))",
-                                (json.dumps([*openids]),))
-        return {row["openid"]: row["uid"] for row in rows}
-
-    def names_under(self, uid: int) -> set[str]:
-        """这个编号在各处用过的昵称和群名片。"""
-        openid = self.user_openid(uid)
-        rows = self._db.execute("SELECT nickname, card FROM roster WHERE uid = ?", (int(uid),))
-        return (self.names_of(openid) if openid else set()) | {name for row in rows for name in row if name}
-
-    def numbers_named(self, name: str) -> set[int]:
-        """昵称或群名片正好是 name 的编号。"""
-        if not name:
-            return set()
-        rows = self._db.execute("SELECT uid FROM roster WHERE nickname = ? OR card = ?", (name, name))
-        return {*self._numbers(self.named(name)).values(), *(uid for (uid,) in rows)}
-
     # 群
 
     def group_id(self, openid: str) -> int:
-        """这个群的编号，头一回见到的发一个；记着停用的重新算在用（见 People.touch_group）。"""
+        """这个群的编号，头一回见到的发一个。"""
         self.touch_group(openid)
         return self.group_by_openid(openid)["gid"]
 
@@ -130,9 +109,8 @@ class IdMap(People):
     def group(self, gid: int) -> sqlite3.Row | None:
         return self._db.execute("SELECT * FROM groups WHERE gid = ?", (int(gid),)).fetchone()
 
-    def groups(self, active_only: bool = True) -> list[sqlite3.Row]:
-        where = " WHERE active = 1" if active_only else ""
-        return self._db.execute(f"SELECT * FROM groups{where} ORDER BY gid").fetchall()
+    def groups(self) -> list[sqlite3.Row]:
+        return self._db.execute("SELECT * FROM groups ORDER BY gid").fetchall()
 
     def group_by_openid(self, openid: str) -> sqlite3.Row | None:
         return self._db.execute("SELECT * FROM groups WHERE openid = ?", (openid,)).fetchone()
@@ -193,32 +171,6 @@ class IdMap(People):
         """该群已退群成员现在的编号。认出的人是 QQ 号，名单表（roster）里按 QQ 号记的同一个人也就对得上。"""
         rows = self._db.execute("SELECT u.uid FROM departed d JOIN users u ON u.openid = d.openid WHERE d.group_openid = ?", (group_openid,))
         return {row["uid"] for row in rows}
-
-    # 谁在场
-
-    def present_numbers(self) -> set[str]:
-        """还能证明在场的人现在的编号（字符串）：People.present 里的人，和名单表上还算在场的号。不联网、不写库。"""
-        return {str(uid) for uid in (*self._numbers(self.present()).values(), *self._present_on_rosters())}
-
-    def numbers_last_present(self, numbers: Iterable[str]) -> dict[str, float]:
-        """这些编号最后一次能证明在场是什么时候：见 People.last_present；名单表上还算在场的号，是现在。
-        没有任何痕迹的不在结果里。不联网、不写库。"""
-        wanted = {int(number) for number in numbers if str(number).isdigit()}
-        rows = self._db.execute("SELECT openid, uid FROM users WHERE uid IN (SELECT value FROM json_each(?))",
-                                (json.dumps([*wanted]),))
-        uids = {row["openid"]: row["uid"] for row in rows}
-        last, now = {uids[openid]: at for openid, at in self.last_present(uids).items()}, time.time()
-        for uid in wanted & self._present_on_rosters():
-            last[uid] = max(now, last.get(uid, now))
-        return {str(uid): at for uid, at in last.items()}
-
-    def _present_on_rosters(self) -> set[int]:
-        """活跃群名单表上的号，除非它已认出、而认出的 OpenID 在那个群有退群标记。"""
-        rows = self._db.execute(
-            "SELECT r.uid FROM roster r JOIN groups g ON g.gid = r.gid AND g.active = 1 "
-            "WHERE NOT EXISTS (SELECT 1 FROM users u JOIN departed d "
-            "ON d.openid = u.openid AND d.group_openid = g.openid WHERE u.uid = r.uid AND u.linked = 1)")
-        return {uid for (uid,) in rows}
 
     # 名单表：一些群早先保存下来的完整成员名单（按 QQ 号），不再更新；和见过的成员一起算作群成员
 

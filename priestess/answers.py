@@ -228,9 +228,14 @@ async def _say(text: str) -> None:
 
 
 async def _next_words(seconds: float, first: str) -> str | None:
-    """他接下来说的话，等不到是 None。first 是先对他说的一句，还没发到就开始听：他可能回得比它快。"""
+    """他接下来说的话，等不到是 None。first 是先对他说的一句，还没发到就开始听：他可能回得比它快。
+
+    同一条指令连点两下就会问他两遍，他答的是后一遍：前一条指令到此为止，什么也不说。
+    """
     about = current.get()
     key = (about.ticket.chat, about.sender.id if isinstance(about, Message) else about.ticket.chat.id)
+    if (earlier := _waiting.get(key)) is not None and not earlier.done():
+        earlier.set_exception(Finished())
     waiting = _waiting[key] = asyncio.get_running_loop().create_future()
     try:
         await _say(first)
@@ -239,4 +244,5 @@ async def _next_words(seconds: float, first: str) -> str | None:
     except TimeoutError:
         return None
     finally:
-        del _waiting[key]
+        if _waiting.get(key) is waiting:
+            del _waiting[key]

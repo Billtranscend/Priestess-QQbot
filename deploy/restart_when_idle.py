@@ -28,7 +28,7 @@ SERVICE = "nonebot.service"
 BEIJING = timezone(timedelta(hours=8))
 SIGN_WINDOW = ((0, 0), (0, 50))  # 北京时间：这段时间里签到没完成就不重启
 WARM_FROM = (23, 29, 30)  # 重启需要约 20 秒，给 23:30 的预刷新留出半分钟
-SIGN_AT = (0, 5)  # 00:05 开始一轮签两款游戏（plugins/skland_health 的 run_daily_sign）：这之后写入的结果才算当晚的
+SIGN_AT = (0, 5)  # 00:05 开始一轮签两款游戏（plugins/skland/nightly）：这之后写入的结果才算当晚的
 # 签到结果的文件夹和文件名在 plugins/skland 的 config.py、services/sign.py
 SIGN_RESULTS = [Path(__file__).resolve().parents[1] / "cache" / "nonebot_plugin_skland" / name
                 for name in ("sign_result.json", "endfield_sign_result.json")]

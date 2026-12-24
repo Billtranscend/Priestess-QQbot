@@ -26,13 +26,16 @@ from plugins.skland.schemas.account import BANNED, DELETED, BindingAccountSnapsh
 from plugins import answers
 from plugins import skland_ark_gacha as ark_gacha
 from plugins import skland_auto_gacha as auto_gacha
+from plugins import skland_roles
 from plugins.members import MemberId
 from plugins.shared import blocked_skland
 from plugins.skland.api import SklandLoginAPI
 from plugins.skland.replies import BUSY, NOT_BOUND, drawn, reason
+from plugins.skland.services import login_check
 from plugins.skland.services.accounts import managing, nothing_usable, roles_card
 from plugins.skland.services.binding import Login, login_by_scan, rows_of, save_login, unbind
 from plugins.strict_command import alone
+from priestess import blocked
 from priestess.database import get_session
 
 from . import reports
@@ -125,10 +128,8 @@ async def _gacha_login_expired(user: SkUser) -> bool:
 
 async def _login_alive(user: SkUser) -> bool:
     """保存的登录是否仍然有效（森空岛要求时会续期）。未知算作有效：不会凭猜测发二维码。"""
-    from plugins import skland_health  # 在本插件之后加载
-
     try:
-        return (await skland_health.login(user))[0] not in (skland_health.EXPIRED, skland_health.DOUBTFUL)
+        return (await login_check.login(user))[0] not in (login_check.EXPIRED, login_check.DOUBTFUL)
     except Exception as e:
         logger.info(f"Skland binding: login check inconclusive ({type(e).__name__})")
         return True
@@ -252,9 +253,8 @@ def _is_blocked(login: Login) -> bool:
 
 async def _refuse_blocked(chat: Chat) -> None:
     """被封的森空岛账号：不保存，回一句，再把发指令的这个号也封上（之后机器人不再理他）。"""
-    if (bridge := sys.modules.get("plugins.official_bridge")) is not None:
-        with contextlib.suppress(OSError, ValueError, TypeError):  # 名单读不了、写不了：封不上他，该说的照说
-            bridge.block_user(chat.event.get_user_id())
+    with contextlib.suppress(OSError, ValueError, TypeError):  # 名单读不了、写不了：封不上他，该说的照说
+        blocked.block([str(chat.event.user_id)])
     logger.info("Skland binding: a blocked Skland account was refused")
     with contextlib.suppress(Exception):
         await chat.say(BLOCKED_ACCOUNT)
@@ -317,11 +317,9 @@ def _arm_report(chat: Chat, kind: Kind) -> None:
 async def _restore_defaults(owner_id: int) -> None:
     """默认角色跟着被封禁、删除的角色或解绑的账号一起没了：马上从剩下的角色里补上，不等周一体检。
     该存的、该删的都已经存好，补不了也不能说成失败。"""
-    from plugins import skland_health  # 在本插件之后加载
-
     try:
         async with get_session() as session:
-            await skland_health.ensure_defaults(session, [owner_id])
+            await skland_roles.ensure_defaults(session, [owner_id])
             await session.commit()
     except Exception as e:
         logger.warning(f"Skland binding: default roles not checked ({type(e).__name__})")

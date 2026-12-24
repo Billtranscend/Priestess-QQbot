@@ -12,21 +12,21 @@
 ## 架构
 
 ```
-QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  nonebot-adapter-qq  -->  plugins/official_bridge
-                                                                              |
-                                                       OneBot v11 事件与接口  |
-                                                                              v
+QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  priestess/  -->  plugins/official_bridge
+                                                                      |
+                                               OneBot v11 事件与接口  |
+                                                                      v
                                                          NoneBot2 (bot.py, systemd)
                                                            +-- plugins/: 森空岛 (skland/)、资料库、榜单、日历 ...
                                                            +-- 通用插件: nonebot-plugin-orm、localstore
                                                            +-- SQLite (data/) 或 PostgreSQL，无头 Chromium 出图
 ```
 
-插件大多还是按 OneBot v11 写的。`plugins/official_bridge` 把官方平台的事件转成 OneBot v11 事件交给它们，它们调用的 OneBot 接口
-由 `priestess/` 去办。我正在把插件一个个搬到 `priestess/`，不再绕这一圈；`/公招`、`/理智`、`/本周任务` 已经搬过去了。
+和平台的连接、收消息、发消息都在 `priestess/`。插件大多还是按 OneBot v11 写的：`plugins/official_bridge` 把收到的事转成 OneBot v11 事件交给它们，
+它们调用的 OneBot 接口由 `priestess/` 去办。我正在把插件一个个搬到 `priestess/`，不再绕这一圈；`/公招`、`/理智`、`/本周任务` 已经搬过去了。
 桥接层各文件的分工写在 `official_bridge/__init__.py` 开头。
 
-`bot.py` 注册官方适配器，加载桥接层，所以 `QQ_BOTS` 必须设置。它还注册 OneBot v11 适配器：插件和桥接层的机器人都按它写。
+`bot.py` 加载桥接层，所以 `QQ_BOTS` 必须设置。它还注册 OneBot v11 适配器：还没搬的插件和桥接层的机器人都按它写。
 机器人只往外连，不开端口；事件循环是 uvloop，由 `bot.py` 自己跑，用哪个 NoneBot 驱动也写在那里。
 
 发消息只有一个出口，`priestess/qq/outbox.py`：挂在谁的消息上、一分钟发多少条、没发成的能不能再发，都在那里定。
@@ -34,15 +34,16 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  nonebot-adapter-qq  -->  pl
 
 插件里和桥接层打交道的地方不多：
 
-- 少数插件用 `sys.modules` 查找桥接层，从不直接导入它：`skland_away` 问谁还在场，`skland_health` 和 `skland_bind_sign` 封禁成员，
-  以及 `endfield_guide` 收集战绩和配装时，一个人绑着几个号只算一次，记在官方机器人认的那个号下。
+- 几处用 `sys.modules` 查找桥接层，从不直接导入它：`old_numbers.py` 问一个旧编号是谁，`group_notice.py` 问哪些群能主动发言，
+  `skland_bind_sign` 私聊发二维码前问是不是好友。
+- 谁还在场、封禁了谁，都按平台的 OpenID 认，在 `priestess/qq/people.py` 和 `priestess/blocked.py`。
 
 ## 目录结构
 
 ```
 bot.py                         入口，按顺序加载插件
 requirements.txt               代码直接用到的包，固定版本
-requirements-official.txt      官方机器人要的依赖：nonebot-adapter-qq 和客户端驱动
+requirements-official.txt      连平台用的 websockets，和 NoneBot 的客户端驱动
 requirements.lock              线上机器人正在用的全部包版本，安装时用 -c 约束
 .env.example                   配置示例
 docs/                          指令、部署、运行、迁移和开发说明，README 用到的截图
@@ -53,12 +54,15 @@ deploy/
   restart_when_idle.py         避开定时任务的时段，等到没有指令在处理时，再重启服务
   restore_health_backup.py     把账号体检删掉的账号、角色和抽卡记录从备份写回数据库（先核对，加 --apply 才写）
 priestess/                     机器人自己的底子，插件从这里拿：启动和停止的步骤、定时任务（app.py），数据库会话（database.py），
-                               数据文件夹（paths.py），登记指令（commands.py），回答和问话（answers.py），按钮和菜单（buttons.py）
+                               数据文件夹（paths.py），登记指令（commands.py），回答和问话（answers.py），按钮和菜单（buttons.py），
+                               封禁名单（blocked.py）
   qq/                          和平台打交道：接口（api.py），发消息（outbox.py、content.py），见过的人和群（people.py），
-                               群里让不让主动发言（switch.py），读消息（events.py）。长连接（gateway.py）还由桥接层管
+                               群里让不让主动发言（switch.py），长连接（gateway.py），读事件和消息（events.py、inbox.py）
 plugins/
   official_bridge/             QQ 官方机器人桥接层
   members/                     成员：每个人一个编号，记着他在平台上的 OpenID；两张数据表（model.py）和建表的迁移
+  group_check.py               每天查一遍各群的群名，清掉已解散的群；/群检查
+  bans/                        /封禁
   answers.py                   回答一条指令：文字、图片，可以 @ 发指令的人、引用他的指令
   quick_buttons.py             还没搬到 priestess 的插件用的快捷按钮，由 priestess/buttons.py 办
   command_words.py             指令后面写了什么：选哪个角色、问的是谁，搬过去的插件用
@@ -86,8 +90,8 @@ plugins/
   skland/                      森空岛层：请求、登录、重试和限速（api/、pace.py），接口返回的数据（schemas/，一个接口一个文件），
                                数据表（model.py、db_handler.py、migrations/），凭证刷新、账号和角色的同步、绑定、签到、
                                抽卡统计（services/，gacha.py 是记录页和欧非榜共用的），角色和签到的指令（commands/），
-                               回复里的下一步按钮（next_steps.py），用模板画的图（render.py、templates/）
-  skland_health/               账号体检；每晚签到（00:05 一轮签完两款）；inactive.py 是 14 天规则的判断；
+                               每晚的签到（nightly/，00:05 一轮签完两款），回复里的下一步按钮（next_steps.py），用模板画的图（render.py、templates/）
+  skland_health/               账号体检；inactive.py 是 14 天规则的判断；
                                backup.py 是删除前的备份（backups/skland-health/ 下只追加的 .jsonl）
   skland_away.py               疑似已离开的成员（不在机器人任何群里、也不是好友）：先停掉为他跑的定时任务，周一体检时解绑
   skland_activity/             活跃档：每晚的抽卡同步、竞速和配装按最近玩得多不多决定读不读一个成员（tiers.py 打分定档，
@@ -128,9 +132,8 @@ local_plugins/                 只在本机用的插件：放进来的包会被 
 | 包 | 哪里用到它的内部 | 版本不对时 |
 |---|---|---|
 | playwright | `browser` 要看它的驱动进程还在不在、卡住时结束它，没有公开的办法 | 日志里 `Render browser not started`，出不了图 |
-| nonebot-adapter-qq | `official_bridge` 换掉它连网关、收事件和写日志的函数 | 启动报错，或者收不到消息 |
 | httpx | `shared.py` 让所有客户端共用一份证书配置 | 日志里一条警告，不换，每次建客户端慢一点。装了 h2 也一样 |
-| nonebot2 | `bot.py` 自己跑它的启动、停机钩子，`skland_resource_resilience` 用它没有公开的启动完成钩子，`official_bridge` 用到驱动里没有公开的机器人表和 HTTP 会话 | 启动报错 |
+| nonebot2 | `bot.py` 自己跑它的启动、停机钩子，`skland_resource_resilience` 用它没有公开的启动完成钩子，`official_bridge` 用到驱动里没有公开的机器人表 | 启动报错 |
 | nonebot-plugin-orm | `deploy/orm_cli.py` 用到它没有公开的数据目录 | 升级数据库的命令报错 |
 
 Python 也只在 3.12 上跑过：`bot.py` 的垃圾回收阈值是按它调的。

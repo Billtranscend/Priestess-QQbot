@@ -2,9 +2,11 @@
 
     model.py      两张表：成员，和怎么认出他
     migrations/   建表
+    keys.py       启动时把按号码记的竞速成绩和配装换成按编号记
 
 处理函数写上 `owner_id: MemberId` 就是发指令的人的编号，被 @ 的人用 member_id(…)：都是第一次见到就建一个。
 只想知道是不是认识的，用 owner_id_of。
+退出名单这类文件里，一个人写成他的号码，没有号码的写 o<编号>（to_list）；读的时候两种都认（marked、marks_of）。
 
 认人先看 openid（平台给的，一个人只有一个）。号码是桥接替他编的，或者早先认出的 QQ 号，只在那个成员还没记下 openid 时才算：
 编号映射表要是从旧备份恢复过，同一个号码可能又发给了别人。
@@ -27,7 +29,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from priestess.app import on_start
 from priestess.commands import provide
 from priestess.database import get_session
+from priestess.paths import data_dir
 
+from . import keys
 from .model import OPENID, PLATFORM, Bind, User
 
 __plugin_meta__ = PluginMetadata(
@@ -39,6 +43,7 @@ __plugin_meta__ = PluginMetadata(
 
 OPENID_LONGEST = 64  # 表里放得下的；平台给的都是 32 个字符
 _joining = asyncio.Lock()  # 一次只建一个：新成员连着发两条消息时，后一条等前一条建好，用同一个编号
+_known: dict[str, int] = {}  # 号码 -> 成员编号：启动时读全，来了新成员就加上。号码是谁不会再变，所以不会过时
 
 
 def _register():
@@ -116,7 +121,9 @@ async def member_id(who: str | int) -> int:
         for row in missing:
             row.bind_id = row.original_id = owner_id
             session.add(row)
+        numbers = [row.platform_id for row in missing if row.platform == PLATFORM]
         await session.commit()
+        _known.update(dict.fromkeys(numbers, owner_id))
         return owner_id
 
 
@@ -126,6 +133,45 @@ async def _asker(event: Event) -> int:
 
 MemberId = Annotated[int, Depends(_asker)]
 provide(MemberId, lambda asked: member_id(asked.sender.id))
+
+
+# ── 名单上怎么写一个人 ────────────────────────────────────────────
+
+
+def mark(owner_id: int) -> str:
+    """名单上代表一个成员的标记。号码会变，编号不会；前面带个 o，也不会和短的 QQ 号混起来。"""
+    return f"o{owner_id}"
+
+
+def marked(text: str) -> int | None:
+    """名单上的一个标记（o<成员编号>，或者号码）是哪个成员；不认识的号码是 None。不查数据库，在别的线程里也能用。"""
+    return int(text[1:]) if text.startswith("o") and text[1:].isdigit() else _known.get(text)
+
+
+async def marks_of(owner_id: int) -> set[str]:
+    """一个成员在名单上可能写成的样子：他的每个号码，和编号。重新加入时全都去掉，退出时写 to_list 挑的那几个。"""
+    async with get_session() as session:
+        query = select(Bind.platform_id).where(Bind.platform == PLATFORM, Bind.bind_id == owner_id)
+        return {mark(owner_id), *(str(number) for number in await session.scalars(query))}
+
+
+def to_list(marks: set[str]) -> set[str]:
+    """退出时写哪几个。有号码就只写号码，旧版本的名单只认它；两样都写的话，在旧版本上重新加入只会去掉号码，再换回来又没有他了。"""
+    return {one for one in marks if one.isdigit()} or marks
+
+
+# ── 启动 ────────────────────────────────────────────────────────
+
+
+@on_start
+async def _get_ready() -> None:
+    """记住每个号码是谁，再把按号码记的成绩和配装换成按编号记。做不成就不让机器人启动：照样跑下去，榜单会是空的。
+
+    bot.py 里它排在定时任务和用到这些文件的插件前面：它们第一次读的时候，已经换好了。"""
+    async with get_session() as session:
+        everybody = await member_numbers(session)
+    _known.update((number, owner) for owner, numbers in everybody.items() for number in numbers)
+    await asyncio.to_thread(keys.bring_up_to_date, data_dir(), _known)
 
 
 @on_start
