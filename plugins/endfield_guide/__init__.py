@@ -38,6 +38,7 @@ from nonebot.exception import MatcherException
 from nonebot.params import Command, CommandArg
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
+from sqlalchemy import select
 
 from plugins.quick_buttons import Rows, rows_fit, rows_of, send_buttons
 from plugins.strict_command import strict
@@ -49,11 +50,14 @@ require("plugins.endfield_wiki")
 
 import nonebot_plugin_localstore as store
 from nonebot_plugin_apscheduler import scheduler
+from nonebot_plugin_orm import get_session
 
 from plugins import answers, ef_theme
 from plugins import endfield_wiki as wiki
 from plugins.endfield_wiki import data as wiki_data
 from plugins.endfield_wiki.lookup import MAX_NAME, normalize, to_pinyin
+from plugins.members import member_numbers
+from plugins.skland.model import Character, SkUser
 
 from . import stages
 from .builds import HOLDING_MIN_LEVEL, BuildStore
@@ -569,7 +573,13 @@ async def _member_pool(bot: Bot, event: MessageEvent) -> tuple[set[str], dict[st
         names = {str(m["user_id"]): m.get("card") or m.get("nickname") or NAMELESS for m in members}
     else:
         names = {str(event.user_id): event.sender.nickname or NAMELESS}
-    return set(names) - echo_store.optout(), names
+    bound = (select(SkUser.owner_id).join(Character, Character.account_id == SkUser.id)
+             .where(Character.app_code == "endfield"))
+    async with get_session() as session:
+        owners = set((await session.scalars(bound)).all())
+        numbers = await member_numbers(session)
+    eligible = {number for owner in owners for number in numbers.get(owner, ())}
+    return (names.keys() & eligible) - echo_store.optout(), names
 
 
 def _fmt_time(seconds: int) -> str:

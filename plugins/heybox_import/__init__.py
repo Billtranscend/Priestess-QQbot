@@ -714,7 +714,9 @@ async def _fetch_game(app_code: str, user_id: int, heybox_id: str) -> GameImport
     except MatcherException:
         raise
     except Exception as e:
-        logger.warning(f"Heybox fetch ({app_code}) failed: {type(e).__name__}: {str(e).splitlines()[0][:120] if str(e) else ''}")  # Playwright 的调用日志里会出现小黑盒 id（所以只记第一行）
+        # 小黑盒 id 会出现在 Playwright 的调用日志里（所以只记第一行），网络出错时第一行的网址里也有
+        said = re.sub(r"\d{5,}", "<id>", next(iter(str(e).splitlines()), ""))
+        logger.warning(f"Heybox fetch ({app_code}) failed: {type(e).__name__}: {said[:120]}")
         return GameImport("failed", fetch_failure_text(e))
     if not _has_data(app_code, result):
         logger.info(f"Heybox import ({app_code}) skipped: no data for this game on the Heybox account")

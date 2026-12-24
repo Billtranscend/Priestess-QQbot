@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from datetime import timedelta
@@ -47,7 +48,7 @@ from plugins.strict_command import CODE_EXPIRED, MENTION_NOT_SEEN, command_with_
 from . import operators, rogue  # noqa: F401  加载时注册肉鸽战绩的指令
 from .query import OperatorQuery, read_query
 from .roster import OperatorCard, list_operators
-from .tiles import PAGE_CSS, WIDTH, _avatar, _img, _rarity, _res, _skill_icon, fill_avatars, foot
+from .tiles import AVATAR_TIMEOUT, PAGE_CSS, WIDTH, _avatar, _img, _rarity, _res, _skill_icon, fill_avatars, foot
 
 __plugin_meta__ = PluginMetadata(
     name="Arknights roster",
@@ -307,7 +308,7 @@ async def _prepare_avatars(cards: list[OperatorCard], home_card: ArkCard | None)
         if secretary := home_card.status.secretary:
             ids.add(secretary.charId)
     try:
-        await fill_avatars(ids)
+        await asyncio.wait_for(fill_avatars(ids), timeout=AVATAR_TIMEOUT)
     except MatcherException:
         raise
     except Exception as e:

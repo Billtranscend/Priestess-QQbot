@@ -400,6 +400,8 @@ class EchoStore:
             before = dict((data["members"].get(qq) or {}).get("records") or {})
             if bind_id is None:
                 return "unbound", before, {}
+            if self.optout() & {qq, *aliases}:  # 用以前的号退出过：存的时候也会去掉
+                return "optout", {}, {}
             roles = (await _load_roles(session, [bind_id], False)).get(bind_id)
             if roles is None:
                 return "unbound", before, {}
@@ -481,7 +483,7 @@ class EchoStore:
                 async with get_session(expire_on_commit=False, autoflush=False) as session:
                     skip = None
                     if gated and bind_id not in away and qq not in optout:
-                        skip = await _skip(session, bind_id, _last_read(qq, data, build_members),
+                        skip = await _skip(session, bind_id, _last_read(qq, data, build_members, roles.default),
                                            roles.usable_ids(), numbers[bind_id])
                     if skip is not None:
                         stats[skip] += 1
@@ -546,7 +548,7 @@ class EchoStore:
                 if not stats["ok"]:  # 对每位群友都一样：每轮取一份就够了
                     self.save_layout(extract_layout(monument["indieHard"]))
                 records.update(self._frozen_for(qq))
-                snapshot = {"ts": time.time(), "records": records}
+                snapshot = {"ts": time.time(), "character_id": char.id, "records": records}
                 break
             except MatcherException:
                 raise
@@ -637,10 +639,10 @@ class EchoStore:
         return rosters
 
 
-def _last_read(qq: str, data: dict, build_members: dict | None) -> float | None:
+def _last_read(qq: str, data: dict, build_members: dict | None, default: _Role | None) -> float | None:
     """上次读这个人的时间：通关记录和配装里较早的那个（/竞速更新 只更新通关记录，名片也可能单独没读到）；缺一样就是 None。"""
     kept = data["members"].get(qq)
-    if not kept:
+    if not kept or default is None or kept.get("character_id", default.id) != default.id:  # 没记角色的是以前存的
         return None
     if build_members is None:
         return kept["ts"]

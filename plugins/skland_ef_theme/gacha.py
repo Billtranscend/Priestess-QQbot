@@ -37,6 +37,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 from nonebot import logger, on_command
 from nonebot.adapters import Event, Message
 from nonebot.exception import MatcherException
@@ -303,11 +304,17 @@ def compose_banner(background: bytes, artwork: bytes) -> bytes:
     return out.getvalue()
 
 
-async def _fetch(client, url: str, cache: Path | None = None) -> bytes:
-    if cache and cache.exists():
-        return cache.read_bytes()
-    response = await client.get(url)
-    response.raise_for_status()
+PICTURE_STARTS = (b"\x89PNG", b"\xff\xd8\xff", b"RIFF", b"GIF8")  # PNG、JPEG、WebP、GIF 文件的开头
+
+
+async def _fetch(client: httpx.AsyncClient, url: str, cache: Path | None = None) -> bytes:
+    if cache and cache.exists() and (kept := cache.read_bytes()).startswith(PICTURE_STARTS):
+        return kept
+    async with asyncio.timeout(60):  # httpx 的读超时不限制整张图的下载时间
+        response = await client.get(url)
+        response.raise_for_status()
+    if not response.content.startswith(PICTURE_STARTS):  # 图源出故障时用 200 回的网页或空内容：存下来就再也不会重新下载
+        raise ValueError("not a picture")
     if cache:
         cache.with_suffix(".tmp").write_bytes(response.content)
         cache.with_suffix(".tmp").replace(cache)
@@ -329,8 +336,6 @@ async def weapon_banner(client, pool_id: str, up6_banner: str) -> Path:
 async def _pool_art(pools: list[EfPool], server_id: str) -> None:
     """为没有横幅图的武器池填好 POOL_ART。"""
     import base64
-
-    import httpx
 
     wanted = [pool for pool in pools if not pool.banner and pool.pool_id not in POOL_ART]
     if not wanted:

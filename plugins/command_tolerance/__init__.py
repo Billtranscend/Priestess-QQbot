@@ -6,6 +6,7 @@
 - 选角色的中文写法：指令后面的 "角色2" / "角色 2"（紧挨着指令也行）换成各指令认的 " -r 2"（/skl角色 卡片上的序号）。
   森空岛账号管理的指令（/skl角色、/skl切换终末地角色 2 ……）本身带“角色”二字，不换。
 - 指令自己没接住的错误：回一句“出错了”，成员不会对着没有回应的指令干等。
+- 一条消息只问用得着的响应器：群里绝大多数是闲聊，用不着把每条指令都问一遍（见 _Relevant）。
 
 前两样只改 event.get_message()，原文留给按钮比对用。
 """
@@ -14,13 +15,21 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import KeysView
+from contextvars import ContextVar
+from importlib.metadata import version
+from typing import Any
 
+import nonebot.message as dispatch
 from nonebot import get_driver, logger
+from nonebot.adapters import Event
 from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, MessageEvent
+from nonebot.consts import CMD_KEY
 from nonebot.exception import AdapterException
-from nonebot.matcher import Matcher
+from nonebot.matcher import Matcher, matchers
 from nonebot.message import event_preprocessor, run_postprocessor
 from nonebot.plugin import PluginMetadata
+from nonebot.rule import CommandRule, TrieRule
 
 __plugin_meta__ = PluginMetadata(
     name="Command tolerance",
@@ -102,3 +111,53 @@ async def _say_failed(matcher: Matcher, bot: Bot, event: MessageEvent, exception
         await bot.send(event, FAILED, at_sender=True)
     except AdapterException as e:
         logger.warning(f"Command tolerance: the failure was not reported ({type(e).__name__})")
+
+
+# ── 只问用得着的 ─────────────────────────────────────────────────
+
+NONEBOT_CHECKED = "2.5.0"  # 下面换的是 nonebot.message 里的两个名字，只认按它核对过的版本
+_EVERY = object()  # 不是消息，或者没能认：照旧全部问一遍
+_command: ContextVar[Any] = ContextVar("command_in_message", default=_EVERY)
+
+
+class _Noted(TrieRule):
+    """NoneBot 问各个响应器之前先认出消息里是哪条指令，这里顺便记下来（没有指令时是 None）。"""
+
+    @classmethod
+    def get_value(cls, bot: Bot, event: Event, state: dict) -> Any:
+        _command.set(_EVERY)  # 处理一条消息时又分发了另一条：不能带着外面那条的
+        found = super().get_value(bot, event, state)
+        if event.get_type() == "message":
+            _command.set(found[CMD_KEY])
+        return found
+
+
+class _Relevant:
+    """代替 nonebot.message 里的 matchers（它只取优先级和每一级的响应器），把别的指令留在外面。
+
+    NoneBot 每条消息都把所有响应器问一遍，每问一个都要开任务、解析参数，七十几条指令要 50 毫秒，
+    而它们里头除了消息里的那一条，本来就一定答“不是”。旁听的、等人回答的没有 CommandRule，照旧都问。"""
+
+    def keys(self) -> KeysView[int]:
+        return matchers.keys()
+
+    def __getitem__(self, priority: int) -> list[type[Matcher]]:
+        command = _command.get()
+        return [matcher for matcher in matchers[priority] if command is _EVERY or _may_answer(matcher, command)]
+
+
+def _may_answer(matcher: type[Matcher], command: tuple[str, ...] | None) -> bool:
+    rules = (checker.call for checker in matcher.rule.checkers)
+    return all(command in rule.cmds for rule in rules if isinstance(rule, CommandRule))
+
+
+def _ask_only_relevant() -> bool:
+    found = version("nonebot2")
+    if found != NONEBOT_CHECKED or dispatch.matchers is not matchers or dispatch.TrieRule is not TrieRule:
+        logger.warning(f"Command tolerance: nonebot2 {found} not checked; every command is asked about every message")
+        return False
+    dispatch.TrieRule, dispatch.matchers = _Noted, _Relevant()
+    return True
+
+
+_ask_only_relevant()
