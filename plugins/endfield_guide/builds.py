@@ -15,12 +15,12 @@ TOP_SETS 个套装展示。两种都在这里算好，由图鉴卡片按稀有�
 
 from __future__ import annotations
 
-import json
+import threading
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
-from plugins.shared import write_json
+from . import members_file
 
 CARD_URL = "https://zonai.skland.com/web/v1/game/endfield/card/detail"
 SLOTS = ("bodyEquip", "armEquip", "firstAccessory", "secondAccessory")
@@ -164,10 +164,11 @@ class BuildStore:
     def __init__(self, data_file: Path) -> None:
         self.data_file = data_file
         self._summed: dict[Callable, tuple] = {}
+        self._summing = threading.Lock()  # 几张卡同时要时，只算一遍
 
     def load(self) -> dict:
         try:
-            return json.loads(self.data_file.read_text("utf-8"))
+            return members_file.read(self.data_file)
         except (OSError, ValueError):
             return {"members": {}}
 
@@ -180,7 +181,7 @@ class BuildStore:
         return {"schema": BUILD_SCHEMA, "members": members}
 
     def save(self, members: dict) -> None:
-        write_json(self.data_file, self.snapshot(members), ensure_ascii=False)
+        members_file.prepare(self.data_file, self.snapshot(members)).replace(self.data_file)
 
     def forget(self, numbers: set[str]) -> int:
         """删掉这些号的配装（封禁）；返回删了几个。调用方持有 EchoStore.builds_lock。"""
@@ -200,11 +201,12 @@ class BuildStore:
         return self._sum(aggregate, exclude)
 
     def _sum[T](self, compute: Callable[[dict, set[str]], T], exclude: set[str]) -> T:
-        """汇总结果；文件或退出名单变化时重新计算。文件有好几 MB，就算在别的线程里解析，别的指令也得等它。"""
+        """汇总结果；文件或退出名单变化时重新计算。"""
         try:
             key = self.data_file.stat().st_mtime, frozenset(exclude)
         except OSError:
             return compute({}, exclude)
-        if self._summed.get(compute, (None,))[0] != key:
-            self._summed[compute] = key, compute(self.load().get("members") or {}, exclude)
-        return self._summed[compute][1]
+        with self._summing:
+            if self._summed.get(compute, (None,))[0] != key:
+                self._summed[compute] = key, compute(self.load().get("members") or {}, exclude)
+            return self._summed[compute][1]

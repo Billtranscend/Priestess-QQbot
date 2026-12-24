@@ -218,12 +218,12 @@ def _loose_usage(series: dict) -> dict | None:
     return None
 
 
-def _partners(operator_id: str) -> dict | None:
+async def _partners(operator_id: str) -> dict | None:
     """该干员在群友高难通关中的队友，由 endfield_guide 保存（没有数据时为 None）。"""
     with contextlib.suppress(Exception):
         from plugins import endfield_guide
 
-        return endfield_guide.team_partners().get(operator_id)
+        return (await endfield_guide.team_partners()).get(operator_id)
     return None
 
 
@@ -286,16 +286,19 @@ async def send_result(result: Result, matcher: type[Matcher]) -> None:
             html = render.weapon_html(weapon, icon, version, result.note)
         elif result.kind == "equip_set":
             equip_set = index["equip_sets"][result.id]
-            stats, min_sample = _builds()
+            stats, min_sample = await asyncio.to_thread(_builds)
             srcs = await asyncio.gather(*(_cached_image(data.equip_icon_url(p["icon"]), f"eq_{p['icon']}.png") for p in equip_set["pieces"]))
             icons = {p["id"]: src for p, src in zip(equip_set["pieces"], srcs)}
-            usage = _loose_usage(equip_set) if equip_set.get("loose") else stats["sets"].get(equip_set["name"])
+            if equip_set.get("loose"):
+                usage = await asyncio.to_thread(_loose_usage, equip_set)  # 每次都要读配装的整个文件
+            else:
+                usage = stats["sets"].get(equip_set["name"])
             html = render.equip_set_html(equip_set, icons, version, usage, min_sample, result.note)
         else:
             op = index["operators"][result.id]
             icon = await _cached_image(data.char_icon_url(op["id"]), f"chr_{op['id']}.png")
             sig = index["weapons"].get(op.get("signature_weapon") or "", {}).get("name", "")
-            stats, min_sample = _builds()
+            stats, min_sample = await asyncio.to_thread(_builds)
             builds = stats["operators"].get(op["name"])
             items = index.get("equip_items", {})
             listed = (builds.get("by_potential") if op.get("rarity") == 6 else builds.get("builds")) or [] if builds else []
@@ -305,7 +308,7 @@ async def send_result(result: Result, matcher: type[Matcher]) -> None:
             pieces = {n: {"src": src, "attrs": items[n]["attrs"]} for n, src in zip(names, srcs)}
             ship = [slot["icon"] for slot in op.get("logistics", []) if slot.get("icon")]
             ship_srcs = await asyncio.gather(*(_cached_image(data.logistics_icon_url(i), f"ship_{i}.png") for i in ship))
-            team = _partners(op["id"])
+            team = await _partners(op["id"])
             mates = sorted({cid for cid, _ in (team or {}).get("mates", [])} | {cid for ids, _ in (team or {}).get("teams", []) for cid in ids} - {op["id"]})
             mate_srcs = await asyncio.gather(*(_cached_image(data.char_icon_url(c), f"chr_{c}.png") for c in mates))
             names = {cid: o["name"] for cid, o in index["operators"].items()}

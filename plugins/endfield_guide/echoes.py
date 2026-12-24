@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from itertools import batched
@@ -36,11 +36,12 @@ from plugins import skland_exits as exits
 from plugins.endfield_wiki.data import TIERS, split_stage_name
 from plugins.members import owner_id_of
 from plugins.members.model import Bind
-from plugins.shared import prepare_text, tell_superusers, write_json
+from plugins.shared import tell_superusers, write_json
 from plugins.skland.model import Character, CharacterDefault, SkUser
 from plugins.skland_activity.status import RecordError, Unreadable, signed_get
 from plugins.skland_away import paused_owners
 
+from . import members_file
 from .builds import CARD_URL, BuildStore, extract, role_roster
 
 WAR_ECHOES_URL = "https://zonai.skland.com/api/v1/game/endfield/card/war-echoes"
@@ -48,7 +49,7 @@ INDIE_HARD_URL = "https://zonai.skland.com/api/v1/game/endfield/card/indie-hard"
 DIFFICULTY_FIELDS = (("normalDungeon", "普通"), ("hardDungeon", "困难"), ("cruelDungeon", "残酷"))
 REQUEST_GAP = 2.0  # 同一个 worker 两次请求之间的间隔
 WORKERS = 10  # 每个出口同时拉取的群友数：10 个时森空岛没有变慢，和两款抽卡同步三项同时开也没有限流
-SAVE_SECONDS = 300  # 采集中途隔多久保存一次通关记录：整份约 20 MB
+SAVE_SECONDS = 300  # 采集中途隔多久保存一次通关记录：整份约 30 MB
 CARD_RETRY_PAUSE = 120  # 名片读不了的群友等这一轮跑完、再隔这么久重读一遍：森空岛名片接口出错多是几分钟一阵
 ROLES_RETRY = 15  # 一批群友的角色没从数据库读出来，隔多少秒再读一次
 ECHO_SCHEMA = 2  # 2：同一关在多个赛季重复出现时保留最快的通关（1 保留的是最新的）
@@ -191,25 +192,6 @@ class _RoleQueue:
             return await _load_roles(session, owners, self.all_roles)
 
 
-def _prepare_snapshot(path: Path, data: dict) -> Path:
-    """逐个成员编码，避免一次编码整份文件长时间占用 GIL 和大块内存。"""
-    encoder = json.JSONEncoder(ensure_ascii=False)
-
-    def chunks(items: dict, root: bool) -> Iterator[str]:
-        yield "{"
-        for i, (key, value) in enumerate(items.items()):
-            if i:
-                yield encoder.item_separator
-            yield encoder.encode(str(key)) + encoder.key_separator
-            if root and key == "members":
-                yield from chunks(value, False)
-            else:
-                yield encoder.encode(value)
-        yield "}"
-
-    return prepare_text(path, chunks(data, True))
-
-
 class EchoStore:
     def __init__(self, data_file: Path, optout_file: Path, layout_file: Path | None = None, frozen_file: Path | None = None) -> None:
         self.data_file = data_file
@@ -239,7 +221,7 @@ class EchoStore:
 
     def load(self) -> dict:
         try:
-            return json.loads(self.data_file.read_text("utf-8"))
+            return members_file.read(self.data_file)
         except (OSError, ValueError):
             return {"members": {}}
 
@@ -262,7 +244,7 @@ class EchoStore:
             for qq in excluded():
                 members.pop(qq, None)
             while True:
-                tmp = _prepare_snapshot(target, data)
+                tmp = members_file.prepare(target, data)
                 try:
                     with self._publish:
                         removed = members.keys() & excluded()
@@ -423,9 +405,9 @@ class EchoStore:
             if builds is not None:
                 await held.enter_async_context(self.builds_lock)
             if clears:  # 只读名片的那一轮不写通关记录：不挡 /竞速更新
-                await held.enter_async_context(self.lock)
-                self.collecting = True
+                self.collecting = True  # 还在等别人的 /竞速更新 时就算：封禁不会排到这一整轮后面
                 held.callback(setattr, self, "collecting", False)
+                await held.enter_async_context(self.lock)
             # 拿到锁才算开始：两趟赶到一起时，后一趟在等锁的时候不记开始，前一趟的结束行就不会让它看起来已经停了。
             # deploy/restart_when_idle.py 认这三行的开头（开始了没结束就不重启），改字时两边一起改
             started, stats = time.time(), Counter()

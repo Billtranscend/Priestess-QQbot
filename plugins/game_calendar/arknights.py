@@ -19,6 +19,7 @@ import asyncio
 import json
 import re
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
@@ -160,12 +161,17 @@ def _operator_names(character_table: Path) -> dict[str, str]:
         return {}
 
 
-async def refresh(cache_file: Path, character_table: Path) -> str:
-    """把索引更新到最新。返回做了什么（什么都没做时为 "unchanged"）。"""
+async def refresh(cache_file: Path, character_table: Path, on_new_version: Callable[[], Awaitable[None]]) -> str:
+    """把索引更新到最新。返回做了什么（什么都没做时为 "unchanged"）。
+
+    游戏数据出了新版本，先等 on_new_version 把别的页面用的那几张表也更新了：新干员的名字要从里面查，
+    卡池页、欧非榜、开盒也不用等到第二天早上的检查。"""
     cached = load(cache_file)
     now, done = time.time(), []
     async with httpx.AsyncClient(timeout=httpx.Timeout(90, connect=20), follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         version = (await _fetch(client, VERSION_URL)).text.strip()
+        if cached.get("version") != version:
+            await on_new_version()
         if cached.get("version") != version or "game_activities" not in cached or now - cached.get("fetched", 0) >= MAX_AGE:
             names = _operator_names(character_table)
             try:

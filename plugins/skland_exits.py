@@ -91,8 +91,9 @@ async def live() -> tuple[list[str | None], int]:
     return available, down
 
 
-def send_from(address: str | None, *, paced: bool = False) -> None:
-    """只在当前任务选择出口，None 让系统按默认路由发送。paced：这个任务发往森空岛的请求按 API_PER_MINUTE 排队。"""
+def send_from(address: str | None, *, paced: bool = True) -> None:
+    """只在当前任务选择出口，None 让系统按默认路由发送。自己选出口的都是全员任务：发往森空岛的请求按 API_PER_MINUTE
+    排队，有自己的限速时才写 paced=False。"""
     _address.set(address)
     _paced.set(paced)
 

@@ -81,7 +81,7 @@ async def forget_members(numbers: set[str]) -> int:
     那一轮遇到没有默认角色的人会自己删掉；采集前就拉到了的，下一晚删。"""
     dropped = 0
     for lock, store in ((echo_store.lock, echo_store), (echo_store.builds_lock, build_store)):
-        if lock.locked():
+        if lock.locked() and (store is build_store or echo_store.collecting):  # 只是有人在 /竞速更新，等几秒就好
             continue
         async with lock:
             dropped += await asyncio.to_thread(store.forget, numbers)
@@ -287,37 +287,43 @@ async def _send_page(matcher, build, fallback: str) -> None:
 
 _partners_cache: dict = {"key": None, "value": {}}
 _echoes_cache: dict = {"key": None, "value": None}
+_reading, _counting = asyncio.Lock(), asyncio.Lock()  # 几个人同时要时，只读一遍、只算一遍
 
 
-def team_partners() -> dict[str, dict]:
-    """群友已存通关记录中每个干员的队友（endfield_wiki 用于其卡片），通关记录变化时重新计算。"""
-    try:
-        key = (echo_store.data_file.stat().st_mtime, echo_store.optout_file.stat().st_mtime if echo_store.optout_file.exists() else 0)
-    except OSError:
-        return {}
-    if _partners_cache["key"] != key:
-        data, out = _load_echoes(), echo_store.optout()
-        members = {qq: member for qq, member in data["members"].items() if qq not in out}  # 退出统计的人不算进资料卡；共用的数据不能改，另建一份
-        _partners_cache.update(key=key, value=partners({"members": members}, ENDMIN_IDS))
-    return _partners_cache["value"]
+async def team_partners() -> dict[str, dict]:
+    """群友已存通关记录中每个干员的队友（endfield_wiki 用于其卡片）。
+
+    每晚采集完（配装只有采集时才写）、有人退出统计、图鉴认识了新干员时才重新算：卡片上写的是每天更新，
+    有人发 /竞速更新 不用全部重来。
+    """
+    async with _counting:
+        written = (file.stat().st_mtime if file.exists() else 0 for file in (build_store.data_file, echo_store.optout_file))
+        key = (frozenset(wiki._resolver()[0]["operators"]), *written)
+        if _partners_cache["key"] != key:
+            data, out = await _load_echoes(), echo_store.optout()
+            members = {qq: member for qq, member in data["members"].items() if qq not in out}  # 退出统计的人不算进资料卡；共用的数据不能改，另建一份
+            _partners_cache.update(key=key, value=await asyncio.to_thread(partners, {"members": members}, ENDMIN_IDS))
+        return _partners_cache["value"]
 
 
-def _load_echoes() -> Mapping:
+async def _load_echoes() -> Mapping:
     """已存的通关记录，森空岛的 md5(charId) 已还原成游戏里的干员 id。
 
-    竞速榜、干员统计和队友搭配共用一份，文件或干员名单变了才重新解析（整份约 20 MB，解析要卡约 0.4 秒）。
+    竞速榜、干员统计和队友搭配共用一份，文件或干员名单变了才重新解析：整份约 30 MB，在别的线程里要半秒多，不耽误别人。
     所以调用方绝不能改它：最外两层是只读的，更深的也不许改，要改先拷贝。
     采集和 /竞速更新 要写文件，用 echo_store.load() 读新的。
     """
     operators = wiki._resolver()[0]["operators"]
-    try:
-        stat = echo_store.data_file.stat()
-    except OSError:
-        return _read_only({"members": {}})
-    key = (stat.st_mtime_ns, stat.st_size, frozenset(operators))
-    if _echoes_cache["key"] != key:
-        _echoes_cache.update(key=key, value=_read_only(_with_game_ids(echo_store.load(), operators)))
-    return _echoes_cache["value"]
+    async with _reading:
+        try:
+            stat = echo_store.data_file.stat()
+        except OSError:
+            return _read_only({"members": {}})
+        key = (stat.st_mtime_ns, stat.st_size, frozenset(operators))
+        if _echoes_cache["key"] != key:
+            data = await asyncio.to_thread(lambda: _with_game_ids(echo_store.load(), operators))
+            _echoes_cache.update(key=key, value=_read_only(data))
+        return _echoes_cache["value"]
 
 
 def _with_game_ids(data: dict, operators: dict) -> dict:
@@ -750,7 +756,7 @@ def _stage_buttons(board: list[dict], difficulty: str | None) -> Rows:
 async def _send_speed(bot: Bot, event: MessageEvent, matcher, groups: list[dict], difficulty: str | None, title: str, subtitle: str) -> None:
     try:
         pool, names = await _member_pool(bot, event)
-        data = _load_echoes()
+        data = await _load_echoes()
         requester = str(event.user_id)
         limit = 20 if len(groups) == 1 else 5
         cards = []
@@ -923,10 +929,10 @@ async def _(arg: Message = CommandArg()) -> None:
     keys, label = scope
     try:
         optout = echo_store.optout()
-        roles, held = build_store.holdings(optout)
-        data = _load_echoes()
+        roles, held = await asyncio.to_thread(build_store.holdings, optout)
+        data = await _load_echoes()
         pool = set(data.get("members", {})) - optout  # 所有绑定的玩家，不只本群
-        clears, raw = usage_rates(data, pool, keys)
+        clears, raw = await asyncio.to_thread(usage_rates, data, pool, keys)
         players = sum(1 for qq, m in data.get("members", {}).items() if qq in pool and any(k in keys for k in m.get("records", {})))
         operators = wiki._resolver()[0]["operators"]
         used = Counter()

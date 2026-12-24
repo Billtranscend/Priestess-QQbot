@@ -583,20 +583,13 @@ async def _reconcile_later(character_id: int, delay: float) -> None:
         return
 
 
-def _schedule_reconcile(character_id: int, delay: float = RECONCILE_DELAY) -> None:
+def _schedule_reconcile(character_id: int, delay: float) -> None:
     if character_id in _due:
         return
     _due.add(character_id)
     task = asyncio.get_running_loop().create_task(_reconcile_later(character_id, delay))
     _reconciling.add(task)
     task.add_done_callback(_reconciling.discard)
-
-
-def official_rows_added(character_id: int) -> None:
-    """这个角色存进了新的官方行（/zmd抽卡记录更新）：稍后按快照重建导入的行。其他同步由下面的监听者处理。"""
-    if character_id not in _due:
-        with contextlib.suppress(Exception):
-            _schedule_reconcile(character_id)
 
 
 async def _after_official_sync(owner_id: int, status: str, records: int, final: bool, app_code: str = "endfield") -> None:

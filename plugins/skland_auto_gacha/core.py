@@ -151,11 +151,11 @@ class Queue:
                 WHERE due<=? {skip} ORDER BY CASE reason WHEN 'bind' THEN 0 ELSE 1 END, rowid LIMIT 1""",
                 (time.time(), *busy)).fetchone()
 
-    def waiting(self, user_id: int, reason: str = "bind") -> bool:
-        """该用户的这类同步已在排队或正在运行，且尚未失败。"""
+    def waiting(self, user_id: int, reason: str = "bind", *, retries: bool = False) -> bool:
+        """该用户的这类同步已在排队或正在运行，且尚未失败；retries：失败过、还会重试的也算。"""
         with self.connection() as db:
-            return db.execute("SELECT 1 FROM pending WHERE user_id=? AND reason=? AND attempts=0",
-                              (user_id, reason)).fetchone() is not None
+            return db.execute("SELECT 1 FROM pending WHERE user_id=? AND reason=? AND (attempts=0 OR ?)",
+                              (user_id, reason, retries)).fetchone() is not None
 
     def last_read(self, user_id: int) -> float | None:
         """最后一次同步成功（含部分角色成功）的时间；最后一次是失败、或者从没同步过时为 None。"""

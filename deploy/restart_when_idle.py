@@ -39,7 +39,7 @@ JOB_WINDOWS = (
     ((2, 9), (2, 15), None, "Arknights operator stats (02:10)"),
     ((3, 49), (3, 55), None, "daily backup (03:50)"),
     ((3, 59), (4, 20), 0, "weekly Skland health check (Mon 04:00)"),
-    ((4, 39), (4, 45), None, "image refill (04:40)"),
+    ((4, 39), (4, 47), None, "image refill and Heybox clean-up (04:40, 04:45)"),
     ((6, 9), (6, 12), None, "Heybox login renewal (06:10)"),
     ((7, 59), (8, 5), None, "calendar notices held over the night (08:00)"),
     ((8, 59), (9, 2), None, "game data update (09:00)"),

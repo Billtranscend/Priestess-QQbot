@@ -1378,7 +1378,7 @@ async def _run_workers(
     """只在各自的 worker 任务里同时设置限速器和请求来源。"""
     async def worker(route: Exit, queue: _AccountQueue) -> None:
         paced_by.set(route.pace)
-        exits.send_from(route.address)
+        exits.send_from(route.address, paced=False)  # 限速由上面的 pace 管
         await consume(queue)
 
     await asyncio.gather(*(

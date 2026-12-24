@@ -226,9 +226,9 @@ def queue_after_binding(owner_id: int) -> bool:
     return True
 
 
-def bind_sync_pending(user_id: int) -> bool:
-    """绑定时排入的同步，第一次尝试还没结束。"""
-    return _queue is not None and _queue.waiting(user_id)
+def bind_sync_pending(user_id: int, *, retries: bool = False) -> bool:
+    """绑定时排入的同步，第一次尝试还没结束；retries：失败过、还会重试的也算。"""
+    return _queue is not None and _queue.waiting(user_id, retries=retries)
 
 
 def login_lost(owner_id: int) -> bool:
@@ -265,7 +265,7 @@ async def _save_role(owner_id: int, role, token: str, records: dict, versions: d
     return total
 
 
-async def _tell_listeners(uid: int, status: str, records: int, final: bool) -> None:
+async def tell_listeners(uid: int, status: str, records: int, final: bool) -> None:
     for listener in list(sync_listeners):
         try:
             await listener(uid, status, records, final)
@@ -341,7 +341,7 @@ async def _work(address: str | None) -> None:
                 status, final = _queue.fail(item, exc)
                 logger.warning("auto-efgacha update_failed reason={} attempt={} status={} error_type={}",
                                item[2], item[3] + 1, status, type(exc).__name__)
-                await _tell_listeners(item[0], "failed", 0, final)
+                await tell_listeners(item[0], "failed", 0, final)
             else:
                 if skip is not None:
                     _queue.skip(item)
@@ -350,7 +350,7 @@ async def _work(address: str | None) -> None:
                     _queue.finish(item, status, records)
                     logger.info("auto-efgacha update_done reason={} status={} new_records={}",
                                 item[2], status, records)
-                    await _tell_listeners(item[0], status, records, True)
+                    await tell_listeners(item[0], status, records, True)
         finally:
             _working.discard(item[0])
         await asyncio.sleep(REQUEST_GAP)

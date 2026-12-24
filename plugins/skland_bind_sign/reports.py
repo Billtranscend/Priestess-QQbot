@@ -94,14 +94,19 @@ def expect(owner_id: int, games: list[str]) -> None:
 def still_syncing(owner_id: int, game: str) -> str:
     """绑定后的同步还没有结果时，抽卡记录指令该回的话；可以看了时是空串。只管已经告诉成员要等的同步。"""
     entry = _load_pending().get(str(owner_id))
-    try:
-        if entry is None or not QUEUES[game].bind_sync_pending(owner_id):
-            return ""
-    except (sqlite3.Error, OSError) as e:  # 不知道还在不在拉取：让他看，不拦
-        logger.warning(f"Skland binding: gacha queue not read ({type(e).__name__})")
+    if entry is None or not _queued(game, owner_id):
         return ""
     privately = entry.get("private") or not entry.get("group_id")  # 和报告的地方一致
     return SYNC_BUSY.format(where="私聊" if privately else "在这里")
+
+
+def _queued(game: str, owner_id: int, *, retries: bool = False) -> bool:
+    """绑定时排的同步还没结束（见 bind_sync_pending）。队列读不了时当作结束了：让他看，也照常报告。"""
+    try:
+        return QUEUES[game].bind_sync_pending(owner_id, retries=retries)
+    except (sqlite3.Error, OSError) as e:
+        logger.warning(f"Skland binding: gacha queue not read ({type(e).__name__})")
+        return False
 
 
 def _rank_opted_out(qq: str, owner_id: int) -> set[str]:
@@ -159,7 +164,12 @@ async def _on_synced(game: str, owner_id: int, status: str, records: int, final:
     results = entry.get("results") or {}
     if game not in results or results[game] is not None:  # 绑定时没有为这个游戏排同步，或者已经有了结果
         return
-    results[game] = [status, records]
+    pulled = entry.setdefault("pulled", {})
+    if _queued(game, owner_id, retries=True):  # 手动更新只拉了一个角色：条数先记着，等排队的那次拉完全部角色再报告
+        pulled[game] = pulled.get(game, 0) + records
+        _save_pending(pending)
+        return
+    results[game] = [status, records + pulled.get(game, 0)]
     if None in results.values():  # 另一个游戏还没结束
         _save_pending(pending)
         return

@@ -42,6 +42,7 @@ require("nonebot_plugin_localstore")
 require("plugins.skland")
 require("plugins.endfield_wiki")
 require("plugins.skland_ef_theme")
+require("plugins.skland_resource_resilience")
 
 import nonebot_plugin_localstore as store
 from nonebot_plugin_apscheduler import scheduler
@@ -54,6 +55,7 @@ from plugins.quick_buttons import send_buttons
 from plugins.shared import first_bot, write_json
 from plugins.skland.config import GACHA_DATA_PATH
 from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data
+from plugins.skland_resource_resilience import renew_data
 
 from . import arknights, themes
 from .schemas.arknights import Snapshot as ArkSnapshot
@@ -687,7 +689,7 @@ async def _check() -> None:
 @scheduler.scheduled_job("interval", minutes=ARKNIGHTS_REFRESH_MINUTES, id="game_calendar_arknights")
 async def _refresh_arknights() -> None:
     try:
-        outcome = await arknights.refresh(ARKNIGHTS_FILE, GACHA_DATA_PATH / "character_table.json")
+        outcome = await arknights.refresh(ARKNIGHTS_FILE, GACHA_DATA_PATH / "character_table.json", renew_data)
     except Exception as e:
         logger.warning(f"Arknights calendar data not refreshed: {type(e).__name__}")
         return

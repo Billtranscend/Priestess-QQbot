@@ -56,7 +56,7 @@ from plugins.shared import begin_write, heybox_hint, heybox_hints_left, insert_n
 from plugins.skland.api import SklandAPI, SklandLoginAPI
 from plugins.skland.errors import SklandException
 from plugins.skland.model import Character, SkUser
-from plugins.skland.replies import OTHER_RESCAN, check_user_character, request_failed
+from plugins.skland.replies import OTHER_RESCAN, check_user_character, rescan_text
 from plugins.skland.schemas.account import CRED
 from plugins.skland.schemas.ark_card import ArkCard
 from plugins.skland.schemas.ark_gacha import GachaInfo
@@ -204,11 +204,9 @@ async def _show(viewer_id: int, session: async_scoped_session, asked: PullsAsked
     hinting = own and not imported and heybox_hints_left(character_id)  # 小黑盒提醒只对看自己记录的人说
     card = None
     if kind is not None:
-        card = await _card(session, user, character, quiet=not own)  # 别人的角色卡只是头像和等级：取不到照样出图
-        if card is None and own:  # 原因已经发给成员了
-            return
+        card = await _card(session, user, character, tell=own)
     elif hinting:
-        card = await _card(session, user, character, quiet=True)  # 取不到就不提醒，菜单照发（同 /zmd抽卡记录）
+        card = await _card(session, user, character)  # 取不到就不提醒，菜单照发（同 /zmd抽卡记录）
     else:
         await session.rollback()
     hint = ""
@@ -227,9 +225,7 @@ async def _show(viewer_id: int, session: async_scoped_session, asked: PullsAsked
         if card is None:
             await session.refresh(user)  # 回滚、提交之后 ORM 对象已过期：先重新读，否则取角色卡时 MissingGreenlet
             await session.refresh(character)
-            card = await _card(session, user, character, quiet=not own)  # 别人的角色卡只是头像和等级：取不到照样出图
-            if card is None and own:  # 原因已经发给成员了
-                return
+            card = await _card(session, user, character, tell=own)
     key = next((key for key in summary.kinds if layout.TITLES[key] == kind), None)
     if key is None:
         await answers.send(f"没有「{kind}」的抽卡记录，可以看的有：{'、'.join(titles)}", reply_to=True)
@@ -261,10 +257,10 @@ async def _fetch_card(user: SkUser, character: Character) -> ArkCard:
 
 
 async def _card(
-    session: async_scoped_session, user: SkUser, character: Character, *, quiet: bool = False,
+    session: async_scoped_session, user: SkUser, character: Character, *, tell: bool = False,
 ) -> ArkCard | None:
-    """角色卡（头像、等级、建号时间）；刷新过的 token 一并存下。取不到时返回 None，原因告诉成员。
-    `quiet`：卡只是锦上添花（别人的头像、小黑盒提醒），什么错都不说、都当作取不到。"""
+    """角色卡（头像、等级、建号时间）；刷新过的 token 一并存下。这些只是装饰，取不到时返回 None，存着的记录照样出图。
+    `tell`：是他自己的，登录过期了就先叫他重新扫码。"""
     key, now = (character.id, character.uid), time.monotonic()
     for old in [old for old, (_, at) in _cards.items() if now - at >= CARD_TTL]:
         del _cards[old]
@@ -273,18 +269,13 @@ async def _card(
         return _cards[key][0]
     try:
         card = await _fetch_card(user, character)
-    except SklandException as error:
-        await session.commit()
-        if not quiet:
-            await answers.send(request_failed(error), at_sender=True)
-        return None
     except MatcherException:
         raise
     except Exception as error:
-        if not quiet:
-            raise
         logger.warning(f"Arknights role card unavailable: {type(error).__name__}")
         await session.commit()
+        if tell and (rescan := rescan_text(error)):
+            await answers.send(rescan, at_sender=True)
         return None
     await session.commit()  # 保存刷新过的 token
     _cards[key] = card, time.monotonic()
@@ -478,9 +469,9 @@ def queue_after_binding(owner_id: int) -> bool:
     return True
 
 
-def bind_sync_pending(owner_id: int) -> bool:
-    """绑定时排入的同步，第一次尝试还没结束。"""
-    return _queue is not None and _queue.waiting(owner_id)
+def bind_sync_pending(owner_id: int, *, retries: bool = False) -> bool:
+    """绑定时排入的同步，第一次尝试还没结束；retries：失败过、还会重试的也算。"""
+    return _queue is not None and _queue.waiting(owner_id, retries=retries)
 
 
 def login_lost(owner_id: int) -> bool:

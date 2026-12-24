@@ -573,7 +573,7 @@ async def _pull_new(owner_id: int, role: SimpleNamespace, access_token: str | No
     if not access_token:
         await answers.send(NO_TOKEN, at_sender=True)
         return None
-    from plugins import heybox_import, skland_auto_gacha  # 用到时才导入：不依赖插件的加载顺序
+    from plugins import skland_auto_gacha  # 用到时才导入：不依赖插件的加载顺序
 
     try:
         added = await skland_auto_gacha.sync_role(owner_id, role, access_token)
@@ -585,8 +585,8 @@ async def _pull_new(owner_id: int, role: SimpleNamespace, access_token: str | No
         logger.warning(f"Endfield gacha update not saved: {added}")
         await answers.send(SYNC_FAILED, at_sender=True)
         return None
-    if added:  # 新行不经过 ORM：导入的小黑盒行照样按新的官方行重建
-        heybox_import.official_rows_added(role.id)
+    # 和排队的同步一样：小黑盒导入据此重建，绑定后的报告据此作数
+    await skland_auto_gacha.tell_listeners(owner_id, "success", added, True)
     return added
 
 

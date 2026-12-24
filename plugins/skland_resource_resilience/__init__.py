@@ -87,6 +87,14 @@ async def check_data(refresh_profiles: bool = True) -> None:
         logger.warning(f"Skland data check failed: {type(e).__name__}")
 
 
+async def renew_data() -> None:
+    """活动日历先看到了新版本：查完再回来。别处正在检查时等它查完，不再查一遍。"""
+    if not _data.locked():
+        return await check_data(refresh_profiles=False)
+    async with _data:
+        pass
+
+
 async def check_images(repair: bool = False) -> None:
     """repair：版本没变也按目录树补缺；已有的图片两种情况都不重下。"""
     if _images.locked():
