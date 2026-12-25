@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from plugins.radar import average
+from plugins.open_box import average
 
 from .roster import OperatorCard
 
@@ -20,8 +20,6 @@ MAX_SKILL = 7
 MASTERY = 3
 MODULE = 3
 TRUST = 200
-POTENTIAL = 5  # 从 0 算起
-MAIN = 12  # 一队
 MASTERED_SKILLS = 2  # 专精看练得最好的几个技能
 CLOSEST = 12  # 列出几位还没练满的
 WORTH = 0.4  # 练到这么多才列出还差什么：刚开始练的样样都差，说不出重点
@@ -92,15 +90,14 @@ def rank(cards: Iterable[OperatorCard]) -> list[Training]:
     return sorted(trained, key=lambda one: (one.stars == 6, one.total, one.mastered, one.trust), reverse=True)
 
 
-def main_team(trained: list[Training]) -> list[Training]:
-    """一队：精英化高的先来，一样的照 rank 的先后。三星和以下的没有专精和模组，早早就满了，不算进来。"""
-    team = [one for one in trained if one.promotable]
-    return sorted(team, key=lambda one: one.card.character.evolvePhase, reverse=True)[:MAIN]
+def shown(trained: list[Training], filtered: bool) -> list[Training]:
+    """图上画谁：没写筛选词时只画六星，一位六星都没有就都画。"""
+    return trained if filtered else [one for one in trained if one.stars == 6] or trained
 
 
 def closest(trained: list[Training]) -> list[Training]:
-    """最接近练满、还没练满的几位六星。"""
-    return [one for one in trained if one.stars == 6 and one.total >= WORTH and one.missing][:CLOSEST]
+    """最接近练满、还没练满的几位。"""
+    return [one for one in trained if one.total >= WORTH and one.missing][:CLOSEST]
 
 
 def _counted(trained: list[Training]) -> list[tuple[str, int, int]]:
@@ -113,19 +110,7 @@ def _counted(trained: list[Training]) -> list[tuple[str, int, int]]:
     ]
 
 
-def tally(trained: list[Training]) -> list[tuple[str, int, int]]:
-    """图上的总数：名字、有几个、最多几个。"""
-    six, skilled = [one for one in trained if one.stars == 6], [one for one in trained if one.masterable]
-    potentials = [one.card.character.potentialRank for one in trained if one.card.entry.has_potential]
-    return [
-        *_counted(trained),
-        ("技能全专三", sum(one.mastered == one.masterable for one in skilled), len(skilled)),
-        ("满信赖", sum(one.trust >= 1 for one in trained), len(trained)),
-        ("满潜能", sum(rank >= POTENTIAL for rank in potentials), len(potentials)),
-        ("练满的六星", sum(not one.missing for one in six), len(six)),
-    ]
-
-
 def table(trained: list[Training]) -> dict[int, list[tuple[str, int, int]]]:
-    """六星到四星各一行，每一列和总数里的一样：名字、有几个、最多几个。"""
-    return {stars: _counted([one for one in trained if one.stars == stars]) for stars in (6, 5, 4)}
+    """六星到四星各一行，一位都没有的不列；每一列是名字、有几个、最多几个。"""
+    rarities = {stars: [one for one in trained if one.stars == stars] for stars in (6, 5, 4)}
+    return {stars: _counted(held) for stars, held in rarities.items() if held}

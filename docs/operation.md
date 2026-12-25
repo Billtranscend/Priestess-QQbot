@@ -85,7 +85,7 @@ sudo systemctl start nonebot
 | 01:15 | 两款游戏的欧非榜全员重算 | `skland_gacha_rank` |
 | 02:10 | 汇总已绑定账号的明日方舟练度，干员资料卡用它 | `arknights_wiki` |
 | 04:00 | [账号体检](#账号体检)：细查当晚没签上的账号，失效的解绑 | `skland_health` |
-| 04:40 | 补齐缺少的明日方舟技能图标和干员头像 | `skland_resource_resilience` |
+| 04:40 | 补齐缺少的明日方舟技能图标、干员头像和半身立绘 | `skland_resource_resilience` |
 | 04:45 | 删掉已解绑的角色留下的小黑盒数据 | `heybox_import` |
 | 06:10、18:10 | 续期小黑盒登录，用 `/小黑盒登录` 登录过才运行 | `heybox_import` |
 | 09:00 | 更新明日方舟的数据和终末地卡池表 | `skland_resource_resilience`、`skland_ef_pools` |
@@ -260,7 +260,7 @@ sudo -u postgres psql -d priestess -c "SELECT setval(pg_get_serial_sequence('non
 
 **图里的中文显示成方块。** 装上 `fonts-wqy-zenhei`，然后重启。
 
-**刚部署好，`/mrfz开盒` 里有些技能图标是空的。** 图标有四千多个，每天凌晨和每次启动时各下载一批，要几天才齐。
+**刚部署好，`/mrfz开盒` 里有些技能图标是空的，养成统计里画的是头像。** 图片有五千多张，每天凌晨和每次启动时各下载一批，要十来天才齐；半身立绘最后下载，没有的先用头像。
 
 **活动、卡池或下期轮换没有显示。** 终末地的来自 AKEData 和游戏内的公告，明日方舟的来自游戏内的公告和 ArknightsGameResource，卡池的 UP 有一部分来自 PRTS Wiki。
 游戏更新后这些数据可能晚一阵才有，以游戏里的公告为准。

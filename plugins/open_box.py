@@ -1,4 +1,4 @@
-"""两款游戏的开盒指令（/zmd开盒、/mrfz开盒）共用：读指令后面写了什么，算出要看的那一页，给图配按钮，读筛选词里的星级。
+"""两款游戏的开盒指令（/zmd开盒、/mrfz开盒）共用：读指令后面写了什么，算出要看的那一页，给图配按钮，读筛选词里的星级，写养成统计的百分数。
 
 指令后面可以写 @群友、筛选词、"第2页" 和角色序号，先后不限。按钮里放不了真的 @，看群友时用编号（command_words.code_for）代替。
 """
@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from difflib import get_close_matches
 from typing import TypeVar
@@ -25,6 +25,7 @@ UNOWNED = "未拥有"
 UNOWNED_WORDS = (UNOWNED, "未持有", "缺失", "缺干员", "unowned")
 TRAINING = "养成统计"
 TRAINING_WORDS = (TRAINING, "统计", "练度统计", "养成")  # "练度" 是方舟开盒的排序词
+NOTHING = "-"
 ROLE_SUFFIX = " 角色{}"
 
 RARITY = "星级"
@@ -163,6 +164,26 @@ def page_of(items: list[Item], requested: int | None, per_page: int) -> tuple[li
     number = min(requested or 1, total)
     start = (number - 1) * per_page
     return items[start : start + per_page], number, total
+
+
+# ── 养成统计 ──────────────────────────────────────────────────────
+
+def average(values: Iterable[float | None]) -> float | None:
+    """平均，None 不算；一个都没有是 None。"""
+    counted = [value for value in values if value is not None]
+    return sum(counted) / len(counted) if counted else None
+
+
+def percent(value: float | None) -> str:
+    """只有真的满了才写 100%；没有东西可算写 "-"。"""
+    if value is None:
+        return NOTHING
+    return f"{min(99, round(value * 100)) if value < 1 else 100}%"
+
+
+def lacking(items: Iterable[str]) -> str:
+    """还差的几样，每一样不拆成两行。"""
+    return " · ".join(f"<span>{item}</span>" for item in items)
 
 
 # ── 筛选词 ───────────────────────────────────────────────────────

@@ -118,7 +118,6 @@ class OperatorCatalogEntry(BaseModel):
     tags: frozenset[str] = frozenset()
     skill_ids: tuple[str, ...] = ()
     modules: tuple[OperatorCatalogModule, ...] = ()
-    has_potential: bool = True  # 断罪者这样的少数几位没有潜能
 
 
 Operators = tuple[OperatorCatalogEntry, ...]
@@ -133,6 +132,10 @@ class OperatorCatalog:
     @cached_property
     def by_id(self) -> dict[str, OperatorCatalogEntry]:
         return {entry.char_id: entry for entry in self.entries}
+
+    @cached_property
+    def names(self) -> frozenset[str]:
+        return frozenset(entry.name for entry in self.entries)
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,7 +239,6 @@ def _operators(tables: dict[str, Table]) -> Operators:
             tags=frozenset(row.get("tagList") or ()),
             skill_ids=tuple(skill["skillId"] for skill in row.get("skills") or () if skill.get("skillId")),
             modules=_modules(char_id, tables["uniequip_table.json"]),
-            has_potential=row.get("maxPotentialLevel") != 0,
         ))
     if not entries:
         raise ValueError("no operators")

@@ -1,26 +1,46 @@
-"""/mrfz开盒 养成统计 的图：几个总数，一张雷达图，各职业和各星级练了几位，和最接近练满的几位还差什么。"""
+"""/mrfz开盒 养成统计 的图：每个职业一层舱室，每位干员一扇门，练得越好门开得越大，练满的有镀层。
+
+下面是最接近练满的几位还差什么，和各星级练成了几个。写了筛选词时画选出来的干员，没写时画六星。
+"""
 
 from __future__ import annotations
 
+import math
 import time
-from collections import Counter
 from html import escape
 
 from plugins import ark_theme
-from plugins.open_box import TRAINING
-from plugins.radar import NOTHING, Axis, average, lacking, percent, radar
+from plugins.ark_tables import gacha_table_data
+from plugins.open_box import NOTHING, TRAINING, lacking, percent
 from plugins.skland.schemas.ark_card import ArkCard
 
-from .tiles import PROFESSION_ICON, _avatar, _img, _res, foot
-from .training import Training, main_team, table, tally
+from .tiles import PROFESSION_ICON, _avatar, _half_body, _img, _res, foot
+from .training import Training, closest, shown, table
+
+SIX_STARS = "六星"
+OPERATORS = "干员"
+LEGEND = "练得越好门开得越大，练满的有镀层"
+FINISHED = "练满 {} 位，练得越好门开得越大"
+RULE = "练满＝满级、技能 7 级、两个技能专三、一个三级模组；职业下面是精英二几位、一共几位"
+ALL_DONE = "全部练满了"
 
 WIDTH = 1000
-AXES = (("等级", "level"), ("技能", "skill"), ("专精", "mastery"), ("模组", "module"), ("信赖", "trust"))
-RULE = "练度＝等级、技能、专精、模组的平均；专精看最好的两个技能，模组看最好的一个"
-ALL_DONE = "六星全部练满了"
+SIGN = 104  # 职业牌的宽
+GAP = 4  # 两扇门之间
+ROOM = 844  # 一层舱室给门留的宽
+HALF_ROOM = 358  # 干员少的时候两个职业并排，各自给门留的宽
+DOORS = (104, 98, 92, 86, 80, 74, 68)  # 全开的门有多宽，挑放得下的最大的
+HALF_DOORS = (98, 92, 86, 80)
+LINES = 13  # 全部舱室一共最多排几行，超过就换小一号的门
+SMALLEST_OPEN, OPENING = 0.34, 0.6  # 精英二的门至少开这么大，练得越好再多开一点；全开的只有练满的
+CLOSED = (10, 34)  # 没精英二的门只开一条缝，最窄和最宽
+LETTER = 0.56  # 一个字母大约占半个汉字
+
+GOLD = ("conic-gradient(from 215deg, #8f5f06, #ffd84a 9%, #fffbe2 14%, #ffcf24 22%, #b27a08 33%, #ffe27a 42%, #fffdf0 50%, "
+        "#ffd12e 58%, #a56d05 69%, #ffdc5c 80%, #fff6c4 87%, #d79a10 94%, #8f5f06)")
 
 CSS = """
-body { width: %dpx; padding: 18px; }
+body { width: %(width)dpx; padding: 18px; }
 img { display: block; object-fit: contain; }
 .ph { background: var(--ak-panel-2); }
 .ak-head { display: flex; align-items: center; gap: 17px; padding: 14px 22px 24px 30px; }
@@ -34,62 +54,68 @@ img { display: block; object-fit: contain; }
 .ak-head .side small { display: block; font: 600 21px/26px var(--ak-num); letter-spacing: 3px; color: var(--ak-blue); }
 .ak-head .side b { font: 700 40px/44px var(--ak-num); letter-spacing: 1px; color: #fff; }
 
-.tot { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin-top: 10px; }
-.tot div { position: relative; padding: 8px 13px 9px; background: var(--ak-panel); border: 1px solid var(--ak-line); white-space: nowrap; }
-.tot div:before { content: ""; position: absolute; left: -1px; top: -1px; width: 30px; height: 3px; background: var(--ak-blue); }
-.tot small { display: block; font-size: 21px; line-height: 28px; color: var(--ak-sub); }
-.tot b { font: 700 40px/42px var(--ak-num); color: #fff; }
-.tot b i, .n i, td i { font-style: normal; font-weight: 600; font-size: .67em; color: var(--ak-faint); }
-
-h3 { display: flex; align-items: center; gap: 11px; margin: 13px 0 9px; font-size: 28px; line-height: 32px; color: #fff; }
+h3 { display: flex; align-items: center; gap: 11px; margin: 15px 0 9px; font-size: 28px; line-height: 32px; color: #fff; }
 h3:before { content: ""; width: 6px; height: 24px; background: var(--ak-blue); }
+h3 b { font: 700 32px/32px var(--ak-num); }
 h3 small { margin-left: auto; font-size: 21px; font-weight: 400; color: var(--ak-sub); }
-.mid { display: grid; grid-template-columns: 548px minmax(0, 1fr); gap: 9px; }
-.box { background: var(--ak-panel); border: 1px solid var(--ak-line); }
-.radar { display: block; }
-.radar .ring { fill: none; stroke: var(--ak-line-2); stroke-width: 1.5; }
-.radar .a { fill: rgba(28,167,230,.30); stroke: var(--ak-blue); stroke-width: 3.5; stroke-linejoin: round; }
-.radar .b { fill: none; stroke: var(--ak-yellow); stroke-width: 3; stroke-dasharray: 7 5; stroke-linejoin: round; }
-.radar .dot { fill: #fff; stroke: var(--ak-blue); stroke-width: 3; }
-.radar text { font: 700 24px var(--ak-num); fill: #fff; }
-.radar .nm { font: 700 25px var(--ak-cjk); }
-.radar .vb { fill: var(--ak-yellow); font-size: 21px; }
-.key { display: flex; justify-content: center; gap: 26px; padding-bottom: 12px; font-size: 21px; color: var(--ak-sub); }
-.key b { margin-left: 7px; font: 700 25px var(--ak-num); color: #fff; }
-.key i { display: inline-block; width: 26px; height: 13px; margin-right: 7px; background: rgba(28,167,230,.4); border: 2px solid var(--ak-blue); }
-.key i.b { height: 0; border: 0; border-top: 4px dashed var(--ak-yellow); vertical-align: 6px; background: none; }
 
-.kinds { display: grid; }
-.kinds p { display: flex; align-items: center; gap: 9px; padding: 0 14px; border-top: 1px solid var(--ak-line); font-size: 23px; color: #fff; }
-.kinds p:first-child { border-top: 0; }
-.kinds img { width: 30px; height: 30px; }
-.n { margin-left: auto; font: 700 28px var(--ak-num); }
-.kinds u { width: 150px; height: 9px; background: var(--ak-line); }
-.kinds u:before { content: ""; display: block; width: var(--w); height: 100%%; background: var(--ak-blue); }
+.ship { display: grid; gap: 5px; }
+.ship.pairs { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.deck { display: flex; border: 1px solid var(--ak-line); background: #111113; }
+.sign { flex: none; width: %(sign)dpx; display: grid; align-content: center; justify-items: center; color: #fff;
+  background: linear-gradient(90deg, #1f5f82, #17455e); }
+.sign img { width: 44px; height: 44px; }
+.sign span { font-size: 22px; line-height: 29px; }
+.sign b { font: 700 27px/28px var(--ak-num); }
+.sign i { font-style: normal; font-size: 19px; color: #a7cfe4; }
+.doors { display: grid; align-content: center; gap: 6px; padding: 6px 7px; }
+.line { display: flex; gap: %(gap)dpx; }
 
-table { width: 100%%; border-collapse: collapse; margin-top: 9px; background: var(--ak-panel); border: 1px solid var(--ak-line); }
-th { padding: 8px 6px 6px; font-size: 20px; font-weight: 400; color: var(--ak-sub); border-bottom: 1px solid var(--ak-line-2); }
-td { padding: 5px 6px; text-align: center; font: 700 29px/36px var(--ak-num); color: #fff; border-top: 1px solid var(--ak-line); }
+/* 门：对角切掉两个角。立绘按同一个大小放在正中，门开得越大看到的越多 */
+.door { position: relative; flex: none; height: 126px; overflow: hidden; background: linear-gradient(#3a3a41, #18181b);
+  clip-path: polygon(0 0, calc(100%% - 8px) 0, 100%% 8px, 100%% 100%%, 8px 100%%, 0 calc(100%% - 8px)); }
+.door img, .door .ph { position: absolute; left: 50%%; top: -33px; width: 122px; height: 244px; transform: translateX(-50%%); object-fit: cover; }
+.door.shut img { filter: grayscale(1) brightness(.4); }
+.door b { position: absolute; left: 0; right: 0; bottom: 9px; padding: 16px 0 2px; text-align: center; font-size: 17px; line-height: 19px;
+  color: #fff; white-space: nowrap; text-shadow: 0 0 3px #000, 0 0 3px #000; background: linear-gradient(transparent, rgba(8,8,10,.86) 60%%); }
+.door b.small { font-size: 15px; line-height: 17px; }
+.door u { position: absolute; left: 0; right: 0; bottom: 0; height: 9px; background: linear-gradient(90deg, var(--ak-blue) var(--w), #46474c var(--w)); }
+.door.full { background: %(gold)s; }
+.door.full > i { position: absolute; inset: 4px; overflow: hidden; background: linear-gradient(#4b3a14, #1a1408);
+  clip-path: polygon(0 0, calc(100%% - 6px) 0, 100%% 6px, 100%% 100%%, 6px 100%%, 0 calc(100%% - 6px)); }
+.door.full > i img, .door.full > i .ph { top: -37px; }
+.door.full > i:after { content: ""; position: absolute; inset: 0;
+  background: linear-gradient(118deg, rgba(255,226,110,.16), transparent 33%%, rgba(255,255,255,.42) 41%%, transparent 49%%); }
+.door.full b { bottom: 0; padding-bottom: 5px; color: #ffe27a; background: linear-gradient(transparent, rgba(40,26,0,.9) 62%%); }
+.mixed .door:after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 4px; background: var(--c); }
+
+.near { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.op { position: relative; height: 72px; overflow: hidden; background: #1f1f22;
+  clip-path: polygon(0 0, calc(100%% - 10px) 0, 100%% 10px, 100%% 100%%, 10px 100%%, 0 calc(100%% - 10px)); }
+.op > img, .op > .ph { position: absolute; left: 0; top: -62px; width: 130px; height: 260px; object-fit: cover;
+  -webkit-mask-image: linear-gradient(90deg, #000 62%%, transparent 99%%); }
+.op p { position: absolute; left: 138px; top: 6px; font-size: 26px; line-height: 32px; font-weight: 900; color: #fff; white-space: nowrap; }
+.op small { position: absolute; left: 138px; top: 40px; font-size: 20px; line-height: 25px; color: #cfb256; white-space: nowrap; }
+.op b { position: absolute; right: 13px; top: 6px; font: 700 30px/32px var(--ak-num); color: var(--ak-sub); }
+.op u { position: absolute; left: 0; bottom: 0; width: var(--w); height: 4px; background: var(--ak-blue); }
+
+table { width: 100%%; border-collapse: collapse; background: var(--ak-panel); border: 1px solid var(--ak-line); }
+th { padding: 7px 6px 5px; font-size: 20px; font-weight: 400; color: var(--ak-sub); border-bottom: 1px solid var(--ak-line-2); }
+td { padding: 4px 6px; text-align: center; font: 700 28px/34px var(--ak-num); color: #fff; border-top: 1px solid var(--ak-line); }
+td i { font-style: normal; font-weight: 600; font-size: 19px; color: var(--ak-faint); }
 td:first-child { border-left: 6px solid var(--c); color: var(--c); }
-
-.near { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
-.near .op { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; align-items: center; background: var(--ak-panel);
-  border: 1px solid var(--ak-line); }
-.near .pic { height: 96px; border-bottom: 4px solid var(--c); background: #121214; }
-.near .pic img, .near .pic .ph { width: 96px; height: 92px; object-fit: cover; }
-.near .nm { display: flex; align-items: center; gap: 8px; padding-right: 10px; font-size: 27px; line-height: 34px; font-weight: 900; color: #fff; }
-.near .nm img { width: 25px; height: 25px; }
-.near .nm b { margin-left: auto; font: 700 29px var(--ak-num); }
-.near u { display: block; height: 6px; margin: 3px 10px 5px 0; background: var(--ak-line-2); }
-.near u:before { content: ""; display: block; width: var(--w); height: 100%%; background: var(--ak-blue); }
-.lack { padding-right: 10px; font-size: 20px; line-height: 25px; color: var(--ak-sub); } .lack span { white-space: nowrap; }
 .rule { margin-top: 10px; font-size: 20px; color: var(--ak-faint); }
 .ak-foot { font-size: 19px; }
-""" % WIDTH
+""" % {"width": WIDTH, "sign": SIGN, "gap": GAP, "gold": GOLD}
 
 
 def _of(done: int, possible: int) -> str:
     return f"{done}<i> / {possible}</i>" if possible else NOTHING
+
+
+def _picture(one: Training) -> str:
+    character = one.card.character
+    return _img(_half_body(character.charId, character.skinId, character.evolvePhase))
 
 
 def _head(card: ArkCard, summary: str) -> str:
@@ -103,32 +129,104 @@ def _head(card: ArkCard, summary: str) -> str:
     )
 
 
-def _totals(trained: list[Training]) -> str:
-    cells = "".join(f"<div><small>{name}</small><b>{_of(*counts)}</b></div>" for name, *counts in tally(trained))
-    return f'<div class="tot">{cells}</div>'
+# ── 舱室 ───────────────────────────────────────────────────────
+
+def _shut(one: Training) -> bool:
+    return bool(one.missing) and not one.elite
 
 
-def _radar(trained: list[Training]) -> str:
-    six = [one for one in trained if one.stars == 6]
-    main = main_team(trained)
-    axes = [Axis(name, *(average(getattr(one, part) for one in group) for group in (main, six))) for name, part in AXES]
-    keys = [
-        f'<span><i class="{css}"></i>{name} {len(group)} 位<b>{percent(average(one.total for one in group))}</b></span>'
-        for css, name, group in (("a", "主力", main), ("b", "六星", six)) if group
-    ]
-    return f'<div class="box">{radar(axes, radius=158, width=546)}<div class="key">{"".join(keys)}</div></div>'
+def _lines(members: list[Training], full: int, room: int) -> list[list[tuple[Training, float]]]:
+    """一个职业的门排成几行：（干员，门的宽）。开着的先排，没精英二的平分最后一行剩下的地方。"""
+    lines, used = [[]], 0.0
+    for one in members:
+        if _shut(one):
+            continue
+        width = full * (SMALLEST_OPEN + OPENING * one.total) if one.missing else full
+        if used + width > room:
+            lines.append([])
+            used = 0.0
+        lines[-1].append((one, width))
+        used += width + GAP
+    if shut := [one for one in members if _shut(one)]:
+        narrowest, widest = CLOSED
+        if (room - used + GAP) / len(shut) - GAP < narrowest:
+            lines.append([])
+            used = 0.0
+        per_line = int((room + GAP) / (narrowest + GAP))
+        width = min((room - used + GAP) / min(len(shut), per_line) - GAP, widest)
+        lines[-1] += [(one, width) for one in shut[:per_line]]
+        lines += [[(one, width) for one in shut[n:n + per_line]] for n in range(per_line, len(shut), per_line)]
+    return lines
 
 
-def _professions(trained: list[Training]) -> str:
-    held = Counter(one.card.entry.profession for one in trained if one.promotable)
-    elite = Counter(one.card.entry.profession for one in trained if one.elite)
-    rows = []
-    for name, icon in PROFESSION_ICON.items():
-        width = f"{elite[name] / held[name] * 100:.0f}%" if held[name] else "0"
-        picture = _img(_res(f"profession/icon_profession_{icon}.png"))
-        counts = f'<span class="n">{_of(elite[name], held[name])}</span>'
-        rows.append(f'<p>{picture}{name}{counts}<u style="--w:{width}"></u></p>')
-    return f'<div class="box kinds">{"".join(rows)}</div>'
+def _name(name: str, width: float) -> str:
+    """门上的名字：一行放不下就小一号，再放不下就拆成两行，还放不下就不写。荒芜拉普兰德这样的从拉普兰德前面拆。"""
+    def fits(text: str, size: int) -> bool:
+        return sum(1 if ord(letter) > 0xFF else LETTER for letter in text) * size <= width
+
+    if fits(name, 17):
+        return f"<b>{escape(name)}</b>"
+    if fits(name, 15):
+        return f'<b class="small">{escape(name)}</b>'
+    known = gacha_table_data.operator_catalog.names
+    whole = (n for n in range(1, len(name)) if name[n:] in known)
+    cut = next(whole, 0) or name.find("·") + 1 or math.ceil(len(name) / 2)
+    first, second = name[:cut], name[cut:]
+    return f'<b class="small">{escape(first)}<br>{escape(second)}</b>' if fits(first, 15) and fits(second, 15) else ""
+
+
+def _door(one: Training, width: float) -> str:
+    style = f"width:{width:.1f}px;--c:{ark_theme.RARITY_COLOR[one.stars]}"
+    if _shut(one):
+        return f'<div class="door shut" style="{style}">{_picture(one)}</div>'
+    name = _name(one.card.entry.name, width)
+    if not one.missing:
+        return f'<div class="door full" style="{style}"><i>{_picture(one)}</i>{name}</div>'
+    return f'<div class="door" style="{style};--w:{one.total * 100:.0f}%">{_picture(one)}{name}<u></u></div>'
+
+
+def _deck(profession: str, members: list[Training], full: int, room: int) -> str:
+    icon = _img(_res(f"profession/icon_profession_{PROFESSION_ICON.get(profession, '')}.png"))
+    counts = f"{sum(one.elite for one in members)}<i>/{len(members)}</i>"
+    lines = "".join(
+        f'<div class="line">{"".join(_door(one, width) for one, width in line)}</div>' for line in _lines(members, full, room))
+    return (
+        f'<div class="deck"><div class="sign">{icon}<span>{escape(profession)}</span><b>{counts}</b></div>'
+        f'<div class="doors">{lines}</div></div>'
+    )
+
+
+def _ship(members: list[Training]) -> str:
+    """每个职业一层。干员少、每个职业一行就放得下时，两个职业并排。"""
+    decks: dict[str, list[Training]] = {profession: [] for profession in PROFESSION_ICON}
+    for one in members:
+        decks.setdefault(one.card.entry.profession, []).append(one)
+    decks = {profession: held for profession, held in decks.items() if held}
+
+    def lines(full: int, room: int) -> list[int]:
+        return [len(_lines(held, full, room)) for held in decks.values()]
+
+    room, full = HALF_ROOM, next((width for width in HALF_DOORS if max(lines(width, HALF_ROOM), default=0) == 1), 0)
+    if not full or len(decks) == 1:
+        room, full = ROOM, next((width for width in DOORS if sum(lines(width, ROOM)) <= LINES), DOORS[-1])
+    mixed = len({one.stars for one in members}) > 1  # 几种星级都有时，门上面一条线是星级的颜色
+    css = " ".join(filter(None, ("ship", "pairs" if room == HALF_ROOM else "", "mixed" if mixed else "")))
+    return f'<div class="{css}">{"".join(_deck(name, held, full, room) for name, held in decks.items())}</div>'
+
+
+# ── 下面的两块 ─────────────────────────────────────────────────
+
+def _tile(one: Training) -> str:
+    return (
+        f'<div class="op">{_picture(one)}<p>{escape(one.card.entry.name)}</p><small>{lacking(one.missing)}</small>'
+        f'<b>{percent(one.total)}</b><u style="--w:{one.total * 100:.0f}%"></u></div>'
+    )
+
+
+def _closest(members: list[Training]) -> str:
+    if near := closest(members):
+        return f'<h3>快练满的<small>还差什么</small></h3><div class="near">{"".join(map(_tile, near))}</div>'
+    return f"<h3>{ALL_DONE}</h3>" if members and not any(one.missing for one in members) else ""
 
 
 def _rarities(trained: list[Training]) -> str:
@@ -136,34 +234,20 @@ def _rarities(trained: list[Training]) -> str:
     for stars, counted in table(trained).items():
         cells = "".join(f"<td>{_of(*counts)}</td>" for _, *counts in counted)
         rows.append(f'<tr style="--c:{ark_theme.RARITY_COLOR[stars]}"><td>{stars}★</td>{cells}</tr>')
+    if not rows:
+        return ""
     names = "".join(f"<th>{name}</th>" for name, _, _ in counted)
-    return f'<table><tr><th></th>{names}</tr>{"".join(rows)}</table>'
+    return f'<h3>各星级</h3><table><tr><th></th>{names}</tr>{"".join(rows)}</table>'
 
 
-def _tile(one: Training) -> str:
-    entry, character = one.card.entry, one.card.character
-    icon = _res(f"profession/icon_profession_{PROFESSION_ICON.get(entry.profession, '')}.png")
-    return (
-        f'<div class="op" style="--c:{ark_theme.RARITY_COLOR[one.stars]}">'
-        f'<div class="pic">{_img(_avatar(character.charId, character.skinId))}</div><div>'
-        f'<div class="nm">{_img(icon) if icon else ""}<span>{escape(entry.name)}</span><b>{percent(one.total)}</b></div>'
-        f'<u style="--w:{one.total * 100:.0f}%"></u><div class="lack">{lacking(one.missing)}</div></div></div>'
-    )
-
-
-def _closest(trained: list[Training], near: list[Training]) -> str:
-    if near:
-        return f'<h3>最接近练满的六星<small>还差什么</small></h3><div class="near">{"".join(map(_tile, near))}</div>'
-    six = [one for one in trained if one.stars == 6]
-    return f"<h3>六星<small>{ALL_DONE}</small></h3>" if six and not any(one.missing for one in six) else ""
-
-
-def training_html(card: ArkCard, trained: list[Training], near: list[Training], summary: str) -> str:
-    """trained 练得好的在前，near 是最接近练满的几位；summary 是筛选词，没筛时是空的。"""
+def training_html(card: ArkCard, trained: list[Training], summary: str) -> str:
+    """trained 练得好的在前；summary 是筛选词，没筛时是空的。"""
+    members = shown(trained, bool(summary))
+    title = SIX_STARS if all(one.stars == 6 for one in members) else OPERATORS
+    finished = sum(not one.missing for one in members)
+    legend = FINISHED.format(finished) if finished else LEGEND
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{CSS}</style></head><body class="ak">'
-        f'{_head(card, summary)}{_totals(trained)}<h3>养成进度<small>各职业精英二的干员</small></h3>'
-        f'<div class="mid">{_radar(trained)}{_professions(trained)}</div>'
-        f"{_rarities(trained)}{_closest(trained, near)}"
-        f'<p class="rule">{RULE}</p>{foot(time.time())}</body></html>'
+        f"{_head(card, summary)}<h3>{title}<b>{len(members)}</b><small>{legend}</small></h3>{_ship(members)}"
+        f'{_closest(members)}{_rarities(trained)}<p class="rule">{RULE}</p>{foot(time.time())}</body></html>'
     )

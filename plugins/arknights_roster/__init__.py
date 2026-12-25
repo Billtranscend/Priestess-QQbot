@@ -280,13 +280,6 @@ async def _prepare_avatars(cards: list[OperatorCard], home_card: ArkCard | None)
         logger.warning(f"Arknights operator avatars unavailable: {type(e).__name__}")
 
 
-async def _training_html(card: ArkCard, cards: list[OperatorCard], summary: str) -> str:
-    trained = training.rank(cards)
-    near = training.closest(trained)
-    await _prepare_avatars([one.card for one in near], None)
-    return training_page.training_html(card, trained, near, summary)
-
-
 async def _send_page(
     card: ArkCard, catalog: OperatorCatalog, query: OperatorQuery, request: CardRequest, own: bool,
 ) -> None:
@@ -303,7 +296,7 @@ async def _send_page(
         width = WIDTH
         if request.training:
             number, total, width = 1, 1, training_page.WIDTH
-            html = await _training_html(card, found, query.summary if request.filters else "")
+            html = training_page.training_html(card, training.rank(found), query.summary if request.filters else "")
         else:
             await _prepare_avatars(cards, card if request.home else None)
             html = render(card, catalog.by_id, cards, total) if request.home else operators.page_html(

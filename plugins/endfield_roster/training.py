@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields
 
 from plugins import endfield_wiki as wiki
 from plugins.endfield_wiki.data import STAT_LEVEL as MAX_LEVEL
-from plugins.radar import average
+from plugins.open_box import average
 from plugins.skland.schemas.ef_training import EtchedWeapon, RefinableEquip, TrainedOperator
 
 from .query import rarity_of

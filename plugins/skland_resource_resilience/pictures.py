@@ -1,4 +1,4 @@
-"""明日方舟的技能图标和头像：按 GitHub 上图片仓库的目录树补齐本地缺的。
+"""明日方舟的技能图标、头像和半身立绘：按 GitHub 上图片仓库的目录树补齐本地缺的。
 
 版本没变就不用看；清晨那次（repair）版本没变也逐个核对，丢了的、零字节的都补上。一轮下载的数量和大小有上限，没补齐的
 下一轮接着补，全部齐了才把版本号写下来。
@@ -24,7 +24,7 @@ from plugins.skland.config import CACHE_DIR
 
 from .download import API, RAW, fetch, one_word
 
-FOLDERS = ("skill", "avatar")  # 只取有页面会画的；这两个文件夹在本地和仓库里同名
+FOLDERS = ("skill", "avatar", "portrait")  # 只取有页面会画的；这几个文件夹在本地和仓库里同名
 VERSION_URL = f"{RAW}/refs/heads/main/version"
 TREE_URL = f"{API}/git/trees/main?recursive=1"
 FILE_URL = f"{RAW}/main/"
@@ -109,7 +109,7 @@ async def _open_image(path: Path) -> AsyncIterator[BinaryIO]:
 
 
 class Round:
-    """一轮补缺：两个文件夹共用限额，没下载成的也算缺，不能提前写版本。"""
+    """一轮补缺：几个文件夹共用限额，没下载成的也算缺，不能提前写版本。"""
 
     def __init__(self, client: AsyncClient) -> None:
         self.client = client

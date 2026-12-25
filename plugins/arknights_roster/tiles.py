@@ -60,15 +60,23 @@ def _res(path: str) -> str:
     return _local(ICONS / path)
 
 
+def _cached(folder: str, key: str) -> str:
+    """缓存里的一张图。游戏资源的文件名把编号里第一个 @（没有就是第一个 #）写成下划线。"""
+    name = next((key.replace(symbol, "_", 1) for symbol in ("@", "#") if symbol in key), key)
+    return _local(CACHE_DIR / folder / f"{name}.png") if key else ""
+
+
 def _avatar(char_id: str, skin_id: str = "") -> str:
-    """皮肤的缓存头像，没有就用干员的。游戏资源的文件名把编号里第一个 @（没有就是第一个 #）写成下划线。"""
-    for key in (skin_id, char_id):
-        if not key:
-            continue
-        name = next((key.replace(symbol, "_", 1) for symbol in ("@", "#") if symbol in key), key)
-        if url := _local(CACHE_DIR / "avatar" / f"{name}.png"):
-            return url
-    return ""
+    """皮肤的缓存头像，没有就用干员的。"""
+    return _cached("avatar", skin_id) or _cached("avatar", char_id)
+
+
+def _half_body(char_id: str, skin_id: str, phase: int) -> str:
+    """皮肤的半身立绘；还没有这张时用精英化后的、原来的，都没有就用头像。"""
+    return (
+        _cached("portrait", skin_id) or (_cached("portrait", f"{char_id}_2") if phase == 2 else "")
+        or _cached("portrait", f"{char_id}_1") or _avatar(char_id, skin_id)
+    )
 
 
 async def fill_avatars(char_ids: set[str], *, cached: dict[str, str] | None = None) -> int:

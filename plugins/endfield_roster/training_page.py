@@ -8,8 +8,7 @@ from __future__ import annotations
 import math
 from html import escape
 
-from plugins.open_box import TRAINING
-from plugins.radar import NOTHING, average, lacking, percent
+from plugins.open_box import NOTHING, TRAINING, average, lacking, percent
 from plugins.skland.schemas.ef_card import EndfieldCard
 
 from .page import ELEMENT_ICON, ICONS, _img, _page, _taken_at
