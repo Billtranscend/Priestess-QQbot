@@ -21,6 +21,7 @@ LEVEL = "LV"
 SKILL_LEVEL = "技能 {}"
 MASTERY = "M{}"
 NO_MASTERY = "-"
+GREEK = {"D": "Δ", "A": "α", "B": "β"}
 FOOT = "数据来源 森空岛<br>生成时间 {}"
 ICONS = Path(__file__).with_name("icons")
 AVATAR_URL = "https://web.hycdn.cn/arknights/game/assets/char/avatar/{}.png"
@@ -132,9 +133,14 @@ def _rarity(entry: OperatorCatalogEntry | None) -> int:
     return (entry.rarity + 1) if entry else 0
 
 
+def module_type(type_icon: str) -> str:
+    """模组的型号，像 TAC-Δ、ISW-α：数据里的 d、a、b，游戏里写的是希腊字母。"""
+    line, dash, branch = type_icon.upper().rpartition("-")
+    return f"{line}{dash}{GREEK.get(branch, branch)}"
+
+
 def module_label(type_icon: str, level: int) -> str:
-    branch = type_icon.rsplit("-", 1)[-1].upper()
-    return f"{'Δ' if branch == 'D' else branch}{level}"
+    return f"{module_type(type_icon).rsplit('-', 1)[-1]}{level}"
 
 
 def skills(levels: list[int], main_level: int) -> str:

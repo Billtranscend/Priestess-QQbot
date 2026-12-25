@@ -39,7 +39,7 @@ from priestess.qq.outbox import NotSent
 from . import operators, rogue, training, training_page  # noqa: F401  加载时注册肉鸽战绩的指令
 from .query import OperatorOwnership, OperatorQuery, read_query
 from .roster import OperatorCard, list_operators
-from .tiles import AVATAR_TIMEOUT, PAGE_CSS, WIDTH, _avatar, _img, _rarity, _res, _skill_icon, fill_avatars, foot
+from .tiles import AVATAR_TIMEOUT, PAGE_CSS, WIDTH, _avatar, _img, _rarity, _res, _skill_icon, fill_avatars, foot, module_type
 
 CARD_FAILED = "角色卡生成失败，请稍后再试"
 TRAINING_ORDER = "练度高的在前"
@@ -104,7 +104,7 @@ def _assist(char: AssistChar, card: ArkCard, catalog: dict[str, OperatorCatalogE
     trained = f"专精 {char.specializeLevel}" if char.specializeLevel else f"技能 {char.mainSkillLvl}"
     module = card.equipmentInfoMap.get(char.equip.id) if char.equip else None
     if module and module.typeIcon != "original":
-        trained += f" · 模组 {module.typeIcon.upper()} 等级{char.equip.level}"
+        trained += f" · 模组 {module_type(module.typeIcon)} 等级{char.equip.level}"
     return (
         f'<div class="as"><div class="pic" style="border-bottom-color:{color}">'
         f'{_img(_avatar(char.charId, char.skinId))}</div>'

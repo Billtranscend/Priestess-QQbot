@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, fields
 
 from plugins import endfield_wiki as wiki
+from plugins.endfield_wiki.data import ENDMIN, ENDMIN_BY_GENDER, char_icon_url
 from plugins.endfield_wiki.data import STAT_LEVEL as MAX_LEVEL
 from plugins.open_box import average
 from plugins.skland.schemas.ef_training import EtchedWeapon, RefinableEquip, TrainedOperator
@@ -31,6 +32,7 @@ REFINED = 3  # 一个词条最多精锻三次
 REFINED_STARS = 6  # 这个星级的干员，精锻才算进练度
 ATTRIBUTES = {"equip_attr_str": "力量", "equip_attr_agi": "敏捷", "equip_attr_wisd": "智识", "equip_attr_will": "意志"}
 ALL_ATTRIBUTES = {"黎风"}  # 天赋让四项能力都加攻击力
+ENDMIN_IDS = (ENDMIN, *ENDMIN_BY_GENDER)
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +58,7 @@ class Training:
     missing: tuple[str, ...]  # 离练满还差什么，本体的在前：要材料的，折合得出理智
     besides: tuple[str, ...]  # 另外还差的基质和装备，折合不出理智；精锻不算的不提精锻
     worth: Worth | None  # 材料折合多少理智；资料库里没有价钱时是 None
+    avatar: str  # 头像的地址
 
     @property
     def body(self) -> float:
@@ -117,6 +120,15 @@ def _own_attributes(index: dict) -> dict[str, frozenset[str]]:
     }
 
 
+def _avatar(char: TrainedOperator, ids: dict[str, str]) -> str:
+    """资料库的头像：每位的脸取得一样大，森空岛的有的贴得很近。管理员分男女；资料库还没有的用森空岛的。"""
+    data = char.charData
+    char_id = ids.get(data.name, "")
+    if char_id in ENDMIN_IDS:
+        char_id = ENDMIN_BY_GENDER["FEMALE" in char.gender]
+    return char_icon_url(char_id) if char_id else data.avatarSqUrl
+
+
 def _unmastered(skills: list[tuple[str, int]]) -> str:
     """哪几个技能没专三。只差一两个时写明练到哪了，正好没开始专精的不用写。"""
     left = [(SKILL_NAMES.get(name, name), level) for name, level in skills if level < MAX_SKILL]
@@ -129,7 +141,7 @@ def _unmastered(skills: list[tuple[str, int]]) -> str:
     return f"{'、'.join(said)}没专三" if said else ""
 
 
-def _train(char: TrainedOperator, own: frozenset[str], costs: dict | None) -> Training:
+def _train(char: TrainedOperator, own: frozenset[str], costs: dict | None, ids: dict[str, str]) -> Training:
     weapon, (lit, talents), (etched, etchable) = char.weapon, _talents(char), _etched(char.weapon)
     held = char.userSkills
     skills = [(skill.type.value, held[skill.id].level) for skill in char.charData.skills if skill.id in held]
@@ -159,7 +171,7 @@ def _train(char: TrainedOperator, own: frozenset[str], costs: dict | None) -> Tr
     return Training(
         char, parts, mastered=sum(level >= MAX_SKILL for _, level in skills), refining=refining, refinable=len(gear),
         refined=sum(times >= most for times, most in gear), missing=tuple(filter(None, missing)),
-        besides=tuple(filter(None, besides)), worth=worth(char, costs) if costs else None,
+        besides=tuple(filter(None, besides)), worth=worth(char, costs) if costs else None, avatar=_avatar(char, ids),
     )
 
 
@@ -167,7 +179,8 @@ def rank(chars: Iterable[TrainedOperator]) -> list[Training]:
     """练得好的在前。"""
     index = wiki._index() or {}
     own, costs = _own_attributes(index), index.get("training_costs")
-    trained = [_train(char, own.get(char.charData.name, frozenset()), costs) for char in chars]
+    ids = {entry["name"]: char_id for char_id, entry in (index.get("operators") or {}).items()}
+    trained = [_train(char, own.get(char.charData.name, frozenset()), costs, ids) for char in chars]
     return sorted(trained, key=lambda one: (one.total, one.char.level), reverse=True)
 
 

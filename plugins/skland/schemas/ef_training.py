@@ -66,6 +66,7 @@ class EtchedWeapon(Weapon):
 
 
 class TrainedOperator(Operator):
+    gender: str = ""  # CHAR_GENDER_FEMALE、CHAR_GENDER_MALE
     charData: TalentedData = TalentedData()
     talent: Talent = Talent()
     weapon: EtchedWeapon = EtchedWeapon()

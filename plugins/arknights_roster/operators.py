@@ -20,6 +20,7 @@ BOX = Box(
 )
 OPERATORS_FAILED = "干员列表生成失败，请稍后再试"
 KICKER = "Rhodes Island · Operator Records"
+MODULES = "模组 X、Y、Δ 是普通的；α、β 是特限的，只在集成战略、生息演算里生效"
 
 HEADER_CSS = """
 .ak-head { padding-right: 250px; }
@@ -44,6 +45,8 @@ GRID_CSS = TILE_CSS + """
 .op .sl { font-size: 17px; }
 .md { border: 1px solid var(--ak-line-2); background: var(--ak-panel-2); color: var(--ak-sub); }
 .md.selected { color: #111; background: var(--ak-yellow); border-color: var(--ak-yellow); }
+.note { margin-top: 12px; font-size: 18px; line-height: 26px; color: var(--ak-sub); }
+.ak-sec .note { margin: 10px 14px; }
 .missing .pic, .missing .pic > img.av, .missing .pic > .av.ph { height: 126px; }
 .missing .pic { filter: grayscale(1); opacity: .55; }
 .missing .ak-tag { align-self: flex-start; font-size: 16px; line-height: 24px; }
@@ -71,7 +74,10 @@ def operator_tile(card: OperatorCard) -> str:
 
 
 def operator_grid(cards: list[OperatorCard]) -> str:
-    return f'<div class="wall">{"".join(operator_tile(card) for card in cards)}</div>'
+    """一页的格子；这一页有特限模组的，下面说一句几个字母是什么。"""
+    special = any(m.type_icon.casefold().endswith(("-a", "-b")) for card in cards for m in card.modules)
+    note = f'<p class="note">{MODULES}</p>' if special else ""
+    return f'<div class="wall">{"".join(operator_tile(card) for card in cards)}</div>{note}'
 
 
 def page_html(doctor: str, summary: str, cards: list[OperatorCard], *, count: int, number: int, total: int) -> str:

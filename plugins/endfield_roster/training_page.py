@@ -12,7 +12,7 @@ from plugins.open_box import BESIDES, NOTHING, SANITY, TRAINING, amount, average
 from plugins.skland.schemas.ef_card import EndfieldCard
 
 from .page import ELEMENT_ICON, ICONS, _img, _page, _taken_at
-from .query import ELEMENTS
+from .query import ELEMENTS, rarity_of
 from .sanity import KINDS
 from .training import Parts, Training, mean_parts, tally
 
@@ -22,7 +22,7 @@ KIND_COLOR = dict(zip(KINDS, ("#ffe100", "#ffb71c", "#f4f4f0", "#b9bab4", "#7f81
 CLOSEST = 12
 WORTH = 0.6  # 练到这么多才列出还差什么：刚开始练的样样都差，说不出重点
 ALL_DONE = "全部练满了"
-LEGEND = "练满的边又粗又亮，没满的又细又暗，六条全满就有镀层"
+LEGEND = "练满的边又粗又亮，没满的又细又暗；六条全满就有镀层，六星金、其余银"
 RULES = (
     "天赋不算基建的；基质最高 663，潜能加的不算",
     "精锻只算六星的，装备上的力量、敏捷、智识、意志只看干员的主、副能力",
@@ -32,10 +32,28 @@ SANITY_RULE = f"{SANITY}：等级、技能、天赋和武器的材料都按刷�
 
 WALL = 952  # 蜂巢的宽，两边各留 6
 PER_ROW, ROWS = 8, 6  # 一行几格；这么排超过几行就换成一行 DENSE 格
-DENSE = 10  # 不再往小缩：手机上名字要看得清，再多就让图长一点
+DENSE = 10  # 不再往小缩：手机上要认得出是谁，再多就让图长一点
 HEX = 0.94  # 徽章占格子多宽：小一圈，边才分得清是谁的
 RING = 0.081  # 边的粗细占徽章多宽
 THIN = 0.55  # 没满的边只有这么粗
+
+# 练满的镀层照游戏里镀过的蚀刻章，颜色和位置是从章上量的，画在宽 100 的六角形里；上面还要再叠一层，所以比章上暗一点。
+# 每种三样：板边的亮线；底色从上到下；一团团化开的颜色（横、竖的半径，在哪，什么颜色），后面的盖住前面的
+PLATES = {
+    "gold": (
+        "#fff3bd",
+        ((0, "#ecdf86"), (14, "#dcc650"), (36, "#d9b53a"), (47, "#d48a22"), (57, "#dd6e16"), (66, "#e09212"), (76, "#dcb818"),
+         (88, "#aecb1c"), (100, "#62a408")),
+        ((46, 18, 60, 102, "#7cc80c"), (34, 17, 92, 98, "#2f8000"), (44, 15, 12, 86, "#eaae0a"), (48, 17, 98, 66, "#d83c04"),
+         (48, 23, 0, 61, "#e04c04"), (28, 11, 2, 43, "#a85406"), (26, 12, 80, 49, "#a55c08"), (28, 15, 2, 31, "#8c6e14"), (30, 10, 90, 27, "#f6e8b4")),
+    ),
+    "silver": (
+        "#ffffff",
+        ((0, "#e5e8c5"), (14, "#dbd6b6"), (30, "#e9e4c5"), (41, "#e4ebed"), (53, "#b6cee4"), (68, "#e7e2e1"), (84, "#f8f9f5"), (100, "#66e3ef")),
+        ((28, 12, 84, 99, "#00bfdf"), (34, 14, 4, 87, "#f39ea9"), (36, 15, 4, 58, "#ffffff"), (46, 17, 94, 73, "#6269e2"),
+         (36, 21, 102, 43, "#00c9ea"), (26, 21, 70, 16, "#8bda7a"), (24, 15, 34, 20, "#e5bc79"), (32, 17, 2, 30, "#ce8fa9")),
+    ),
+}
 
 CSS = """
 .top { display: grid; grid-template-columns: 470px minmax(0, 1fr); gap: 9px; margin-top: 10px; }
@@ -67,33 +85,24 @@ CSS = """
 
 .hive { position: relative; margin-top: 9px; background: var(--ef-dark); }
 .hx { position: absolute; width: var(--hex); height: calc(var(--hex) * 1.1547); }
-.hx > img, .hx > .ph, .hx > i { position: absolute; inset: 4px; width: calc(100% - 8px); height: calc(100% - 8px); object-fit: cover;
+.hx > img { position: absolute; inset: 12% 6% auto; width: 88%;  /* 裁成的六角形比徽章小一圈，不伸到边外 */
+  clip-path: polygon(50% -12%, 103.5% 19%, 103.5% 81%, 50% 112%, -3.5% 81%, -3.5% 19%); }
+.hx > .ph, .hx > i { position: absolute; inset: 4px;
   clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
 .hx > .ph { background: #3a3b3f; }
-.hx > i { background: linear-gradient(transparent 45%, rgba(10,10,12,.8) 68%); }
 .hx svg { position: absolute; inset: 0; }
-.hx b { position: absolute; left: 0; right: 0; bottom: 23%; text-align: center; font-size: 19px; line-height: 21px; color: #fff; white-space: nowrap;
-  text-shadow: 0 0 4px #000, 0 0 4px #000; }
-.hx b.long { font-size: 16px; }
-/* 练满的镀层：鎏金的边框，头像上一道反光，角上一点星芒 */
-.hx.full > u, .hx.full > s { position: absolute; clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
-.hx.full > u { inset: -3px; background: conic-gradient(from 215deg, #8f5f06, #ffd84a 9%, #fffbe2 14%, #ffcf24 22%, #b27a08 33%, #ffe27a 42%, #fffdf0 50%,
-  #ffd12e 58%, #a56d05 69%, #ffdc5c 80%, #fff6c4 87%, #d79a10 94%, #8f5f06); }
-.hx.full > u:after { content: ""; position: absolute; inset: 8px; background: #2a1c02;
+/* 练满的镀层：人印在底板上，同一张彩膜再盖住整枚，脸上那块轻一点，认得出是谁；最上面两道反光 */
+.hx.full { isolation: isolate; }
+.hx.full > svg, .hx.full > s { position: absolute; inset: -2px; width: calc(100% + 4px); height: calc(100% + 4px); }
+.hx.full > img { mask: radial-gradient(61% 54% at 50% 47%, #000 84%, transparent); }
+.hx.full > .ph { background: none; }
+.hx.full > .film { mix-blend-mode: overlay; opacity: .7; mask: radial-gradient(circle at 50% 50%, #0003 16%, #000 58%); }
+.hx.full > s { background: linear-gradient(208deg, #fff0 16%, #fff8 21%, #fff3 25%, #fff0 26% 28%, #fff4 29%, #fff0 30.5% 66%, #fff5 71%, #fff0 76%);
   clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
-.hx.full > img, .hx.full > .ph, .hx.full > i, .hx.full > s { inset: 7px; width: calc(100% - 14px); height: calc(100% - 14px); }
-.hx.full > i { background: linear-gradient(transparent 42%, rgba(58,36,0,.88) 68%); }
-.hx.full > s { background: linear-gradient(118deg, rgba(255,226,110,.26), rgba(255,226,110,.08) 33%, rgba(255,255,255,.50) 39%, rgba(255,255,255,.08) 45%,
-  rgba(255,255,255,.24) 48%, rgba(255,214,70,.04) 54%, rgba(255,196,30,.18)); }
-.hx.full b { color: #ffe768; text-shadow: 0 0 3px #3a2400, 0 0 5px #3a2400; }
-.hx.full svg { overflow: visible; filter: drop-shadow(0 0 3px #ffe98a); }
-.hx.full path { fill: #fffef2; }
 .hx.kind > i { background: var(--k); }
-.hx.kind img { inset: 19% 29% auto; width: 42%; height: auto; clip-path: none; }
-.hx.kind b { bottom: 21%; font-size: 23px; line-height: 27px; color: #151515; text-shadow: none; }
+.hx.kind img { inset: 19% 29% auto; width: 42%; clip-path: none; }
+.hx.kind b { position: absolute; left: 0; right: 0; bottom: 21%; text-align: center; font-size: 23px; line-height: 27px; color: #151515; white-space: nowrap; }
 .hx.kind b i { margin-left: 5px; font: 700 25px var(--ef-num); }
-.dense .hx b { font-size: 17px; line-height: 19px; }
-.dense .hx b.long { font-size: 15px; }
 .dense .hx.kind b { font-size: 20px; line-height: 23px; }
 .dense .hx.kind b i { font-size: 22px; }
 
@@ -139,23 +148,38 @@ def _ring(parts: Parts, width: float, thick: float, *, even: bool = False) -> st
     return "".join(lines)
 
 
-def _glint(x: float, y: float, size: float) -> str:
-    """四角的星芒。"""
-    near = size * 0.13
-    points = ((0, -size), (near, -near), (size, 0), (near, near), (0, size), (-near, near), (-size, 0), (-near, -near))
-    return f'<path d="M{" ".join(f"{x + dx:.1f},{y + dy:.1f}" for dx, dy in points)}z"/>'
+def _plate(metal: str) -> str:
+    """一种彩膜，一页里只画一次，徽章都引用它：底色、几团颜色和细纹叠起来，板边一圈亮线。
+
+    膜上的颜色和细纹都照章上的方向往右下斜：横走 1，往下 0.325。
+    """
+    edge, base, clouds = PLATES[metal]
+    colors = "".join(f'<stop offset="{at}%" stop-color="{color}"/>' for at, color in base)
+    films = [f'<linearGradient id="{metal}0" gradientUnits="userSpaceOnUse" x1="50" y1="0" x2="16" y2="104.4">{colors}</linearGradient>']
+    films += [
+        f'<radialGradient id="{metal}{n}" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" '
+        f'gradientTransform="matrix({wide} {wide * 0.325:.1f} 0 {high} {x} {y})">'
+        f'<stop stop-color="{color}"/><stop offset="1" stop-color="{color}00"/></radialGradient>'
+        for n, (wide, high, x, y, color) in enumerate(clouds, 1)]
+    films.append(
+        f'<linearGradient id="{metal}{len(films)}" gradientUnits="userSpaceOnUse" x1="50" y1="0" x2="49.6" y2="1.3" spreadMethod="reflect">'
+        '<stop stop-color="#ffffff30"/><stop offset="1" stop-color="#ffffff00"/></linearGradient>')
+    painted = "".join(f'<path d="M50 0 100 28.9V86.6L50 115.5 0 86.6V28.9z" fill="url(#{metal}{n})"/>' for n in range(len(films)))
+    return (
+        f'{"".join(films)}<symbol id="{metal}" viewBox="0 0 100 115.5">{painted}'
+        f'<path d="M50 .6 99.5 28.9V86.6L50 114.9.5 86.6V28.9z" fill="none" stroke="{edge}" stroke-width="1.1"/></symbol>'
+    )
 
 
-def _badge(one: Training, width: float, thick: float, place: str = "", name: bool = True) -> str:
-    """一位干员的徽章；六条边都亮了的是镀层的，边不再分段。"""
-    data, tall = one.char.charData, width * 2 / math.sqrt(3)
-    said = f'<i></i><b{" class=long" if len(data.name) > 4 else ""}>{escape(data.name)}</b>' if name else ""
-    size = f'<svg width="{width:.1f}" height="{tall:.1f}">'
-    picture = _img(data.avatarSqUrl)
-    if not one.full:
-        return f'<div class="hx" style="{place}">{picture}{said}{size}{_ring(one.parts, width, thick)}</svg></div>'
-    glints = _glint(width * 0.9, tall * 0.24, 13) + _glint(width * 0.13, tall * 0.74, 7)
-    return f'<div class="hx full" style="{place}"><u></u>{picture}<s></s>{said}{size}{glints}</svg></div>'
+def _badge(one: Training, width: float, thick: float, place: str = "") -> str:
+    """一位干员的徽章，只有头像，不写名字；六条边都亮了的是镀层的，边不再分段：六星的是金章，其余的是银章。"""
+    picture = _img(one.avatar)
+    if one.full:
+        metal = "gold" if rarity_of(one.char.charData.rarity.key) == 6 else "silver"
+        plate = f'<use href="#{metal}"/></svg>'
+        return f'<div class="hx full" style="{place}"><svg>{plate}{picture}<svg class="film">{plate}<s></s></div>'
+    size = f'<svg width="{width:.1f}" height="{width * 2 / math.sqrt(3):.1f}">'
+    return f'<div class="hx" style="{place}">{picture}{size}{_ring(one.parts, width, thick)}</svg></div>'
 
 
 def _head(card: EndfieldCard, summary: str) -> str:
@@ -247,7 +271,8 @@ def _hive(trained: list[Training]) -> str:
         left = 6 + (column + row % 2 / 2) * width + (width - hexagon) / 2
         drawn.append(cell(f"left:{left:.1f}px;top:{14 + row * pitch:.1f}px"))
     height = 28 + hexagon * 2 / math.sqrt(3) + pitch * (math.ceil(len(cells) / per_row) - 1)
-    return f'<div class="hive{" dense" if dense else ""}" style="--hex:{hexagon:.1f}px;height:{height:.0f}px">{"".join(drawn)}</div>'
+    plates = f'<svg width="0" height="0">{"".join(map(_plate, PLATES))}</svg>'
+    return f'<div class="hive{" dense" if dense else ""}" style="--hex:{hexagon:.1f}px;height:{height:.0f}px">{plates}{"".join(drawn)}</div>'
 
 
 def _lacks(one: Training) -> str:
@@ -257,7 +282,7 @@ def _lacks(one: Training) -> str:
     missing = f"<small>{lacking(one.missing)}</small>" if one.missing else ""
     besides = f'<small class="more">{BESIDES}{lacking(one.besides)}</small>' if one.besides else ""
     return (
-        f"<div>{_badge(one, 62, 6, name=False)}<section>"
+        f"<div>{_badge(one, 62, 6)}<section>"
         f"<p>{escape(one.char.charData.name)}<b>{percent(one.total)}</b>{left}</p>{missing}{besides}</section></div>"
     )
 
