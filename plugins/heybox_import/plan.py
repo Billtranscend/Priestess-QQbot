@@ -26,6 +26,7 @@ PLACEHOLDER_NAME = "小黑盒导入"
 PLACEHOLDER_RARITY = 4
 SUPPORTED_PREFIXES = ("special", "joint", "wepon", "weapon")  # 外加下面列出的确切 id
 SUPPORTED_IDS = ("standard", "beginner")
+SAVED = "我这里已经存全了"  # 不用导入的卡池（回复里合成一句）
 SEQ_KEYS = (  # 卡池 id 前缀 -> 小黑盒 gacha_type_latest_seq_id 里的键（武器池共用 "weapon"）
     ("special", "E_CharacterGachaPoolType_Special"),
     ("joint", "E_CharacterGachaPoolType_Joint"),
@@ -184,7 +185,7 @@ def _pool_events(
         elif pity:  # 一个 6 星都没有：卡池开放时间是唯一的锚点
             start = _opening(pool, window, account_start)
             if start <= 0:
-                return [], "这个卡池没有出过六星，也查不到卡池开放时间，无法确定抽卡时间"
+                return [], "没有出过六星，也查不到开放时间，无法确定抽卡时间"
             events += [{"ts": ts, "name": PLACEHOLDER_NAME, "rarity": PLACEHOLDER_RARITY, "is_free": False} for ts in _spread(pity, start, None)]
     else:
         first_ts = paid[0].ts
@@ -262,8 +263,9 @@ def build_plan(result: dict, uid: str, official: list[Official], pool_windows: d
                 plan.error = "小黑盒返回的记录里出现了其他 UID，已拒绝导入"
                 plan.rows, plan.pools = [], []
                 return plan
-            if pool_id.lower().startswith("rerun"):  # 重构寻访（1.6）：足够新，官方记录是完整的
-                outcome.skipped = "重构寻访，官方记录已完整同步，无需导入"
+            if pool_id.lower().startswith("rerun"):  # 重构寻访（1.6）：够新，官方记录几乎都是全的
+                stored = sum(1 for row in by_pool.get(pool_id, []) if not row.is_free)
+                outcome.skipped = SAVED if stored >= int(pool.get("total_count") or 0) else "复刻的卡池我还不能从小黑盒补"
             elif not (pool_id.lower().startswith(SUPPORTED_PREFIXES) or pool_id in SUPPORTED_IDS):
                 outcome.skipped = "暂不支持的卡池类型"
             else:

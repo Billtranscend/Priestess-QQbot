@@ -329,7 +329,7 @@ def build_ark_plan(result: dict, uid: str, official: list[Official], game_pools:
                 part = _head(pool, known, official)
                 if part is None:
                     if sum(1 for row in official if row.pool_id == pool.game.pool_id) < pool.cost:
-                        outcome.skipped = "我这里已有这个卡池的一部分官方记录，这个卡池没有补"
+                        outcome.skipped = "我这里已有一部分官方记录，没有补"
                         plan.pools.append(outcome)
                     continue
                 outcome.partial = True

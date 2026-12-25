@@ -69,7 +69,7 @@ from priestess.paths import data_dir
 from priestess.qq.outbox import NotSent
 
 from .ark_plan import UNRECORDED, GamePool, PoolIndex, build_ark_plan
-from .plan import Official, Plan, build_plan
+from .plan import SAVED, Official, Plan, build_plan
 
 TOOL_URL = "https://www.xiaoheihe.cn/game/endfield/card_statistic?user_id={heybox_id}"
 OVERVIEW_PATH = "/game/endfield/player/overview"
@@ -610,6 +610,11 @@ def fetch_failure_text(error: Exception) -> str:
     return f"导入失败：读取小黑盒数据时出错（{type(error).__name__}），没有写入任何数据。请过几分钟再试，一直失败请联系管理员"
 
 
+def _names(pools: list[str]) -> str:
+    """回复里提到的卡池，最多写三个名字。"""
+    return "、".join(f"「{name}」" for name in pools[:3]) + (f"等 {len(pools)} 个卡池" if len(pools) > 3 else "")
+
+
 def summary(plan: Plan, app_code: str = "endfield") -> str:
     game = GAMES[app_code]
     record = "/zmd抽卡记录" if app_code == "endfield" else "/mrfz抽卡记录"
@@ -622,29 +627,31 @@ def summary(plan: Plan, app_code: str = "endfield") -> str:
             f"小黑盒导入完成：补回 {len(plan.imported)} 个卡池、{sum(p.pulls for p in plan.imported)} 抽、"
             f"{sum(p.six_stars for p in plan.imported)} 个六星，最早到 {datetime.fromtimestamp(first, CN):%Y-%m-%d}"
         )
-        if app_code == "endfield":
-            lines.append(f"六星与每个六星的抽数来自小黑盒，四星不记具体干员；发 {record} 查看")
-        else:
-            lines.append(f"六星、五星和它们的抽数来自小黑盒，三星、四星不记具体干员（每个卡池最后一个六星之后的五星小黑盒也没有记）；发 {record} 查看")
+        # 明日方舟：每个卡池最后一个 6 星之后的 5 星小黑盒也没有记
+        vague = "四星" if app_code == "endfield" else "三星、四星和部分五星"
+        lines.append(f"{vague}没记是哪个干员，发 {record} 查看")
         if partial := [p.pool_name for p in plan.imported if p.partial]:
-            lines.append(f"{'、'.join(f'「{name}」' for name in partial)}官方接口只剩后面一段记录，补的是前面查不到的那些抽")
+            lines.append(f"{_names(partial)}只补了官方查不到的前半段")
     else:
         lines.append(
-            f"小黑盒里没有比我这里已有记录更早的抽卡数据，无需导入（小黑盒 {plan.heybox_pulls} 抽，我这里已有 {plan.official_pulls} 抽）。"
+            f"小黑盒里没有更早的记录，无需导入（小黑盒 {plan.heybox_pulls} 抽，我这里已有 {plan.official_pulls} 抽）。"
             f"如果小黑盒很久没更新，先在小黑盒的{game}「抽卡分析」里点一次更新再试"
         )
     if plan.estimated:
-        names = "、".join(f"「{name}」" for name in plan.estimated[:3]) + (f"等 {len(plan.estimated)} 个卡池" if len(plan.estimated) > 3 else "")
-        lines.append(f"{names}的抽卡顺序小黑盒没有记全（几个卡池同时开放轮流抽过，或有些抽没记卡池），六星前的抽数按小黑盒显示的保底计数估算")
+        # 几个卡池同时开放轮流抽过，或有些抽没记卡池：按小黑盒显示的保底计数估算
+        lines.append(f"{_names(plan.estimated)}的六星抽数是估算的，小黑盒没记全先后")
     unrecorded = Counter(name for pool in plan.skipped if pool.skipped == UNRECORDED for name in pool.pool_name.removesuffix("所在的卡池").split("、"))
     if unrecorded:
-        sixes = "、".join(name + (f"×{count}" if count > 1 else "") for name, count in unrecorded.items())  # 同一个干员出了几次就写几次
-        lines.append(
-            f"另有{'这个' if sum(unrecorded.values()) == 1 else '这几个'}六星没法补：{sixes}。小黑盒没记下它们是在哪个卡池抽的"
-            "（一般是那段时间没在小黑盒点更新），其余卡池照常导入"
-        )
-    for pool in [pool for pool in plan.skipped if pool.skipped != UNRECORDED][:6]:
-        lines.append(f"未导入「{pool.pool_name}」：{pool.skipped}")
+        sixes = [name + (f"×{count}" if count > 1 else "") for name, count in unrecorded.items()]  # 同一个干员出了几次就写几次
+        more = f"等 {sum(unrecorded.values())} 个" if len(sixes) > 5 else ""
+        lines.append(f"没法补的六星：{'、'.join(sixes[:5])}{more}（小黑盒没记是哪个卡池抽的）")
+    left: dict[str, list[str]] = {}  # 没导入的卡池按原因合并，一个原因最多一行
+    for pool in plan.skipped:
+        left.setdefault(pool.skipped, []).append(pool.pool_name)
+    saved = left.pop(SAVED, [])
+    if saved and plan.imported:  # 一个都没补的，上面已经说了无需导入
+        lines.append(f"已保存的 {len(saved)} 个卡池跳过")
+    lines += [f"未导入{_names(pools)}：{why}" for why, pools in left.items() if why != UNRECORDED]
     return "\n".join(lines)
 
 
