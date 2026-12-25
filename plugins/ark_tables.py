@@ -118,11 +118,7 @@ class OperatorCatalogEntry(BaseModel):
     tags: frozenset[str] = frozenset()
     skill_ids: tuple[str, ...] = ()
     modules: tuple[OperatorCatalogModule, ...] = ()
-
-    @classmethod
-    def fallback(cls, char_id: str) -> OperatorCatalogEntry:
-        """成员已经有、图鉴还没收录的干员，只知道编号。"""
-        return cls(char_id=char_id, name=char_id, appellation="", profession="", rarity=5, sort_id=-1)
+    has_potential: bool = True  # 断罪者这样的少数几位没有潜能
 
 
 Operators = tuple[OperatorCatalogEntry, ...]
@@ -240,6 +236,7 @@ def _operators(tables: dict[str, Table]) -> Operators:
             tags=frozenset(row.get("tagList") or ()),
             skill_ids=tuple(skill["skillId"] for skill in row.get("skills") or () if skill.get("skillId")),
             modules=_modules(char_id, tables["uniequip_table.json"]),
+            has_potential=row.get("maxPotentialLevel") != 0,
         ))
     if not entries:
         raise ValueError("no operators")

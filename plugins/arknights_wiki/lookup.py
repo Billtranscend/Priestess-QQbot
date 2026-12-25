@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -11,6 +12,7 @@ if TYPE_CHECKING:
 
 MAX_CANDIDATES = 6
 MAX_NAME = 32  # 英文外号最长 26 个字符，给空格和后缀留余量。
+FORM = re.compile(r"[·(]")  # 凯尔希·思衡托、阿米娅(近卫)：这前面是和别的干员共用的名字
 
 
 @dataclass(frozen=True)
@@ -18,6 +20,12 @@ class Choice:
     name: str
     cid: str = ""  # 只有明日方舟的选项需要干员编号
     result: Result | None = None
+    alone: str = ""  # 名字和别的干员共用时，怎么写才只查到这一位
+
+    @property
+    def written(self) -> str:
+        """写了就只查到这一位的名字。"""
+        return self.alone or self.name
 
 
 @dataclass(frozen=True)
@@ -44,12 +52,17 @@ class Resolver:
             self.cutoff = FUZZY_CUTOFF
         self.keys: dict[str, set[Choice]] = {}
         self.sounds: dict[str, set[Choice]] = {}
+        first = {op["name"]: FORM.split(op["name"], maxsplit=1)[0] for op in index["operators"].values()}
+        shared = {common for name, common in first.items() if name != common and common in first}
         names = {}
         for cid, op in index["operators"].items():
             name = op["name"]
-            names[name] = Choice(name, cid)
-            for key in (name, op["eng"], *aliases.get("operators", {}).get(name, [])):
+            alone = f"{name}({op['profession']})" if name in shared else ""
+            names[name] = Choice(name, cid, alone=alone)
+            for key in (name, alone, op["eng"], *aliases.get("operators", {}).get(name, [])):
                 self._add(key, names[name])
+            if first[name] in shared:  # 只写共用的名字时几位都算，让成员选；读音还是只认本人
+                self.keys.setdefault(self.normalize(first[name]), set()).add(names[name])
         for key, targets in aliases.get("ambiguous", {}).items():
             for name in targets:
                 if name in names:

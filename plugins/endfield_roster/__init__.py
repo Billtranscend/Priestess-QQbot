@@ -23,7 +23,7 @@ from plugins import ef_theme
 from plugins.command_words import CODE_EXPIRED, MENTION_NOT_SEEN, glues, typed_mention
 from plugins.endfield_wiki import ZMD_NOT_READY
 from plugins.members import MemberId, member_id
-from plugins.open_box import NO_OPERATORS, SEPARATORS, TRAINING, UNOWNED, Box, CardRequest, page_of
+from plugins.open_box import NO_OPERATORS, TRAINING, UNOWNED, Box, CardRequest, page_of
 from plugins.skland.api import SklandAPI
 from plugins.skland.db_handler import keep_tokens
 from plugins.skland.model import Character, SkUser
@@ -132,17 +132,18 @@ async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bo
         if query.unowned:
             await finish(ZMD_NOT_READY, at_sender=True)
         box = replace(box, filters=tuple(word for word in box.filters if word != UNOWNED))
+    if query.unowned:
+        request = replace(request, words=request.filters)  # 没有的干员没有养成统计，只列出来
     found = await _find(card, query)
     if not found and request.words:
         message = NO_OPERATORS.format(len(card.chars), query.summary).rstrip(" ·")  # 只写了养成统计时没有筛选词
         await finish(message, at_sender=own, reply_to=not own)
-    training = request.training and not query.unowned  # 没有的干员没有练度
-    shown, number, total = (found, 1, 1) if training else page_of(found, request.page, page.PER_PAGE)
+    shown, number, total = (found, 1, 1) if request.training else page_of(found, request.page, page.PER_PAGE)
     levels = [level for char in card.chars for _, level in skill_levels(char)]
     logger.info(f"Endfield roster: {len(card.chars)} operators, "
                 f"skill levels matched {sum(level is not None for level in levels)}/{len(levels)}")
     try:
-        if training:
+        if request.training:
             html = training_page.training_html(card, rank(found), query.summary)
         elif request.home:
             html = page.home_html(card, shown, total)
@@ -183,7 +184,6 @@ async def show_card(asked: Asked, owner: MemberId, session: AsyncSession) -> Non
         if selected is None:  # 未绑定或没有默认角色：原因已经发出
             return
         user, character = selected
-    words = SEPARATORS.split(" ".join(request.words))
-    request = replace(request, words=tuple(word for word in words if word and word.casefold() not in EVERYONE))
+    request = replace(request, words=tuple(word for word in request.words if word.casefold() not in EVERYONE))
     card = await _load_card(session, user, character, own, TrainingCard if request.training else EndfieldCard)
     await _send_page(box, card, request, own)

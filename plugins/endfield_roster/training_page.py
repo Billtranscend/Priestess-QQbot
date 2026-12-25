@@ -9,19 +9,20 @@ import math
 from html import escape
 
 from plugins.open_box import TRAINING
+from plugins.radar import NOTHING, average, lacking, percent
 from plugins.skland.schemas.ef_card import EndfieldCard
 
 from .page import ELEMENT_ICON, ICONS, _img, _page, _taken_at
 from .query import ELEMENTS
-from .training import Parts, Training, average, mean_parts, tally
+from .training import Parts, Training, mean_parts, tally
 
-REFINING_NOTE = "六星"  # 大徽章上的精锻只算六星的
-EDGES = ("等级", "技能", "天赋", "武器", "基质", "精锻")  # 从右上那条边起顺时针：右边三条是本体，左边三条是配装
-ELEMENT_COLOR = {"灼热": "#ff623d", "寒冷": "#21c6d0", "电磁": "#ffc000", "自然": "#9adc26", "物理": "#9a9a9a"}
+EDGES = ("等级", "技能", "天赋", "武器", "基质", "六星精锻")  # 从右上那条边起顺时针：右边三条是本体，左边三条是配装
+ELEMENT_COLOR = {"灼热": "#ff623d", "寒冷": "#21c6d0", "电磁": "#ffc000", "自然": "#9edc23", "物理": "#888888"}  # 和图标自带的底色一样
 CLOSEST = 12
 WORTH = 0.6  # 练到这么多才列出还差什么：刚开始练的样样都差，说不出重点
 ALL_DONE = "全部练满了"
-LEGEND = "边练到多少亮多少，六条都亮就有镀层"
+LEGEND = "边练到多少亮多少，六条都亮满就有镀层"
+RULE = "基质最高 663，潜能加的不算；精锻只算六星的，主、副能力以外的能力词条不算"
 
 WALL = 952  # 蜂巢的宽，两边各留 6
 PER_ROW = 8
@@ -81,19 +82,17 @@ CSS = """
 .todo p b { margin-left: 9px; font: 700 25px var(--ef-num); color: var(--ef-sub); }
 .todo small { display: block; font-size: 20px; line-height: 25px; }
 .todo small span { white-space: nowrap; }
+.todo div:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.rule { margin-top: 9px; font-size: 20px; color: var(--ef-sub); }
 """ % {"hex": HEX, "tall": HEX * 2 / math.sqrt(3)}
-
-
-def percent(value: float) -> str:
-    """只有真的满了才写 100%。"""
-    return f"{min(99, round(value * 100)) if value < 1 else 100}%"
 
 
 def _corners(width: float, inset: float) -> list[tuple[float, float]]:
     """尖角朝上的六角形，从正上方起顺时针；inset 是边线往里收多少。"""
     middle, radius = width / 2, width / math.sqrt(3) - inset
     tall = width / math.sqrt(3)
-    return [(middle + radius * math.sin(math.tau * n / 6), tall - radius * math.cos(math.tau * n / 6)) for n in range(6)]
+    angles = [math.tau * n / 6 for n in range(6)]
+    return [(middle + radius * math.sin(angle), tall - radius * math.cos(angle)) for angle in angles]
 
 
 def _ring(parts: Parts, width: float, thick: float) -> str:
@@ -101,11 +100,11 @@ def _ring(parts: Parts, width: float, thick: float) -> str:
     corners, lines = _corners(width, thick * 0.72), []
     for n, part in enumerate(parts.__slots__):
         (x1, y1), (x2, y2) = corners[n], corners[(n + 1) % 6]
-        dx, dy, gap, value = x2 - x1, y2 - y1, 0.06, getattr(parts, part)
+        dx, dy, gap, value = x2 - x1, y2 - y1, 0.06, getattr(parts, part) or 0.0
         for css, share in (("off", 1.0), ("on", value)):
             if share > 0:
-                start, end = gap, gap + (1 - 2 * gap) * share
-                lines.append(f'<line class="{css}" x1="{x1 + dx * start:.1f}" y1="{y1 + dy * start:.1f}" x2="{x1 + dx * end:.1f}" y2="{y1 + dy * end:.1f}"/>')
+                (ax, ay), (bx, by) = ((x1 + dx * at, y1 + dy * at) for at in (gap, gap + (1 - 2 * gap) * share))
+                lines.append(f'<line class="{css}" x1="{ax:.1f}" y1="{ay:.1f}" x2="{bx:.1f}" y2="{by:.1f}"/>')
     return f'<g stroke-width="{thick}">{"".join(lines)}</g>'
 
 
@@ -121,17 +120,19 @@ def _badge(one: Training, width: float, thick: float, place: str = "", name: boo
     data, tall = one.char.charData, width * 2 / math.sqrt(3)
     said = f'<i></i><b{" class=long" if len(data.name) > 4 else ""}>{escape(data.name)}</b>' if name else ""
     size = f'<svg width="{width:.1f}" height="{tall:.1f}">'
+    picture = _img(data.avatarSqUrl)
     if not one.full:
-        return f'<div class="hx" style="{place}">{_img(data.avatarSqUrl)}{said}{size}{_ring(one.parts, width, thick)}</svg></div>'
+        return f'<div class="hx" style="{place}">{picture}{said}{size}{_ring(one.parts, width, thick)}</svg></div>'
     glints = _glint(width * 0.9, tall * 0.24, 13) + _glint(width * 0.13, tall * 0.74, 7)
-    return f'<div class="hx full" style="{place}"><u></u>{_img(data.avatarSqUrl)}<s></s>{said}{size}{glints}</svg></div>'
+    return f'<div class="hx full" style="{place}"><u></u>{picture}<s></s>{said}{size}{glints}</svg></div>'
 
 
 def _head(card: EndfieldCard, summary: str) -> str:
     base = card.base
     chosen = f"<em>{escape(summary)}</em>" if summary else ""
     return (
-        f'<div class="ef-head"><div class="me">{_img(base.avatarUrl)}</div><div class="who"><h1>{escape(base.name)}</h1>'
+        f'<div class="ef-head"><div class="me">{_img(base.avatarUrl)}</div>'
+        f'<div class="who"><h1>{escape(base.name)}</h1>'
         f"<p><em>{TRAINING}</em>{chosen}<span>权限等级 <b>{base.level}</b></span></p></div>"
         f'<div class="side"><small>UID</small><b>{escape(base.roleId)}</b></div></div>'
     )
@@ -148,20 +149,31 @@ def _whole(trained: list[Training]) -> str:
         x, y = middle[0] + away * math.sin(angle), middle[1] - away * math.cos(angle)
         anchor = "start" if x > middle[0] else "end"
         labels.append(
-            f'<g transform="translate({x:.1f},{y:.1f})" text-anchor="{anchor}"><text class="nm" y="-3">'
-            f'{REFINING_NOTE + name if n == len(EDGES) - 1 else name}</text>'
+            f'<g transform="translate({x:.1f},{y:.1f})" text-anchor="{anchor}">'
+            f'<text class="nm" y="-3">{name}</text>'
             f'<text y="22">{percent(getattr(parts, parts.__slots__[n]))}</text></g>')
+    left, top = -(470 - width) / 2, -(352 - tall) / 2
     return (
-        f'<div class="big"><svg width="470" height="352" viewBox="{-(470 - width) / 2:.1f} {-(352 - tall) / 2:.1f} 470 352">'
+        f'<div class="big"><svg width="470" height="352" viewBox="{left:.1f} {top:.1f} 470 352">'
         f'{_ring(parts, width, 17)}<g text-anchor="middle"><text class="all" x="{middle[0]}" y="{middle[1] + 22:.1f}">'
-        f'{percent(average(trained, lambda one: one.total))}</text><text class="cap" x="{middle[0]}" y="{middle[1] + 60:.1f}">'
+        f'{percent(average(one.total for one in trained))}</text><text class="cap" x="{middle[0]}" y="{middle[1] + 60:.1f}">'
         f'{len(trained)} 位干员</text></g>{"".join(labels)}</svg></div>'
     )
 
 
 def _sums(trained: list[Training]) -> str:
-    cells = "".join(f"<div><small>{name}</small><b>{done}<i> / {most}</i></b></div>" for name, done, most in tally(trained))
+    cells = "".join(
+        f'<div><small>{name}</small><b>{f"{done}<i> / {most}</i>" if most else NOTHING}</b></div>'
+        for name, done, most in tally(trained))
     return f'<div class="sum">{cells}</div>'
+
+
+def _kind(element: str, count: int, place: str) -> str:
+    """一枚属性的徽章，写着有几位。"""
+    icon = _img((ICONS / f"{ELEMENT_ICON[element]}.png").as_uri()) if element in ELEMENT_ICON else ""
+    color = ELEMENT_COLOR.get(element, "#888888")
+    said = f"<b>{escape(element)}<i>{count}</i></b>"
+    return f'<div class="hx kind" style="{place};--k:{color}"><i></i>{icon}{said}</div>'
 
 
 def _hive(trained: list[Training]) -> str:
@@ -172,16 +184,17 @@ def _hive(trained: list[Training]) -> str:
     cells = []
     for element, members in groups.items():
         if members:
-            icon = _img((ICONS / f"{ELEMENT_ICON[element]}.png").as_uri()) if element in ELEMENT_ICON else ""
-            cells.append(lambda place, element=element, icon=icon, count=len(members): (
-                f'<div class="hx kind" style="{place};--k:{ELEMENT_COLOR.get(element, "#9a9a9a")}"><i></i>{icon}<b>{escape(element)}<i>{count}</i></b></div>'))
+            cells.append(lambda place, element=element, count=len(members): _kind(element, count, place))
             cells += [lambda place, one=one: _badge(one, HEX, RING, place) for one in members]
     pitch, drawn = CELL * math.sqrt(3) / 2, []
     for n, cell in enumerate(cells):
         row, column = divmod(n, PER_ROW)
-        drawn.append(cell(f"left:{6 + column * CELL + (row % 2) * CELL / 2 + (CELL - HEX) / 2:.1f}px;top:{14 + row * pitch:.1f}px"))
-    rows = math.ceil(len(cells) / PER_ROW)
-    return f'<div class="hive" style="height:{28 + HEX * 2 / math.sqrt(3) + pitch * (rows - 1):.0f}px">{"".join(drawn)}</div>' if cells else ""
+        left = 6 + (column + row % 2 / 2) * CELL + (CELL - HEX) / 2
+        drawn.append(cell(f"left:{left:.1f}px;top:{14 + row * pitch:.1f}px"))
+    if not cells:
+        return ""
+    height = 28 + HEX * 2 / math.sqrt(3) + pitch * (math.ceil(len(cells) / PER_ROW) - 1)
+    return f'<div class="hive" style="height:{height:.0f}px">{"".join(drawn)}</div>'
 
 
 def _todo(trained: list[Training]) -> str:
@@ -189,8 +202,9 @@ def _todo(trained: list[Training]) -> str:
     near = [one for one in unfinished if one.total >= WORTH][:CLOSEST]
     if near:
         rows = "".join(
-            f'<div>{_badge(one, 62, 6, name=False)}<section><p>{escape(one.char.charData.name)}<b>{percent(one.total)}</b></p>'
-            f'<small>{" · ".join(f"<span>{item}</span>" for item in one.missing)}</small></section></div>' for one in near)
+            f'<div>{_badge(one, 62, 6, name=False)}<section>'
+            f"<p>{escape(one.char.charData.name)}<b>{percent(one.total)}</b></p>"
+            f"<small>{lacking(one.missing)}</small></section></div>" for one in near)
         return f'<h3>快练满的<small>还差什么</small></h3><div class="todo">{rows}</div>'
     return f"<h3>干员<small>{ALL_DONE}</small></h3>" if trained and not unfinished else ""
 
@@ -199,6 +213,6 @@ def training_html(card: EndfieldCard, trained: list[Training], summary: str) -> 
     """trained 练得好的在前；summary 是筛选词，没筛时是空的。"""
     body = (
         f'<style>{CSS}</style>{_head(card, summary)}<div class="top">{_whole(trained)}{_sums(trained)}</div>'
-        f"<h3>全部干员<small>{LEGEND}</small></h3>{_hive(trained)}{_todo(trained)}"
+        f'<h3>全部干员<small>{LEGEND}</small></h3>{_hive(trained)}{_todo(trained)}<p class="rule">{RULE}</p>'
     )
     return _page(body, "", _taken_at(card))

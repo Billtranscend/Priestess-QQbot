@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from dataclasses import replace
 from datetime import timedelta
 from html import escape
 
@@ -291,12 +292,16 @@ async def _send_page(
 ) -> None:
     try:
         found = list_operators(catalog, card, query)
+        if query.ownership is OperatorOwnership.UNOWNED:
+            request = replace(request, words=request.filters)  # 没有的干员没有养成统计，只列出来
+        elif request.training:
+            found = [one for one in found if one.character]
         if not found:
             message = NO_OPERATORS.format(len(card.chars), query.summary)
             await finish(message, at_sender=own, reply_to=not own)
         cards, number, total = page_of(found, request.page, operators.OPERATORS_PER_PAGE)
         width = WIDTH
-        if request.training and query.ownership is not OperatorOwnership.UNOWNED:  # 没有的干员没有练度
+        if request.training:
             number, total, width = 1, 1, training_page.WIDTH
             html = await _training_html(card, found, query.summary if request.filters else "")
         else:
@@ -310,7 +315,7 @@ async def _send_page(
         if isinstance(e, NotSent) and not e.picture:  # 话没送到不算没画成：再说一句也送不到
             raise
         logger.warning(f"Arknights operator page failed: {type(e).__name__}")
-        await finish(CARD_FAILED if request.home else operators.OPERATORS_FAILED, at_sender=own, reply_to=not own)
+        await finish(CARD_FAILED if request.home or request.training else operators.OPERATORS_FAILED, at_sender=own, reply_to=not own)
     await operators.BOX.offer(request, number, total, own)
 
 

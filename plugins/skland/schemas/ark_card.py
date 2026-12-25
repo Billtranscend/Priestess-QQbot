@@ -119,7 +119,11 @@ class Equipment(BaseModel):
 
 
 class CharInfo(BaseModel):
+    """干员的资料。刚实装、图鉴还没收录的干员只有这里有。"""
+
     name: str
+    rarity: int = 5  # 从 0 算起
+    profession: str = ""  # 英文的，比如 WARRIOR
 
 
 class Room(BaseModel):

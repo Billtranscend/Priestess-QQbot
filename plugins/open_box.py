@@ -111,8 +111,9 @@ class Box:
     def request(self, asked: Asked) -> CardRequest | None:
         """@ 了几个人时看第一个，只有没有 @ 时才解析按钮编号；编号无效返回 None。"""
         person = asked.mentions[0].id if asked.mentions else None
-        role = int(match[1].lstrip("0")[:20] or "0") if (match := ROLE.search(asked.text)) else None
-        words, page = split_page(tuple(ROLE.sub(" ", asked.text).split()))
+        text = SEPARATORS.sub(" ", asked.text)
+        role = int(match[1].lstrip("0")[:20] or "0") if (match := ROLE.search(text)) else None
+        words, page = split_page(tuple(ROLE.sub(" ", text).split()))
         if person is None:
             words, code = _split_code(words)
             if code is not None:
@@ -191,6 +192,7 @@ def high_first(levels: frozenset[int]) -> str:
 
 def unknown(token: str, known: Mapping[str, str]) -> ValueError:
     """认不出的筛选词该回的话。known 是认得的词 → 它的意思，几个写法可能是同一个意思，只提一次。"""
+    known = {TRAINING: TRAINING, **known}
     similar = get_close_matches(token.casefold(), known, n=3, cutoff=0.5)
     hint = SIMILAR.format("、".join(dict.fromkeys(known[found] for found in similar))) if similar else ""
     return ValueError(UNKNOWN.format(token, hint))

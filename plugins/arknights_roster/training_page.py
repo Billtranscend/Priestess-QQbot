@@ -8,14 +8,13 @@ from html import escape
 
 from plugins import ark_theme
 from plugins.open_box import TRAINING
-from plugins.radar import Axis, lacking, percent, radar
+from plugins.radar import NOTHING, Axis, average, lacking, percent, radar
 from plugins.skland.schemas.ark_card import ArkCard
 
 from .tiles import PROFESSION_ICON, _avatar, _img, _res, foot
-from .training import Training, average, table, tally
+from .training import Training, main_team, table, tally
 
 WIDTH = 1000
-MAIN = 12  # 一队
 AXES = (("等级", "level"), ("技能", "skill"), ("专精", "mastery"), ("模组", "module"), ("信赖", "trust"))
 RULE = "练度＝等级、技能、专精、模组的平均；专精看最好的两个技能，模组看最好的一个"
 ALL_DONE = "六星全部练满了"
@@ -90,58 +89,64 @@ td:first-child { border-left: 6px solid var(--c); color: var(--c); }
 
 
 def _of(done: int, possible: int) -> str:
-    return f"{done}<i> / {possible}</i>"
+    return f"{done}<i> / {possible}</i>" if possible else NOTHING
 
 
 def _head(card: ArkCard, summary: str) -> str:
     status = card.status
     chosen = f"<em>{escape(summary)}</em>" if summary else ""
     return (
-        f'<div class="ak-head"><div class="me">{_img(_avatar(status.avatar.id) or status.avatar.url)}</div><div><h1>{escape(status.name)}</h1>'
+        f'<div class="ak-head"><div class="me">{_img(_avatar(status.avatar.id) or status.avatar.url)}</div>'
+        f"<div><h1>{escape(status.name)}</h1>"
         f"<p><em>{TRAINING}</em>{chosen}<span>等级 <b>{status.level}</b></span></p></div>"
         f'<div class="side"><small>UID</small><b>{escape(status.uid)}</b></div></div>'
     )
 
 
 def _totals(trained: list[Training]) -> str:
-    return f'<div class="tot">{"".join(f"<div><small>{name}</small><b>{_of(*counts)}</b></div>" for name, *counts in tally(trained))}</div>'
+    cells = "".join(f"<div><small>{name}</small><b>{_of(*counts)}</b></div>" for name, *counts in tally(trained))
+    return f'<div class="tot">{cells}</div>'
 
 
 def _radar(trained: list[Training]) -> str:
     six = [one for one in trained if one.stars == 6]
-    main = trained[:MAIN]
-    axes = [Axis(name, *(average(group, lambda one, part=part: getattr(one, part)) for group in (main, six))) for name, part in AXES]
-    overall = lambda group: percent(average(group, lambda one: one.total))
-    return (
-        f'<div class="box">{radar(axes, radius=158, width=546)}<div class="key">'
-        f'<span><i></i>主力 {len(main)} 位<b>{overall(main)}</b></span><span><i class="b"></i>六星 {len(six)} 位<b>{overall(six)}</b></span></div></div>'
-    )
+    main = main_team(trained)
+    axes = [Axis(name, *(average(getattr(one, part) for one in group) for group in (main, six))) for name, part in AXES]
+    keys = [
+        f'<span><i class="{css}"></i>{name} {len(group)} 位<b>{percent(average(one.total for one in group))}</b></span>'
+        for css, name, group in (("a", "主力", main), ("b", "六星", six)) if group
+    ]
+    return f'<div class="box">{radar(axes, radius=158, width=546)}<div class="key">{"".join(keys)}</div></div>'
 
 
 def _professions(trained: list[Training]) -> str:
-    held = Counter(one.card.entry.profession for one in trained)
+    held = Counter(one.card.entry.profession for one in trained if one.promotable)
     elite = Counter(one.card.entry.profession for one in trained if one.elite)
     rows = []
     for name, icon in PROFESSION_ICON.items():
         width = f"{elite[name] / held[name] * 100:.0f}%" if held[name] else "0"
-        rows.append(f'<p>{_img(_res(f"profession/icon_profession_{icon}.png"))}{name}<span class="n">{_of(elite[name], held[name])}</span><u style="--w:{width}"></u></p>')
+        picture = _img(_res(f"profession/icon_profession_{icon}.png"))
+        counts = f'<span class="n">{_of(elite[name], held[name])}</span>'
+        rows.append(f'<p>{picture}{name}{counts}<u style="--w:{width}"></u></p>')
     return f'<div class="box kinds">{"".join(rows)}</div>'
 
 
 def _rarities(trained: list[Training]) -> str:
-    names, rows = table(trained)
-    body = "".join(
-        f'<tr style="--c:{ark_theme.RARITY_COLOR[stars]}"><td>{stars}★</td>{"".join(f"<td>{_of(*cell) if cell[1] else "-"}</td>" for cell in cells)}</tr>'
-        for stars, cells in rows)
-    return f'<table><tr><th></th>{"".join(f"<th>{name}</th>" for name in names)}</tr>{body}</table>'
+    rows = []
+    for stars, counted in table(trained).items():
+        cells = "".join(f"<td>{_of(*counts)}</td>" for _, *counts in counted)
+        rows.append(f'<tr style="--c:{ark_theme.RARITY_COLOR[stars]}"><td>{stars}★</td>{cells}</tr>')
+    names = "".join(f"<th>{name}</th>" for name, _, _ in counted)
+    return f'<table><tr><th></th>{names}</tr>{"".join(rows)}</table>'
 
 
 def _tile(one: Training) -> str:
     entry, character = one.card.entry, one.card.character
     icon = _res(f"profession/icon_profession_{PROFESSION_ICON.get(entry.profession, '')}.png")
     return (
-        f'<div class="op" style="--c:{ark_theme.RARITY_COLOR[one.stars]}"><div class="pic">{_img(_avatar(character.charId, character.skinId))}</div>'
-        f'<div><div class="nm">{_img(icon) if icon else ""}<span>{escape(entry.name)}</span><b>{percent(one.total)}</b></div>'
+        f'<div class="op" style="--c:{ark_theme.RARITY_COLOR[one.stars]}">'
+        f'<div class="pic">{_img(_avatar(character.charId, character.skinId))}</div><div>'
+        f'<div class="nm">{_img(icon) if icon else ""}<span>{escape(entry.name)}</span><b>{percent(one.total)}</b></div>'
         f'<u style="--w:{one.total * 100:.0f}%"></u><div class="lack">{lacking(one.missing)}</div></div></div>'
     )
 
@@ -158,6 +163,7 @@ def training_html(card: ArkCard, trained: list[Training], near: list[Training], 
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{CSS}</style></head><body class="ak">'
         f'{_head(card, summary)}{_totals(trained)}<h3>养成进度<small>各职业精英二的干员</small></h3>'
-        f'<div class="mid">{_radar(trained)}{_professions(trained)}</div>{_rarities(trained)}{_closest(trained, near)}'
+        f'<div class="mid">{_radar(trained)}{_professions(trained)}</div>'
+        f"{_rarities(trained)}{_closest(trained, near)}"
         f'<p class="rule">{RULE}</p>{foot(time.time())}</body></html>'
     )

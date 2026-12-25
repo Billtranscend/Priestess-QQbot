@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from plugins.ark_tables import OperatorCatalog, OperatorCatalogEntry
-from plugins.skland.schemas.ark_card import ArkCard, Character, Equip, Equipment
+from plugins.ark_tables import PROFESSION_NAMES, OperatorCatalog, OperatorCatalogEntry
+from plugins.skland.schemas.ark_card import ArkCard, Character, CharInfo, Equip, Equipment
 
 from .query import OperatorQuery, OperatorSort
 
@@ -62,11 +62,19 @@ def _modules(
     return modules
 
 
+def _newcomer(char_id: str, info: CharInfo) -> OperatorCatalogEntry:
+    """图鉴还没收录的新干员，照森空岛给的写。"""
+    return OperatorCatalogEntry(
+        char_id=char_id, name=info.name, appellation="", profession=PROFESSION_NAMES.get(info.profession, ""),
+        rarity=info.rarity, sort_id=-1,
+    )
+
+
 def list_operators(catalog: OperatorCatalog, card: ArkCard, query: OperatorQuery) -> list[OperatorCard]:
     """符合查询的干员，已经排好顺序。图鉴还没收录的新干员也列出来。"""
     owned = {character.charId: character for character in card.chars}
     newcomers = [
-        OperatorCatalogEntry.fallback(char_id).model_copy(update={"name": card.name_of(char_id)})
+        _newcomer(char_id, card.charInfoMap.get(char_id) or CharInfo(name=char_id))
         for char_id in owned if char_id not in catalog.by_id
     ]
     return _sorted([

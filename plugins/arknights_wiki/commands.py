@@ -71,8 +71,8 @@ async def _menu(name: str, decision: lookup.Matches) -> None:
         label = game if pair else f"{game} {choice.name}"
         if decision.candidates and (choice.cid or not mixed):
             label = choice.name
-        buttons.append((label, before_name + choice.name))
-    fallback = FALLBACK.format(name=name, names="、".join(c.name for c in choices))
+        buttons.append((label, before_name + choice.written))
+    fallback = FALLBACK.format(name=name, names="、".join(c.written for c in choices))
     await send_buttons(title, rows_of(buttons, 2), fallback=fallback, recall_text=True)
 
 

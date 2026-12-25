@@ -3,25 +3,27 @@
 一位干员看六样，每样是 0 到 1：
     本体    等级、技能、天赋
     配装    武器等级、基质、装备精锻
+潜能加的都不算：基质只看它自己蚀刻了几级，最高 6、6、3。
 精锻的材料贵，低星的大多不锻：算练度、平均和总数时只看六星的，每位干员自己的六样照实给。
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, fields
 
 from plugins import endfield_wiki as wiki
+from plugins.endfield_wiki.data import STAT_LEVEL as MAX_LEVEL
+from plugins.radar import average
 from plugins.skland.schemas.ef_training import EtchedWeapon, RefinableEquip, TrainedOperator
 
 from .query import rarity_of
 
 SLOTS = ("bodyEquip", "armEquip", "firstAccessory", "secondAccessory")
-MAX_LEVEL = 90
 MAX_SKILL = 12  # 10-12 级是专精一到三
 SKILLS = 4
 SKILL_NAMES = {"普通攻击": "普攻", "连携技": "连携", "终结技": "终结"}  # 其余照游戏里的叫法
-ETCHED = 15  # 一枚基质的三条词条最多蚀刻到 6、6、3
+ETCHED = (6, 6, 3)  # 基质的词条最多蚀刻几级，照武器技能的先后；两个技能的低星武器没有中间那个
 REFINED = 3  # 一个词条最多精锻三次
 REFINED_STARS = 6  # 这个星级的干员，精锻才算进练度
 ATTRIBUTES = {"equip_attr_str": "力量", "equip_attr_agi": "敏捷", "equip_attr_wisd": "智识", "equip_attr_will": "意志"}
@@ -37,7 +39,7 @@ class Parts:
     talents: float
     weapon: float
     essence: float
-    gear: float
+    gear: float | None  # 几位的平均里没有六星时是 None
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,7 +58,7 @@ class Training:
 
     @property
     def worn(self) -> float:
-        return _mean((self.parts.weapon, self.parts.essence, *([self.parts.gear] if self.refining else [])))
+        return average((self.parts.weapon, self.parts.essence, self.parts.gear if self.refining else None))
 
     @property
     def total(self) -> float:
@@ -68,11 +70,6 @@ class Training:
         return self.body >= 1 and min(self.parts.weapon, self.parts.essence, self.parts.gear) >= 1
 
 
-def _mean(values: Iterable[float]) -> float:
-    listed = list(values)
-    return sum(listed) / len(listed) if listed else 0.0
-
-
 def _talents(char: TrainedOperator) -> tuple[int, int]:
     """点亮了几个天赋、一共几个：能力值和战斗天赋。基建的不算。"""
     levels = [node.rsplit("_", 1)[-1] for node in char.talent.latestPassiveSkillNodes]
@@ -80,10 +77,16 @@ def _talents(char: TrainedOperator) -> tuple[int, int]:
     return lit, len(char.charData.abilityTalents) + len(char.charData.combatTalents)
 
 
-def _etched(weapon: EtchedWeapon) -> int:
-    """基质上对得上这把武器的词条，一共蚀刻了几级。"""
-    wanted = {skill.gemTermId for skill in weapon.skills if skill.gemTermId}
-    return sum(term.cost for term in weapon.gem.terms if term.id in wanted) if weapon.gem else 0
+def _etched(weapon: EtchedWeapon) -> tuple[list[int], tuple[int, ...]]:
+    """基质给这把武器的每个技能蚀刻了几级、最多几级；对不上的词条是 0。"""
+    levels = {term.id: term.cost for term in weapon.gem.terms} if weapon.gem else {}
+    most = ETCHED if len(weapon.skills) > 2 else (ETCHED[0], ETCHED[-1])
+    return [levels.get(skill.gemTermId, 0) for skill in weapon.skills], most
+
+
+def _digits(levels: Iterable[int]) -> str:
+    """6、6、3 写成 663，群友都这么叫。"""
+    return "".join(map(str, levels))
 
 
 def _refining(equip: RefinableEquip, own: frozenset[str]) -> tuple[int, int]:
@@ -105,18 +108,20 @@ def _own_attributes() -> dict[str, frozenset[str]]:
 
 
 def _train(char: TrainedOperator, own: frozenset[str]) -> Training:
-    weapon, (lit, talents) = char.weapon, _talents(char)
-    skills = [(skill.type.value, char.userSkills[skill.id].level) for skill in char.charData.skills if skill.id in char.userSkills]
+    weapon, (lit, talents), (etched, etchable) = char.weapon, _talents(char), _etched(char.weapon)
+    held = char.userSkills
+    skills = [(skill.type.value, held[skill.id].level) for skill in char.charData.skills if skill.id in held]
     left = [SKILL_NAMES.get(name, name) for name, level in skills if level < MAX_SKILL]
-    gear = [_refining(equip, own) for slot in SLOTS if (equip := getattr(char, slot)) and equip.equipData.canEnhance]
+    worn = [equip for slot in SLOTS if (equip := getattr(char, slot))]
+    gear = [_refining(equip, own) for equip in worn if equip.equipData.canEnhance]
     refining = rarity_of(char.charData.rarity.key) == REFINED_STARS
     done, possible = sum(times for times, _ in gear), sum(most for _, most in gear)
     parts = Parts(
-        level=char.level / MAX_LEVEL,
-        skills=sum(level for _, level in skills) / (MAX_SKILL * SKILLS),
+        level=min(char.level / MAX_LEVEL, 1.0),  # 游戏提高了上限、这里还没改的时候，多的不能补别处缺的
+        skills=sum(min(level, MAX_SKILL) for _, level in skills) / (MAX_SKILL * SKILLS),
         talents=lit / talents if talents else 1.0,
-        weapon=weapon.level / MAX_LEVEL,
-        essence=_etched(weapon) / ETCHED,
+        weapon=min(weapon.level / MAX_LEVEL, 1.0),
+        essence=sum(map(min, etched, etchable)) / sum(etchable),
         gear=done / possible * len(gear) / len(SLOTS) if possible else 0.0,
     )
     missing = (
@@ -124,7 +129,7 @@ def _train(char: TrainedOperator, own: frozenset[str]) -> Training:
         "" if not left else f"{'、'.join(left)}没专三" if len(left) < SKILLS else "技能都没专三",
         f"天赋 {lit}/{talents}" if parts.talents < 1 else "",
         f"武器 {weapon.level}/{MAX_LEVEL}" if parts.weapon < 1 else "",
-        f"基质 {_etched(weapon)}/{ETCHED}" if parts.essence < 1 else "",
+        "" if parts.essence >= 1 else f"基质 {_digits(etched)}/{_digits(etchable)}" if weapon.gem else "没装基质",
         f"金装 {len(gear)}/{len(SLOTS)}" if refining and len(gear) < len(SLOTS) else "",
         f"精锻 {done}/{possible}" if refining and done < possible else "",
     )
@@ -141,19 +146,15 @@ def rank(chars: Iterable[TrainedOperator]) -> list[Training]:
     return sorted(trained, key=lambda one: (one.total, one.char.level), reverse=True)
 
 
-def average(trained: Iterable[Training], of: Callable[[Training], float]) -> float:
-    return _mean(map(of, trained))
-
-
 def mean_parts(trained: list[Training]) -> Parts:
     """六样各自的平均；精锻只看算进练度的。"""
-    means = {field.name: average(trained, lambda one, name=field.name: getattr(one.parts, name)) for field in fields(Parts)}
-    return Parts(**means | {"gear": average((one for one in trained if one.refining), lambda one: one.parts.gear)})
+    means = {field.name: average(getattr(one.parts, field.name) for one in trained) for field in fields(Parts)}
+    return Parts(**means | {"gear": average(one.parts.gear for one in trained if one.refining)})
 
 
 def tally(trained: list[Training]) -> list[tuple[str, int, int]]:
     """图上的总数：名字、有几个、最多几个。"""
-    count = len(trained)
+    count, refining = len(trained), [one for one in trained if one.refining]
     return [
         ("满级干员", sum(one.parts.level >= 1 for one in trained), count),
         ("专三技能", sum(one.mastered for one in trained), count * SKILLS),
@@ -161,6 +162,6 @@ def tally(trained: list[Training]) -> list[tuple[str, int, int]]:
         ("本体练满", sum(one.body >= 1 for one in trained), count),
         ("满级武器", sum(one.parts.weapon >= 1 for one in trained), count),
         ("满蚀刻基质", sum(one.parts.essence >= 1 for one in trained), count),
-        ("六星满精锻装备", sum(one.refined for one in trained if one.refining), sum(one.refinable for one in trained if one.refining)),
-        ("全部练满", sum(one.full for one in trained), count),
+        ("六星满精锻装备", sum(one.refined for one in refining), sum(one.refinable for one in refining)),
+        ("全部练满", sum(not one.missing for one in trained), count),
     ]
