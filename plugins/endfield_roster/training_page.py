@@ -23,7 +23,10 @@ CLOSEST = 12
 WORTH = 0.6  # 练到这么多才列出还差什么：刚开始练的样样都差，说不出重点
 ALL_DONE = "全部练满了"
 LEGEND = "练满的边又粗又亮，没满的又细又暗，六条全满就有镀层"
-RULE = "基质最高 663，潜能加的不算；精锻只算六星的，主、副能力以外的能力词条不算"
+RULES = (
+    "天赋不算基建的；基质最高 663，潜能加的不算",
+    "精锻只算六星的，装备上的力量、敏捷、智识、意志只看干员的主、副能力",
+)
 SANITY_LEFT = "全部练满还差"
 SANITY_RULE = f"{SANITY}：等级、技能、天赋和武器的材料都按刷本算，白送的也算；基质、装备和刷不到的存续的痕迹不算"
 
@@ -270,7 +273,7 @@ def _todo(trained: list[Training], filtered: bool) -> str:
 def training_html(card: EndfieldCard, trained: list[Training], summary: str) -> str:
     """trained 练得好的在前；summary 是筛选词，没筛时是空的。"""
     sanity = _sanity(trained)
-    rules = "".join(f'<p class="rule">{rule}</p>' for rule in (RULE, SANITY_RULE if sanity else "") if rule)
+    rules = "".join(f'<p class="rule">{rule}</p>' for rule in (*RULES, SANITY_RULE if sanity else "") if rule)
     body = (
         f'<style>{CSS}</style>{_head(card, summary)}<div class="top">{_whole(trained)}{_sums(trained)}</div>{sanity}'
         f'<h3>全部干员<small>{LEGEND}</small></h3>{_hive(trained)}{_todo(trained, bool(summary))}{rules}'
