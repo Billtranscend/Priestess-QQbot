@@ -43,6 +43,7 @@ LATEST = "已是最新版本 {version}"
 UPDATED = "已同步 {version}（干员 {count}）"
 FAILED = "同步失败：{reason}"
 ALERT = "明日方舟资料库同步失败（{reason}）。我每 {minutes} 分钟会自动重试，也可以发 /mrfz资料库更新 手动重试。"
+COSTS_ALERT = "明日方舟的材料表读不懂了，多半是出了新材料，需要改代码。养成统计里的折合理智先用上一版的，新干员不算。"
 ASSETS = data.BASE + "assets/"
 AVATAR = "char_avatar/{id}.png"
 PROFESSION = "profession_icon/icon_profession_{icon}.png"
@@ -51,7 +52,7 @@ MODULE = "uniequip_direction/{icon}.png"
 _last_resolver: lookup.Resolver | None = None
 _sync_lock = asyncio.Lock()
 _stats_lock = asyncio.Lock()
-_failures = {"count": 0, "alerted": False, "building": False}
+_failures = {"count": 0, "alerted": False, "building": False, "costs": False}  # costs：刚换上的这一版折算不出理智
 
 
 @lru_cache(maxsize=1)
@@ -118,6 +119,9 @@ def _refresh(client: httpx.Client, force: bool) -> str:
     count = len(built["operators"])
     if not count or count < len(current.get("operators", {})) * 0.8:
         raise ValueError
+    if not built["training_costs"]:
+        _failures["costs"] = True
+        built["training_costs"] = current.get("training_costs") or {}
     DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_json(INDEX_FILE, dict(built, version=version), separators=(",", ":"))
     _warmup()
@@ -140,7 +144,7 @@ async def _sync_failed(error: Exception) -> None:
 
 async def sync(force: bool = False) -> str:
     async with _sync_lock:
-        _failures["building"] = False
+        _failures.update(building=False, costs=False)
         try:
             message = await asyncio.to_thread(_download, force)
         except Exception as e:
@@ -148,6 +152,8 @@ async def sync(force: bool = False) -> str:
             await _sync_failed(e)
             return FAILED.format(reason=type(e).__name__)
         _failures.update(count=0, alerted=False, building=False)
+        if _failures["costs"]:
+            await tell_superusers(COSTS_ALERT, WHO)
         return message
 
 

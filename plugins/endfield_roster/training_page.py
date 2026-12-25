@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from html import escape
 
-from plugins.open_box import LACKING, NEARLY, NOTHING, TRAINING, average, lacking, percent
+from plugins.open_box import BESIDES, NOTHING, SANITY, TRAINING, amount, average, lacking, lacking_title, percent, price
 from plugins.skland.schemas.ef_card import EndfieldCard
 
 from .page import ELEMENT_ICON, ICONS, _img, _page, _taken_at
@@ -24,11 +24,7 @@ WORTH = 0.6  # 练到这么多才列出还差什么：刚开始练的样样都�
 ALL_DONE = "全部练满了"
 LEGEND = "练满的边又粗又亮，没满的又细又暗，六条全满就有镀层"
 RULE = "基质最高 663，潜能加的不算；精锻只算六星的，主、副能力以外的能力词条不算"
-SANITY = "折合理智"
 SANITY_LEFT = "全部练满还差"
-PRICE = "约 {:,.0f} 理智"
-PRICED = "材料按刷本算"
-BESIDES = "另差 "
 SANITY_RULE = f"{SANITY}：等级、技能、天赋和武器的材料都按刷本算，白送的也算；基质、装备和刷不到的存续的痕迹不算"
 
 WALL = 952  # 蜂巢的宽，两边各留 6
@@ -200,10 +196,6 @@ def _sums(trained: list[Training]) -> str:
     return f'<div class="sum">{cells}</div>'
 
 
-def _amount(value: float) -> str:
-    return f"{value / 10000:.1f} 万" if value >= 10000 else f"{value:,.0f}"
-
-
 def _sanity(trained: list[Training]) -> str:
     """理智条：练到现在的材料折合多少理智、各样占多少，全部练满还差多少。资料库里没有价钱时不画。"""
     worths = [one.worth for one in trained if one.worth]
@@ -215,10 +207,10 @@ def _sanity(trained: list[Training]) -> str:
     bar = "".join(
         f'<i style="--w:{value / (done + left):.2%};--c:{KIND_COLOR[kind]}"></i>' for kind, value in spent.items() if value)
     kinds = "".join(
-        f'<span style="--c:{KIND_COLOR[kind]}"><i></i>{kind}<b>{_amount(value)}</b></span>' for kind, value in spent.items())
-    rest = f"<span>{SANITY_LEFT}<b>{_amount(left)}</b></span>" if left >= 1 else ""
+        f'<span style="--c:{KIND_COLOR[kind]}"><i></i>{kind}<b>{amount(value)}</b></span>' for kind, value in spent.items())
+    rest = f"<span>{SANITY_LEFT}<b>{amount(left)}</b></span>" if left >= 1 else ""
     return (
-        f'<div class="sanity"><p>{SANITY}<b>{_amount(done)}</b>{rest}</p>'
+        f'<div class="sanity"><p>{SANITY}<b>{amount(done)}</b>{rest}</p>'
         f'<div class="bar">{bar}{"<u></u>" if rest else ""}</div><div class="kinds">{kinds}</div></div>'
     )
 
@@ -257,13 +249,13 @@ def _hive(trained: list[Training]) -> str:
 
 def _lacks(one: Training) -> str:
     """一位干员还差什么：名字后面是材料折合多少理智，折合不出来的另起一行。"""
-    left = sum(one.worth.left) if one.worth else 0.0
-    price = f"<em>{PRICE.format(max(round(left, -2), 100))}</em>" if left >= 1 else ""
+    left = price(sum(one.worth.left)) if one.worth else ""
+    left = f"<em>{left}</em>" if left else ""
     missing = f"<small>{lacking(one.missing)}</small>" if one.missing else ""
     besides = f'<small class="more">{BESIDES}{lacking(one.besides)}</small>' if one.besides else ""
     return (
         f"<div>{_badge(one, 62, 6, name=False)}<section>"
-        f"<p>{escape(one.char.charData.name)}<b>{percent(one.total)}</b>{price}</p>{missing}{besides}</section></div>"
+        f"<p>{escape(one.char.charData.name)}<b>{percent(one.total)}</b>{left}</p>{missing}{besides}</section></div>"
     )
 
 
@@ -271,8 +263,7 @@ def _todo(trained: list[Training], filtered: bool) -> str:
     """最接近练满的几位。写了筛选词就是要看这几位，练得再少也列。"""
     unfinished = [one for one in trained if not one.done]
     if near := [one for one in unfinished if filtered or one.total >= WORTH][:CLOSEST]:
-        title, *said = filter(None, ("" if filtered else NEARLY, LACKING, PRICED if near[0].worth else ""))
-        return f'<h3>{title}<small>{"，".join(said)}</small></h3><div class="todo">{"".join(map(_lacks, near))}</div>'
+        return f'{lacking_title(filtered, near[0].worth is not None)}<div class="todo">{"".join(map(_lacks, near))}</div>'
     return f"<h3>干员<small>{ALL_DONE}</small></h3>" if trained and not unfinished else ""
 
 

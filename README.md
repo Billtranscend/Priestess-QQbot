@@ -114,7 +114,8 @@ A QQ group bot for Arknights: Endfield and Arknights players. It talks to the QQ
 | 来源 | 用在哪 | 使用条件 |
 |---|---|---|
 | [AKEData](https://www.akedata.wiki/)，站长渚汐奏梦 | 终末地的干员、武器、装备、关卡、敌人和活动，还有它们的图；卡池的名称、时间和 UP。技能数值和敌人加成怎么算，也是照它[网站的代码](https://github.com/NagiYume/AKEDatabase)改写的。这个机器人在它的数据合作名单里 | 数据仅供学习、交流和研究；代码按它的 README 是 AGPL-3.0 |
-| [PRTS Wiki](https://prts.wiki/) | 明日方舟的干员资料卡、卡池的 UP，还有大部分干员外号 | CC BY-NC-SA 4.0，游戏素材归鹰角网络 |
+| [PRTS Wiki](https://prts.wiki/) | 明日方舟的干员资料卡、养成要的材料、卡池的 UP，还有大部分干员外号 | CC BY-NC-SA 4.0，游戏素材归鹰角网络 |
+| [企鹅物流数据统计](https://penguin-stats.io/) | 明日方舟养成统计的折合理智。蓝色材料的价钱是照它的掉率量好、写在代码里的，运行时不取 | CC BY-NC 4.0 |
 | [yuanyan3060/ArknightsGameResource](https://github.com/yuanyan3060/ArknightsGameResource) | 明日方舟的游戏数据表、技能图标、头像、半身立绘和卫戍协议的 Boss 图 | AGPL-3.0，游戏素材仅供学习和交流 |
 | [FrostN0v0/EndfieldGachaPoolTable](https://github.com/FrostN0v0/EndfieldGachaPoolTable) | 终末地以往卡池的横幅图地址 | 没有写明 |
 | [arktools](https://github.com/NumberSir/nonebot_plugin_arktools)、[BWIKI](https://wiki.biligame.com/arknights/)、[萌娘百科](https://zh.moegirl.org.cn/) 和几篇玩家的帖子 | 明日方舟的干员外号；终末地的干员外号有一部分来自萌娘百科 | 见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) |

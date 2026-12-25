@@ -52,9 +52,7 @@ def summary(result: dict) -> str:
     return "\n".join(lines)
 
 
-# 有删除、有超过上限先保留的，或者体检本身出了错，才私聊（errors 也要说：备份写不成时要删的都只记在这里）。
-# 角色从绑定列表里消失按规则自己处理，一时连不上的下次轮到时再查，都不私聊。
-DM_KEYS = ("invalid_accounts", "empty_accounts", "left_accounts", "invalid_roles", "erased_roles", "erased_accounts",
-           "inactive_accounts", "inactive_found", "inactive_braked",
-           *(f"held_{stat}" for stat in removing.CAPPED),
+# 出了问题才私聊：超过上限没删、等超级用户决定的，他自己的账号过期解绑了要重新扫码的，或者体检本身出了错
+# （errors 也算：备份写不成时要删的都只记在这里）。按规则删了谁只写日志；一时连不上的下次轮到时再查。
+DM_KEYS = ("own_expired", *(f"held_{stat}" for stat in removing.CAPPED), "inactive_braked",
            "errors", "groups_unchecked", "backup_unverified", "defaults_unchecked")

@@ -11,9 +11,10 @@ from html import escape
 
 from plugins import ark_theme
 from plugins.ark_tables import gacha_table_data
-from plugins.open_box import LACKING, NEARLY, NOTHING, TRAINING, lacking, percent
+from plugins.open_box import BESIDES, NOTHING, SANITY, TRAINING, amount, lacking, lacking_title, percent, price
 from plugins.skland.schemas.ark_card import ArkCard
 
+from .sanity import KINDS, SUPPLEMENTS
 from .tiles import PROFESSION_ICON, _avatar, _half_body, _img, _res, foot
 from .training import Training, closest, shown, table
 
@@ -22,6 +23,13 @@ OPERATORS = "干员"
 LEGEND = "练得越好门开得越大，练满的有镀层"
 FINISHED = "练满 {} 位，练得越好门开得越大"
 RULE = "练满＝满级、技能 7 级、两个技能专三、一个三级模组（特限的不算）；职业下面是精英二几位、一共几位"
+WHOLE = "全部干员"
+SANITY_LEFT = "全部练满还差"
+SANITY_RULES = (
+    f"{SANITY}是材料的价钱，不是要花的理智：都按刷常驻关卡算，基建产的、活动送的也算",
+    "不算的：数据增补条、增补仪没有关卡给；电弧、机械师靠集成战略练，不用材料",
+)
+KIND_COLOR = dict(zip(KINDS, ("#1fa3e6", "#7fd0f7", "#e8e8ea", "#8d9099", "#5d6069"), strict=True))
 ALL_DONE = "全部练满了"
 
 WIDTH = 1000
@@ -89,14 +97,28 @@ h3 small { margin-left: auto; font-size: 21px; font-weight: 400; color: var(--ak
 .door.full b { bottom: 0; padding-bottom: 5px; color: #ffe27a; background: linear-gradient(transparent, rgba(40,26,0,.9) 62%%); }
 .mixed .door:after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 4px; background: var(--c); }
 
+.sanity { margin-top: 10px; padding: 12px 18px 13px; background: var(--ak-panel); border: 1px solid var(--ak-line); color: var(--ak-sub); }
+.sanity p { display: flex; align-items: baseline; gap: 11px; font-size: 21px; line-height: 38px; }
+.sanity p b { font: 700 42px/38px var(--ak-num); color: #fff; }
+.sanity p span { margin-left: auto; }
+.sanity p span b { margin-left: 8px; font-size: 30px; }
+.sanity .bar { display: flex; gap: 3px; height: 24px; margin: 8px 0; }
+.sanity .bar i { flex: var(--v) 1 0; background: var(--c); }
+.sanity .kinds { display: flex; gap: 26px; font-size: 20px; line-height: 26px; white-space: nowrap; }
+.sanity .kinds i { display: inline-block; width: 13px; height: 13px; margin-right: 8px; background: var(--c); }
+.sanity .kinds b { margin-left: 6px; font: 600 22px/26px var(--ak-num); color: #fff; }
+
 .near { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
-.op { position: relative; height: 72px; overflow: hidden; background: #1f1f22;
+.op { position: relative; min-height: 72px; padding: 6px 13px 10px 138px; overflow: hidden; background: #1f1f22;
   clip-path: polygon(0 0, calc(100%% - 10px) 0, 100%% 10px, 100%% 100%%, 10px 100%%, 0 calc(100%% - 10px)); }
 .op > img, .op > .ph { position: absolute; left: 0; top: -62px; width: 130px; height: 260px; object-fit: cover;
   -webkit-mask-image: linear-gradient(90deg, #000 62%%, transparent 99%%); }
-.op p { position: absolute; left: 138px; top: 6px; font-size: 26px; line-height: 32px; font-weight: 900; color: #fff; white-space: nowrap; }
-.op small { position: absolute; left: 138px; top: 40px; font-size: 20px; line-height: 25px; color: #cfb256; white-space: nowrap; }
-.op b { position: absolute; right: 13px; top: 6px; font: 700 30px/32px var(--ak-num); color: var(--ak-sub); }
+.op p { display: flex; align-items: baseline; gap: 9px; font-size: 26px; line-height: 32px; font-weight: 900; color: #fff; white-space: nowrap; }
+.op p b { font: 700 24px/32px var(--ak-num); color: var(--ak-sub); }
+.op p em { margin-left: auto; font: 600 21px/28px var(--ak-num); color: #9fd6f3; }
+.op small { display: block; font-size: 20px; line-height: 25px; color: #cfb256; }
+.op small span { white-space: nowrap; }
+.op small.more { color: var(--ak-faint); }
 .op u { position: absolute; left: 0; bottom: 0; width: var(--w); height: 4px; background: var(--ak-blue); }
 
 table { width: 100%%; margin-top: 10px; border-collapse: collapse; background: var(--ak-panel); border: 1px solid var(--ak-line); }
@@ -105,6 +127,7 @@ td { padding: 4px 6px; text-align: center; font: 700 28px/34px var(--ak-num); co
 td i { font-style: normal; font-weight: 600; font-size: 19px; color: var(--ak-faint); }
 td:first-child { border-left: 6px solid var(--c); color: var(--c); }
 .rule { margin-top: 10px; font-size: 20px; color: var(--ak-faint); }
+.rule + .rule { margin-top: 1px; }
 .ak-foot { font-size: 19px; }
 """ % {"width": WIDTH, "sign": SIGN, "gap": GAP, "gold": GOLD}
 
@@ -217,16 +240,20 @@ def _ship(members: list[Training]) -> str:
 # ── 下面的两块 ─────────────────────────────────────────────────
 
 def _tile(one: Training) -> str:
+    """一位还没练满的：名字后面是材料折合多少理智，折合不出来的另起一行。"""
+    left = price(one.worth.alone) if one.worth else ""
+    left = f"<em>{left}</em>" if left else ""
+    besides = [f"{name} {count}" for name, count in zip(SUPPLEMENTS, one.worth.supplements, strict=True) if count] if one.worth else []
+    more = f'<small class="more">{BESIDES}{lacking(besides)}</small>' if besides else ""
     return (
-        f'<div class="op">{_picture(one)}<p>{escape(one.card.entry.name)}</p><small>{lacking(one.missing)}</small>'
-        f'<b>{percent(one.total)}</b><u style="--w:{one.total * 100:.0f}%"></u></div>'
+        f'<div class="op">{_picture(one)}<p>{escape(one.card.entry.name)}<b>{percent(one.total)}</b>{left}</p>'
+        f'<small>{lacking(one.missing)}</small>{more}<u style="--w:{one.total * 100:.0f}%"></u></div>'
     )
 
 
 def _closest(members: list[Training], filtered: bool) -> str:
     if near := closest(members, filtered):
-        title = LACKING if filtered else f"{NEARLY}<small>{LACKING}</small>"
-        return f'<h3>{title}</h3><div class="near">{"".join(map(_tile, near))}</div>'
+        return f'{lacking_title(filtered, any(one.worth for one in near))}<div class="near">{"".join(map(_tile, near))}</div>'
     return f"<h3>{ALL_DONE}</h3>" if members and not any(one.missing for one in members) else ""
 
 
@@ -241,6 +268,23 @@ def _rarities(trained: list[Training]) -> str:
     return f'<table><tr><th></th>{names}</tr>{"".join(rows)}</table>'
 
 
+def _sanity(trained: list[Training], members: list[Training], filtered: bool) -> str:
+    """理智条：全部干员的材料折合多少理智、各样占多少，图上画着的这些离练满还差多少。资料库里没有价钱时不画。"""
+    worths = [one.worth for one in trained if one.worth]
+    if not worths:
+        return ""
+    spent = dict(zip(KINDS, map(sum, zip(*(worth.spent for worth in worths))), strict=True))
+    left = sum(sum(one.worth.left) for one in members if one.worth)
+    whose = "" if filtered or any(one.stars != 6 for one in members) else SIX_STARS
+    rest = f"<span>{whose}{SANITY_LEFT}<b>{amount(left)}</b></span>" if left >= 1 else ""
+    bar = "".join(f'<i style="--v:{value:.0f};--c:{KIND_COLOR[kind]}"></i>' for kind, value in spent.items() if value)
+    kinds = "".join(f'<span style="--c:{KIND_COLOR[kind]}"><i></i>{kind}<b>{amount(value)}</b></span>' for kind, value in spent.items())
+    return (
+        f'<div class="sanity"><p>{"" if filtered else WHOLE}{SANITY}<b>{amount(sum(spent.values()))}</b>{rest}</p>'
+        f'<div class="bar">{bar}</div><div class="kinds">{kinds}</div></div>'
+    )
+
+
 def training_html(card: ArkCard, trained: list[Training], summary: str) -> str:
     """trained 练得好的在前；summary 是筛选词，没筛时是空的。"""
     filtered = bool(summary)
@@ -248,8 +292,10 @@ def training_html(card: ArkCard, trained: list[Training], summary: str) -> str:
     title = SIX_STARS if all(one.stars == 6 for one in members) else OPERATORS
     finished = sum(not one.missing for one in members)
     legend = FINISHED.format(finished) if finished else LEGEND
+    sanity = _sanity(trained, members, filtered)
+    rules = "".join(f'<p class="rule">{rule}</p>' for rule in (RULE, *(SANITY_RULES if sanity else ())))
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{CSS}</style></head><body class="ak">'
-        f"{_head(card, summary)}{_rarities(trained)}<h3>{title}<b>{len(members)}</b><small>{legend}</small></h3>"
-        f'{_ship(members)}{_closest(members, filtered)}<p class="rule">{RULE}</p>{foot(time.time())}</body></html>'
+        f"{_head(card, summary)}{_rarities(trained)}{sanity}<h3>{title}<b>{len(members)}</b><small>{legend}</small></h3>"
+        f'{_ship(members)}{_closest(members, filtered)}{rules}{foot(time.time())}</body></html>'
     )

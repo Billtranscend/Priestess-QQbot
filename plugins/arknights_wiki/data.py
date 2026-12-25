@@ -5,15 +5,18 @@ from __future__ import annotations
 import json
 import re
 import time
+from contextlib import suppress
 from decimal import ROUND_HALF_UP, Decimal
 
 import httpx
+from loguru import logger
 
+from .costs import PARTS, build_costs
 from .schemas import Module, Operator, Skill
 
 BASE = "https://torappu.prts.wiki/"
 EXCEL = BASE + "gamedata/latest/excel/"
-SCHEMA = 3
+SCHEMA = 4
 AMIYA = "char_002_amiya"
 PROFESSION = {
     "PIONEER": "先锋", "WARRIOR": "近卫", "TANK": "重装", "SNIPER": "狙击",
@@ -221,21 +224,39 @@ def _ranges(ops: dict, table: dict) -> None:
         op["range"] = [[g["row"], g["col"]] for g in table[op["range"]]["grids"]]
 
 
+def training_costs(kept: dict[str, dict]) -> dict:
+    """养成折合的理智（costs.py）。只有养成统计用：材料表换了写法就空着，不能因此拦下整份资料库。"""
+    try:
+        return build_costs(kept.__getitem__)
+    except (LookupError, TypeError, ValueError, AttributeError) as e:
+        logger.warning(f"Arknights wiki: training costs not built ({type(e).__name__}: {str(e)[:120]})")
+        return {}
+
+
 def build_index(tables: dict) -> dict:
     """每个步骤只持有当前一张表，先用占位的编号，后续各表补全。"""
+    kept: dict[str, dict] = {}
+
+    def table(name: str) -> dict:
+        """取一张表，折算理智要的几项顺手留下：整表不留着，以后再取就得重新下载。"""
+        whole = tables[name]
+        with suppress(LookupError, TypeError, AttributeError):  # 换了写法：折算时缺了这一张，就算不出来
+            kept[name] = PARTS[name](whole)
+        return whole
+
     ops = {cid: _operator(cid, Operator.model_validate(row), False)
-           for cid, row in tables["character_table"].items()
+           for cid, row in table("character_table").items()
            if row["profession"] not in ("TOKEN", "TRAP") and not row["isNotObtainable"]}
     ops.update({cid: _operator(cid, Operator.model_validate(row), True)
-                for cid, row in tables["char_patch_table"]["patchChars"].items()})
+                for cid, row in table("char_patch_table")["patchChars"].items()})
     _skills(ops, tables["skill_table"])
-    _modules(ops, tables["uniequip_table"])
+    _modules(ops, table("uniequip_table"))
     _effects(ops, tables["battle_equip_table"])
     _ranges(ops, tables["range_table"])
-    _logistics(ops, tables["building_data"])
+    _logistics(ops, table("building_data"))
     teams = {k: v["powerName"] for k, v in tables["handbook_team_table"].items()}
     for op in ops.values():
         op["team"] = " / ".join(teams[k] for k in op["team"] if k in teams)
-    styles = tables["gamedata_const"]["richTextStyles"]
+    styles = table("gamedata_const")["richTextStyles"]
     colors = {k: m[1] if (m := re.search(r"color=(#[0-9a-fA-F]{6,8})", v)) else "" for k, v in styles.items()}
-    return {"schema": SCHEMA, "operators": ops, "colors": colors}
+    return {"schema": SCHEMA, "operators": ops, "colors": colors, "training_costs": training_costs(kept)}

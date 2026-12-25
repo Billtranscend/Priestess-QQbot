@@ -13,11 +13,13 @@ from dataclasses import dataclass
 from plugins.open_box import average
 
 from .roster import OperatorCard
+from .sanity import Worth, worth
 
 LEVELS = {1: (30,), 2: (30,), 3: (40, 55), 4: (45, 60, 70), 5: (50, 70, 80), 6: (50, 80, 90)}  # 星级 → 每个精英阶段的等级上限
 ELITE = 2
 MAX_SKILL = 7
 MASTERY = 3
+MASTERIES = {1: "专一", 2: "专二"}
 MODULE = 3
 LIMITED = "（特限不算）"  # 开了特限模组、普通的还没满：不写明的话像是没读到
 TRUST = 200
@@ -40,6 +42,7 @@ class Training:
     raised: int  # 三级的模组有几个
     modules: int  # 一共有几个模组
     missing: tuple[str, ...]  # 离练满还差什么
+    worth: Worth | None  # 材料折合多少理智；资料库里没有价钱、他练起来不用材料时是 None
 
     @property
     def total(self) -> float:
@@ -60,21 +63,23 @@ def _ordinary(type_icon: str) -> bool:
     return type_icon.casefold().endswith(("-x", "-y", "-d"))
 
 
-def _train(card: OperatorCard) -> Training:
+def _train(card: OperatorCard, costs: dict | None) -> Training:
     character, stars = card.character, card.entry.rarity + 1
     caps, phase = LEVELS[stars], character.evolvePhase
     masteries = sorted(card.masteries, reverse=True) if stars >= 4 else []
     best = masteries[:MASTERED_SKILLS]
     raised = [module.level for module in card.modules if _ordinary(module.type_icon)]
-    modules = max(len(raised), sum(_ordinary(module.type_icon) for module in card.entry.modules))
+    listed = [module.id for module in card.entry.modules if _ordinary(module.type_icon)]
+    modules = max(len(raised), len(listed))
     module = max(raised, default=0)
     limited = "" if len(raised) == len(card.modules) else LIMITED
     level = (sum(caps[:phase]) + character.level) / sum(caps)
     skill = character.mainSkillLvl / MAX_SKILL if character.skills else None
+    begun = "、".join(MASTERIES[done] for done in best if done in MASTERIES)
     missing = (
         f"精英{phase} {character.level}/{caps[phase]}" if level < 1 else "",
         f"技能 {character.mainSkillLvl}/{MAX_SKILL}" if skill is not None and skill < 1 else "",
-        f"专三 {best.count(MASTERY)}/{len(best)}" if best and min(best) < MASTERY else "",
+        f"专三 {best.count(MASTERY)}/{len(best)}{f'（{begun}）' if begun else ''}" if best and min(best) < MASTERY else "",
         f"模组 {module}/{MODULE}{limited}" if modules and module < MODULE else "",
     )
     return Training(
@@ -83,12 +88,16 @@ def _train(card: OperatorCard) -> Training:
         module=module / MODULE if modules else None,
         trust=min(character.favorPercent / TRUST, 1.0), mastered=masteries.count(MASTERY), masterable=len(masteries),
         raised=raised.count(MODULE), modules=modules, missing=tuple(filter(None, missing)),
+        worth=worth(character, stars, listed, MASTERED_SKILLS, costs) if costs else None,
     )
 
 
 def rank(cards: Iterable[OperatorCard]) -> list[Training]:
     """成员拥有的干员，六星在前，练得好的在前。"""
-    trained = (_train(card) for card in cards if card.character)
+    from plugins.arknights_wiki import services as wiki  # 用到时再取：不依赖插件的加载顺序
+
+    costs = (wiki.index() or {}).get("training_costs")
+    trained = (_train(card, costs) for card in cards if card.character)
     return sorted(trained, key=lambda one: (one.stars == 6, one.total, one.mastered, one.trust), reverse=True)
 
 

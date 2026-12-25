@@ -34,9 +34,10 @@
                     {% endif %}
 {% endmacro %}
 
-{# 一个付费抽出的六星 #}
+{# 一个付费抽出的六星。颜色和“超非”看用了保底的多少：80 抽的卡池从 45 抽、70 抽起，武器池保底 40 抽，从 23 抽、35 抽起 #}
 {% macro paid_six(pool, row) %}
         {% set several = row.sixes > 1 %}
+        {% set middle, late = row.count >= pool.limit * 9 / 16, row.count >= pool.limit * 7 / 8 %}
         <div class="rec{% if several %} multi{% endif %}{% if several and row.last %} lead{% endif %}">
             {% if several and row.last %}
             <div class="grp">
@@ -59,14 +60,14 @@
                         <span class="t lucky">
                             超欧
                         </span>
-                        {% elif row.count >= 70 %}
+                        {% elif late %}
                         <span class="t unlucky">
                             超非
                         </span>
                         {% endif %}
                     </div>
                     {# 进度条（抽数显示在条内，限定最小宽度） #}
-                    <div class="pity {% if row.count >= 70 %}red{% elif row.count >= 45 %}yellow{% else %}green{% endif %}-stripe-bar"
+                    <div class="pity {% if late %}red{% elif middle %}yellow{% else %}green{% endif %}-stripe-bar"
                         style="width: {{ [15 + (row.count / pool.limit) * 85, 100] | min }}%; min-width: 40px;">
                         <span>{{ row.count }}抽</span>
                     </div>

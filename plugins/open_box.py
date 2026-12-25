@@ -28,6 +28,9 @@ TRAINING_WORDS = (TRAINING, "统计", "练度统计", "养成")  # "练度" 是�
 NOTHING = "-"
 NEARLY = "快练满的"
 LACKING = "还差什么"
+SANITY = "折合理智"
+PRICED = "材料按刷本算"
+BESIDES = "另差 "  # 折合不出理智的
 ROLE_SUFFIX = " 角色{}"
 
 RARITY = "星级"
@@ -186,6 +189,22 @@ def percent(value: float | None) -> str:
 def lacking(items: Iterable[str]) -> str:
     """还差的几样，每一样不拆成两行。"""
     return " · ".join(f"<span>{item}</span>" for item in items)
+
+
+def lacking_title(filtered: bool, priced: bool) -> str:
+    """列着还差什么的那一块的标题。写了筛选词的不叫快练满的；priced 是写着理智，说明怎么算的。"""
+    title, *said = filter(None, ("" if filtered else NEARLY, LACKING, PRICED if priced else ""))
+    return f'<h3>{title}<small>{"，".join(said)}</small></h3>'
+
+
+def amount(value: float) -> str:
+    """折合多少理智，一万起写成万。"""
+    return f"{value / 10000:.1f} 万" if value >= 10000 else f"{value:,.0f}"
+
+
+def price(left: float) -> str:
+    """还差的材料约多少理智：一千以上写到百位，不到的写到十位；不差材料时是空的。"""
+    return f"约 {max(round(left, -2 if left >= 1000 else -1), 10):,.0f} 理智" if left >= 1 else ""
 
 
 # ── 筛选词 ───────────────────────────────────────────────────────
