@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass
 from enum import Enum
@@ -101,13 +102,17 @@ class OperatorQuery:
     races: frozenset[str] = frozenset()
     potentials: frozenset[int] = frozenset()
     name: str = ""
+    nicknamed: frozenset[str] = frozenset()  # name 是外号时，说的是这几位
 
     def matches(self, entry: OperatorCatalogEntry, character: Character | None) -> bool:
         if self.ownership is (OperatorOwnership.OWNED if character is None else OperatorOwnership.UNOWNED):
             return False
         if self.potentials and (character is None or character.potentialRank + 1 not in self.potentials):
             return False
-        if self.name and not _named(entry, self.name.casefold()):
+        if self.nicknamed:
+            if entry.name not in self.nicknamed:
+                return False
+        elif self.name and not _named(entry, self.name.casefold()):
             return False
         return all(not wanted or wanted & has for wanted, has in (
             (self.stars, {entry.rarity + 1}),
@@ -130,7 +135,7 @@ class OperatorQuery:
         if self.potentials:
             parts.append(SHOWN_POTENTIAL.format(high_first(self.potentials)))
         if self.name:
-            parts.append(SHOWN_NAME.format(self.name))
+            parts.append(SHOWN_NAME.format("/".join(sorted(self.nicknamed)) or self.name))
         return " · ".join(parts)
 
 
@@ -158,6 +163,17 @@ def _catalog_words(catalog: OperatorCatalog) -> dict[str, dict[str, str]]:
     }
 
 
+def _nicknamed(word: str) -> frozenset[str]:
+    """外号说的是哪几位干员，没有这个外号时是空的。"""
+    with contextlib.suppress(Exception):  # 资料库还没准备好时就只认名字
+        # 用到时再取：不依赖插件的加载顺序
+        from plugins.arknights_wiki import services
+
+        if resolver := services.resolver():
+            return frozenset(choice.name for choice in resolver.resolve(word).choices)
+    return frozenset()
+
+
 class _Reader:
     """一个词一个词地读。读不懂、前后矛盾时抛 ValueError，文字直接回给成员。"""
 
@@ -169,6 +185,7 @@ class _Reader:
         self.ownership: OperatorOwnership | None = None
         self.sort: OperatorSort | None = None
         self.name = ""
+        self.nicknamed: frozenset[str] = frozenset()
 
     def read(self, token: str) -> None:
         word = token.casefold()
@@ -192,10 +209,12 @@ class _Reader:
         return True
 
     def _operator(self, token: str) -> bool:
-        """直接写的干员名字，写一部分也算。"""
-        if not self._names_somebody(token.casefold()):
+        """直接写的干员名字，写一部分也算；外号照资料库认，几位干员共用的都算。"""
+        nicknamed = frozenset() if (named := self._names_somebody(token.casefold())) else _nicknamed(token)
+        if not (named or nicknamed):
             return False
         self._set_name(token)
+        self.nicknamed = nicknamed
         return True
 
     def _names_somebody(self, word: str) -> bool:
@@ -252,7 +271,7 @@ class _Reader:
             sort=self.sort or (OperatorSort.RELEASE if unowned else OperatorSort.TRAINING),
             stars=frozenset(self.levels[RARITY] or ()),
             potentials=frozenset(self.levels[POTENTIAL] or ()),
-            name=self.name,
+            name=self.name, nicknamed=self.nicknamed,
             **{condition: frozenset(values) for condition, values in self.chosen.items()},
         )
 

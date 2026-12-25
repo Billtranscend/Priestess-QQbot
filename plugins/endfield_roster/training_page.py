@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from html import escape
 
-from plugins.open_box import NOTHING, TRAINING, average, lacking, percent
+from plugins.open_box import LACKING, NEARLY, NOTHING, TRAINING, average, lacking, percent
 from plugins.skland.schemas.ef_card import EndfieldCard
 
 from .page import ELEMENT_ICON, ICONS, _img, _page, _taken_at
@@ -196,15 +196,16 @@ def _hive(trained: list[Training]) -> str:
     return f'<div class="hive" style="height:{height:.0f}px">{"".join(drawn)}</div>'
 
 
-def _todo(trained: list[Training]) -> str:
+def _todo(trained: list[Training], filtered: bool) -> str:
+    """最接近练满的几位。写了筛选词就是要看这几位，练得再少也列。"""
     unfinished = [one for one in trained if one.missing]
-    near = [one for one in unfinished if one.total >= WORTH][:CLOSEST]
-    if near:
+    if near := [one for one in unfinished if filtered or one.total >= WORTH][:CLOSEST]:
         rows = "".join(
             f'<div>{_badge(one, 62, 6, name=False)}<section>'
             f"<p>{escape(one.char.charData.name)}<b>{percent(one.total)}</b></p>"
             f"<small>{lacking(one.missing)}</small></section></div>" for one in near)
-        return f'<h3>快练满的<small>还差什么</small></h3><div class="todo">{rows}</div>'
+        title = LACKING if filtered else f"{NEARLY}<small>{LACKING}</small>"
+        return f'<h3>{title}</h3><div class="todo">{rows}</div>'
     return f"<h3>干员<small>{ALL_DONE}</small></h3>" if trained and not unfinished else ""
 
 
@@ -212,6 +213,6 @@ def training_html(card: EndfieldCard, trained: list[Training], summary: str) -> 
     """trained 练得好的在前；summary 是筛选词，没筛时是空的。"""
     body = (
         f'<style>{CSS}</style>{_head(card, summary)}<div class="top">{_whole(trained)}{_sums(trained)}</div>'
-        f'<h3>全部干员<small>{LEGEND}</small></h3>{_hive(trained)}{_todo(trained)}<p class="rule">{RULE}</p>'
+        f'<h3>全部干员<small>{LEGEND}</small></h3>{_hive(trained)}{_todo(trained, bool(summary))}<p class="rule">{RULE}</p>'
     )
     return _page(body, "", _taken_at(card))

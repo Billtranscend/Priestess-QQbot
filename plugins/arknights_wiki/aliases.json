@@ -737,8 +737,7 @@
    "炎熔SP",
    "炎狱",
    "Lava the Purgatory",
-   "Purgatory",
-   "异炎熔"
+   "Purgatory"
   ],
   "乌有": [
    "Mr.Nothing"
@@ -798,7 +797,6 @@
    "浊蒂",
    "浊心",
    "Skadi the Corrupting Heart",
-   "异斯卡蒂",
    "异蒂"
   ],
   "深靛": [
@@ -882,8 +880,7 @@
    "耀光",
    "174",
    "耀骑士",
-   "Nearl the Radiant Knight",
-   "异临光"
+   "Nearl the Radiant Knight"
   ],
   "耶拉": [
    "Kjera"
@@ -905,8 +902,7 @@
    "寒克",
    "寒芒",
    "异克",
-   "Kroos the Keen Glint",
-   "异克洛丝"
+   "Kroos the Keen Glint"
   ],
   "夜半": [
    "Blacknight"
@@ -965,7 +961,6 @@
    "归溟鲨",
    "溟鲨",
    "Specter the Unchained",
-   "异幽灵鲨",
    "异鲨"
   ],
   "埃拉托": [
@@ -976,8 +971,7 @@
   ],
   "濯尘芙蓉": [
    "濯尘",
-   "Hibiscus the Purifier",
-   "异芙蓉"
+   "Hibiscus the Purifier"
   ],
   "黑键": [
    "Ebenholz"
@@ -987,8 +981,7 @@
   ],
   "承曦格雷伊": [
    "电狗",
-   "Greyy the Lightningbearer",
-   "异格雷伊"
+   "Greyy the Lightningbearer"
   ],
   "多萝西": [
    "多罗西",
@@ -1008,8 +1001,7 @@
    "百嘉",
    "嘉百炼",
    "异嘉",
-   "Gavial the Invincible",
-   "异嘉维尔"
+   "Gavial the Invincible"
   ],
   "但书": [
    "Proviso"
@@ -1059,8 +1051,7 @@
    "异德",
    "张飞",
    "翼德",
-   "Texas the Omertosa",
-   "异德克萨斯"
+   "Texas the Omertosa"
   ],
   "谜图": [
    "Puzzle"
@@ -1070,8 +1061,7 @@
   ],
   "焰影苇草": [
    "焰苇",
-   "Reed The Flame Shadow",
-   "异苇草"
+   "Reed The Flame Shadow"
   ],
   "截云": [
    "Jieyun"
@@ -1100,14 +1090,12 @@
    "Terra Research Commission"
   ],
   "火龙S黑角": [
-   "Rathalos S Noir Corne",
-   "异黑角"
+   "Rathalos S Noir Corne"
   ],
   "麒麟R夜刀": [
    "麒麟X夜刀",
    "Kirin R Yato",
-   "Kirin X Yato",
-   "异夜刀"
+   "Kirin X Yato"
   ],
   "U-Official": [
    "尤里卡",
@@ -1133,8 +1121,7 @@
    "Melanite"
   ],
   "淬羽赫默": [
-   "Silence the Paradigmatic",
-   "异赫默"
+   "Silence the Paradigmatic"
   ],
   "霍尔海雅": [
    "蛇蛇",
@@ -1161,7 +1148,6 @@
    "圣葬",
    "送圣",
    "Executor the Ex Foedere",
-   "异送葬人",
    "异葬"
   ],
   "寒檀": [
@@ -1182,15 +1168,13 @@
   ],
   "琳琅诗怀雅": [
    "异诗",
-   "Swire the Elegant Wit",
-   "异诗怀雅"
+   "Swire the Elegant Wit"
   ],
   "纯烬艾雅法拉": [
    "纯艾",
    "羊奶",
    "Eyjafjalla the Hvít Aska",
    "奶羊",
-   "异艾雅法拉",
    "异羊"
   ],
   "冰酿": [
@@ -1202,8 +1186,7 @@
   "涤火杰西卡": [
    "涤杰",
    "DJ",
-   "Jessica the Liberated",
-   "异杰西卡"
+   "Jessica the Liberated"
   ],
   "维荻": [
    "维狄",
@@ -1300,8 +1283,7 @@
    "Askl"
   ],
   "历阵锐枪芬": [
-   "Fang the Fire-sharpened",
-   "异芬"
+   "Fang the Fire-sharpened"
   ],
   "魔王": [
    "小特",
@@ -1319,7 +1301,8 @@
    "Wiš'adel",
    "异W",
    "维神",
-   "Wisadel"
+   "Wisadel",
+   "异格W"
   ],
   "阿米娅(医疗)": [
    "奶兔"
@@ -1381,7 +1364,6 @@
   ],
   "维娜·维多利亚": [
    "Vina Victoria",
-   "异推进之王",
    "异推王"
   ],
   "云迹": [
@@ -1402,8 +1384,7 @@
   ],
   "荒芜拉普兰德": [
    "异拉",
-   "Lappland the Decadenza",
-   "异拉普兰德"
+   "Lappland the Decadenza"
   ],
   "瑰盐": [
    "帕斯卡拉",
@@ -1415,8 +1396,7 @@
   "引星棘刺": [
    "伊西多",
    "星棘",
-   "Thorns the Lodestar",
-   "异棘刺"
+   "Thorns the Lodestar"
   ],
   "行箸": [
    "Xingzhu"
@@ -1425,8 +1405,7 @@
    "Surfer"
   ],
   "烛煌": [
-   "Blaze the Igniting Spark",
-   "异煌"
+   "Blaze the Igniting Spark"
   ],
   "余": [
    "Yu"
@@ -1474,8 +1453,7 @@
   "新约能天使": [
    "新能",
    "新能源天使",
-   "Exusiai the New Covenant",
-   "异能天使"
+   "Exusiai the New Covenant"
   ],
   "Miss.Christine": [
    "克里斯汀",
@@ -1486,15 +1464,16 @@
    "Tippi"
   ],
   "酒神": [
-   "Tragodia"
+   "Tragodia",
+   "异傀影",
+   "异格傀影"
   ],
   "录武官": [
    "Record Keeper"
   ],
   "司霆惊蛰": [
    "小姨",
-   "Leizi the Thunderbringer",
-   "异惊蛰"
+   "Leizi the Thunderbringer"
   ],
   "电弧": [
    "Radian",
@@ -1515,8 +1494,7 @@
   ],
   "斩业星熊": [
    "新熊",
-   "Hoshiguma the Breacher",
-   "异星熊"
+   "Hoshiguma the Breacher"
   ],
   "祐天寺若麦": [
    "Yūtenji Nyamu",
@@ -1558,18 +1536,15 @@
    "Snow Hunter"
   ],
   "溯光星源": [
-   "Astgenne the Lightchaser",
-   "异星源"
+   "Astgenne the Lightchaser"
   ],
   "圣聆初雪": [
-   "Pramanix the Prerita",
-   "异初雪"
+   "Pramanix the Prerita"
   ],
   "凛御银灰": [
    "异银",
    "现任哥",
-   "SilverAsh the Reignfrost",
-   "异银灰"
+   "SilverAsh the Reignfrost"
   ],
   "天空盒": [
    "Skybox"
@@ -1584,8 +1559,7 @@
    "Varkáris"
   ],
   "撷英调香师": [
-   "Perfumer the Distilled",
-   "异调香师"
+   "Perfumer the Distilled"
   ],
   "缇缇": [
    "提提",
@@ -1614,8 +1588,7 @@
    "Bellone"
   ],
   "怒潮凛冬": [
-   "Zima the Raging Tide",
-   "异凛冬"
+   "Zima the Raging Tide"
   ],
   "GALLUS²": [
    "原鸡",
@@ -1639,19 +1612,16 @@
   "凯尔希·思衡托": [
    "Kal'tsit·Esperanta",
    "天猫",
-   "思衡托",
-   "异凯尔希"
+   "思衡托"
   ],
   "罗德岛隐秘队": [
    "Rhodes Island Recon"
   ],
   "雷狼龙S空爆": [
-   "Zinogre S Catapult",
-   "异空爆"
+   "Zinogre S Catapult"
   ],
   "焰狐龙梓兰": [
-   "Violet Mizutsune Orchid",
-   "异梓兰"
+   "Violet Mizutsune Orchid"
   ],
   "佩德洛": [
    "Pedro"
@@ -1674,8 +1644,7 @@
   "予愿安洁莉娜": [
    "夏游杰",
    "芋圆",
-   "Angelina the Mellow Wish",
-   "异安洁莉娜"
+   "Angelina the Mellow Wish"
   ],
   "虎狼丸": [
    "Koromaru"
@@ -1781,10 +1750,6 @@
   "贞德": [
    "琴柳",
    "桃金娘"
-  ],
-  "异陈": [
-   "假日威龙陈",
-   "赤刃明霄陈"
   ]
  }
 }

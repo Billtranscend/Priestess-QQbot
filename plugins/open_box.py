@@ -26,6 +26,8 @@ UNOWNED_WORDS = (UNOWNED, "未持有", "缺失", "缺干员", "unowned")
 TRAINING = "养成统计"
 TRAINING_WORDS = (TRAINING, "统计", "练度统计", "养成")  # "练度" 是方舟开盒的排序词
 NOTHING = "-"
+NEARLY = "快练满的"
+LACKING = "还差什么"
 ROLE_SUFFIX = " 角色{}"
 
 RARITY = "星级"

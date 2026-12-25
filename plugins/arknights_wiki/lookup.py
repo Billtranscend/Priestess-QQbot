@@ -13,6 +13,8 @@ if TYPE_CHECKING:
 MAX_CANDIDATES = 6
 MAX_NAME = 32  # 英文外号最长 26 个字符，给空格和后缀留余量。
 FORM = re.compile(r"[·(]")  # 凯尔希·思衡托、阿米娅(近卫)：这前面是和别的干员共用的名字
+ALTER = re.compile(r"char_1\d{3}_(\w+)[2-9]")  # 异格干员的编号，去掉最后的数字和本体的一样
+ALTERED = ("异格{}", "异{}")
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,19 @@ class Matches:
     candidates: bool = False
 
 
+def _originals(operators: dict) -> dict[str, str]:
+    """异格干员的名字 → 本体的。凛御银灰看名字的结尾，维娜·维多利亚这样的看编号：她是 siege2，推进之王是 siege。"""
+    names = {op["name"] for op in operators.values()}
+    keys = {cid.split("_", 2)[-1]: op["name"] for cid, op in operators.items()}
+    found = {}
+    for cid, op in operators.items():
+        name = op["name"]
+        if match := ALTER.fullmatch(cid):
+            endings = (name[n:] for n in range(1, len(name)) if name[n:] in names)
+            found[name] = next(endings, "") or keys.get(match[1], "")
+    return {name: original for name, original in found.items() if original}
+
+
 class Resolver:
     """同一个键可能对应多名干员，按干员去重。"""
 
@@ -54,12 +69,14 @@ class Resolver:
         self.sounds: dict[str, set[Choice]] = {}
         first = {op["name"]: FORM.split(op["name"], maxsplit=1)[0] for op in index["operators"].values()}
         shared = {common for name, common in first.items() if name != common and common in first}
+        originals = _originals(index["operators"])
         names = {}
         for cid, op in index["operators"].items():
             name = op["name"]
             alone = f"{name}({op['profession']})" if name in shared else ""
             names[name] = Choice(name, cid, alone=alone)
-            for key in (name, alone, op["eng"], *aliases.get("operators", {}).get(name, [])):
+            altered = [word.format(originals[name]) for word in ALTERED] if name in originals else []
+            for key in (name, alone, op["eng"], *altered, *aliases.get("operators", {}).get(name, [])):
                 self._add(key, names[name])
             if first[name] in shared:  # 只写共用的名字时几位都算，让成员选；读音还是只认本人
                 self.keys.setdefault(self.normalize(first[name]), set()).add(names[name])

@@ -11,7 +11,7 @@ from html import escape
 
 from plugins import ark_theme
 from plugins.ark_tables import gacha_table_data
-from plugins.open_box import NOTHING, TRAINING, lacking, percent
+from plugins.open_box import LACKING, NEARLY, NOTHING, TRAINING, lacking, percent
 from plugins.skland.schemas.ark_card import ArkCard
 
 from .tiles import PROFESSION_ICON, _avatar, _half_body, _img, _res, foot
@@ -223,9 +223,10 @@ def _tile(one: Training) -> str:
     )
 
 
-def _closest(members: list[Training]) -> str:
-    if near := closest(members):
-        return f'<h3>快练满的<small>还差什么</small></h3><div class="near">{"".join(map(_tile, near))}</div>'
+def _closest(members: list[Training], filtered: bool) -> str:
+    if near := closest(members, filtered):
+        title = LACKING if filtered else f"{NEARLY}<small>{LACKING}</small>"
+        return f'<h3>{title}</h3><div class="near">{"".join(map(_tile, near))}</div>'
     return f"<h3>{ALL_DONE}</h3>" if members and not any(one.missing for one in members) else ""
 
 
@@ -242,12 +243,13 @@ def _rarities(trained: list[Training]) -> str:
 
 def training_html(card: ArkCard, trained: list[Training], summary: str) -> str:
     """trained 练得好的在前；summary 是筛选词，没筛时是空的。"""
-    members = shown(trained, bool(summary))
+    filtered = bool(summary)
+    members = shown(trained, filtered)
     title = SIX_STARS if all(one.stars == 6 for one in members) else OPERATORS
     finished = sum(not one.missing for one in members)
     legend = FINISHED.format(finished) if finished else LEGEND
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{CSS}</style></head><body class="ak">'
         f"{_head(card, summary)}{_rarities(trained)}<h3>{title}<b>{len(members)}</b><small>{legend}</small></h3>"
-        f'{_ship(members)}{_closest(members)}<p class="rule">{RULE}</p>{foot(time.time())}</body></html>'
+        f'{_ship(members)}{_closest(members, filtered)}<p class="rule">{RULE}</p>{foot(time.time())}</body></html>'
     )

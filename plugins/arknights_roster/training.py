@@ -95,9 +95,9 @@ def shown(trained: list[Training], filtered: bool) -> list[Training]:
     return trained if filtered else [one for one in trained if one.stars == 6] or trained
 
 
-def closest(trained: list[Training]) -> list[Training]:
-    """最接近练满、还没练满的几位。"""
-    return [one for one in trained if one.total >= WORTH and one.missing][:CLOSEST]
+def closest(trained: list[Training], filtered: bool) -> list[Training]:
+    """最接近练满、还没练满的几位。写了筛选词就是要看这几位，练得再少也列。"""
+    return [one for one in trained if one.missing and (filtered or one.total >= WORTH)][:CLOSEST]
 
 
 def _counted(trained: list[Training]) -> list[tuple[str, int, int]]:
