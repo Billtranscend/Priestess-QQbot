@@ -1,12 +1,14 @@
-"""明日方舟账号卡和分页干员练度（/mrfz开盒 [@用户] [筛选词…] [第N页] [角色序号]）。
+"""明日方舟账号卡和分页干员练度（/mrfz开盒 [@用户] [筛选词…] [第N页] [角色序号]，或者 /mrfz开盒 养成统计）。
 
 首页显示账号概况、助战、基建和练度最高的一页干员。指定筛选词或页码时只显示干员列表。
 
-    operators.py  画列表页
-    query.py      筛选词
-    roster.py     列出哪些干员、按什么顺序
-    rogue.py      肉鸽战绩（/树海肉鸽 等指令）
-    tiles.py      几种图共用的本地头像、图标和干员格子；图标在 icons/
+    operators.py      画列表页
+    training.py       养成统计的数字
+    training_page.py  画养成统计
+    query.py          筛选词
+    roster.py         列出哪些干员、按什么顺序
+    rogue.py          肉鸽战绩（/树海肉鸽 等指令）
+    tiles.py          几种图共用的本地头像、图标和干员格子；图标在 icons/
 """
 
 from __future__ import annotations
@@ -33,8 +35,8 @@ from plugins.skland.services.auth import refresh_credentials
 from priestess import Asked, AsyncSession, answer, command, finish, logger
 from priestess.qq.outbox import NotSent
 
-from . import operators, rogue  # noqa: F401  加载时注册肉鸽战绩的指令
-from .query import OperatorQuery, read_query
+from . import operators, rogue, training, training_page  # noqa: F401  加载时注册肉鸽战绩的指令
+from .query import OperatorOwnership, OperatorQuery, read_query
 from .roster import OperatorCard, list_operators
 from .tiles import AVATAR_TIMEOUT, PAGE_CSS, WIDTH, _avatar, _img, _rarity, _res, _skill_icon, fill_avatars, foot
 
@@ -277,6 +279,13 @@ async def _prepare_avatars(cards: list[OperatorCard], home_card: ArkCard | None)
         logger.warning(f"Arknights operator avatars unavailable: {type(e).__name__}")
 
 
+async def _training_html(card: ArkCard, cards: list[OperatorCard], summary: str) -> str:
+    trained = training.rank(cards)
+    near = training.closest(trained)
+    await _prepare_avatars([one.card for one in near], None)
+    return training_page.training_html(card, trained, near, summary)
+
+
 async def _send_page(
     card: ArkCard, catalog: OperatorCatalog, query: OperatorQuery, request: CardRequest, own: bool,
 ) -> None:
@@ -286,14 +295,16 @@ async def _send_page(
             message = NO_OPERATORS.format(len(card.chars), query.summary)
             await finish(message, at_sender=own, reply_to=not own)
         cards, number, total = page_of(found, request.page, operators.OPERATORS_PER_PAGE)
-        await _prepare_avatars(cards, card if request.home else None)
-        if request.home:
-            html = render(card, catalog.by_id, cards, total)
+        width = WIDTH
+        if request.training and query.ownership is not OperatorOwnership.UNOWNED:  # 没有的干员没有练度
+            number, total, width = 1, 1, training_page.WIDTH
+            html = await _training_html(card, found, query.summary if request.filters else "")
         else:
-            html = operators.page_html(
+            await _prepare_avatars(cards, card if request.home else None)
+            html = render(card, catalog.by_id, cards, total) if request.home else operators.page_html(
                 card.status.name, query.summary, cards, count=len(found), number=number, total=total,
             )
-        image = await ef_theme.render_page(html, WIDTH, height=1, scale=operators.SCALE, quality=operators.QUALITY)
+        image = await ef_theme.render_page(html, width, height=1, scale=operators.SCALE, quality=operators.QUALITY)
         await answer(image, at_sender=own, reply_to=not own)
     except Exception as e:
         if isinstance(e, NotSent) and not e.picture:  # 话没送到不算没画成：再说一句也送不到
@@ -317,7 +328,7 @@ async def show_card(asked: Asked, owner: MemberId, session: AsyncSession) -> Non
         catalog = gacha_table_data.operator_catalog
         if not catalog.entries:
             catalog = gacha_table_data.load_operator_catalog()
-        query = read_query(catalog, request.words)
+        query = read_query(catalog, request.filters)
     except (RequestException, ValueError) as e:
         await finish(str(e), at_sender=True)
 

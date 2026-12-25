@@ -1,12 +1,14 @@
 """把小黑盒（Heybox）终末地“抽卡分析”的概览，变成官方 API 已经给不出的抽卡记录行。
 
 小黑盒按卡池保存汇总：总抽数、当前保底、每个 6 星及其精确时间和用了多少抽（`diff`），以及其间
-抽到的 5 星（名称 + 数量）。它不保存每一个 4 星。对于数据库里没有官方记录的时段，
-这里重建抽卡记录，使抽数、6 星和保底都准确：
+抽到的 5 星（名称 + 数量）；免费十连另外列着。它不保存每一个 4 星。对于数据库里没有官方记录的时段，
+这里重建抽卡记录，使抽数、6 星、5 星和保底都准确：
 
   - 6 星那一行带真实名称，时间精确到秒；
   - 该段里的 5 星带真实名称，但在段内的位置未知；
   - 其余每一抽都是占位行（PLACEHOLDER_NAME，4 星）。
+
+限定寻访的保底接到下一期，上一期最后一个 6 星之后的 5 星，小黑盒也算在下一期的第一个 6 星里：照它的算。
 
 重建的行 `pos` 为负（官方 seqId 为正），所以绝不会和官方行冲突，随时都能区分出来。官方行从不修改：
 卡池只会向前（更早的方向）延伸，而且只在两边数据重叠部分一致时才延伸。
@@ -20,15 +22,16 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 PLACEHOLDER_NAME = "小黑盒导入"
 PLACEHOLDER_RARITY = 4
-SUPPORTED_PREFIXES = ("special", "joint", "wepon", "weapon")  # 外加下面列出的确切 id
+SUPPORTED_PREFIXES = ("special", "rerun", "joint", "wepon", "weapon")  # 外加下面列出的确切 id
 SUPPORTED_IDS = ("standard", "beginner")
-SAVED = "我这里已经存全了"  # 不用导入的卡池（回复里合成一句）
 SEQ_KEYS = (  # 卡池 id 前缀 -> 小黑盒 gacha_type_latest_seq_id 里的键（武器池共用 "weapon"）
     ("special", "E_CharacterGachaPoolType_Special"),
+    ("rerun", "E_CharacterGachaPoolType_Rerun"),
     ("joint", "E_CharacterGachaPoolType_Joint"),
     ("standard", "E_CharacterGachaPoolType_Standard"),
     ("beginner", "E_CharacterGachaPoolType_Beginner"),
@@ -64,6 +67,7 @@ class Plan:
     error: str = ""  # 完全不能导入时设置
     heybox_pulls: int = 0  # 小黑盒知道的付费抽数，用于给用户的说明
     official_pulls: int = 0
+    saved: int = 0  # 我这里已经存全、不用导入的卡池数（只有终末地数）
     estimated: list[str] = field(default_factory=list)  # 抽数只能估算的卡池名称（明日方舟共用保底、又排不出一条链时）
 
     @property
@@ -113,35 +117,47 @@ def _spread(count: int, after: int | None, before: int | None) -> list[int]:
     return stamps
 
 
-def _segment(events: list, entry: dict, fillers: int, prev: dict | None, weapon: bool) -> None:
-    """追加通向某个 6 星的那些抽（entry 为 None 时追加 `fillers` 个尾部抽卡）。"""
-    five = [name for sr in (entry or {}).get("sr_list") or [] for name in [sr.get("name")] * int(sr.get("count") or 0) if name]
-    five = five[:fillers]
-    labels = [(name, 5) for name in five] + [(PLACEHOLDER_NAME, PLACEHOLDER_RARITY)] * (fillers - len(five))
-    stamps: list[int] = []
-    prev_ts = prev["ts"] if prev else None
-    carry = (9 - prev["index"]) if prev and (weapon or prev["index"] > 0) else 0  # 上一次十连里剩下的抽
-    if entry is not None and prev is not None and entry["ts"] == prev_ts:
-        stamps = [prev_ts] * fillers  # 同一次十连里出了两个 6 星
-    else:
-        tail = min(carry, fillers)
-        head = min(entry["index"], fillers - tail) if entry is not None else 0
-        middle = fillers - tail - head
-        stamps = [prev_ts] * tail + _spread(middle, prev_ts, entry["ts"] if entry is not None else None) + ([entry["ts"]] * head if entry else [])
-    for (name, rarity), ts in zip(labels, stamps):
-        events.append({"ts": ts, "name": name, "rarity": rarity, "is_free": False})
-    if entry is not None:
-        events.append({"ts": entry["ts"], "name": entry["name"], "rarity": 6, "is_free": False})
+def _fillers(count: int, entries: list[dict], stored: Iterable[Official] = ()) -> list[tuple[str, int]]:
+    """6 星以外的 `count` 抽：这几条里列出的 5 星在前（在第几抽不知道），其余是占位。stored 里已经有的 5 星不再算。"""
+    five: Counter[str] = Counter()
+    for listed in (listed for entry in entries for listed in entry.get("sr_list") or [] if listed.get("name")):
+        five[listed["name"]] += int(listed.get("count") or 0)
+    names = [*(five - Counter(row.name for row in stored if row.rarity == 5)).elements()][:count]
+    return [(name, 5) for name in names] + [(PLACEHOLDER_NAME, PLACEHOLDER_RARITY)] * (count - len(names))
 
 
-def _free_segment(entry: dict) -> list[dict]:
-    """免费十连：同一秒的十行，其中的 6 星（如果有）在第 `diff` 位。"""
-    ts = int(entry["timestamp"]) // 1000
-    events = [{"ts": ts, "name": PLACEHOLDER_NAME, "rarity": PLACEHOLDER_RARITY, "is_free": True} for _ in range(10)]
-    if entry.get("name"):
-        slot = max(1, min(10, int(entry.get("diff") or 10))) - 1
-        events[slot] = {"ts": ts, "name": entry["name"], "rarity": 6, "is_free": True}
-    return events
+def _pulls(labels: list[tuple[str, int]], stamps: list[int], *, free: bool = False) -> list[dict]:
+    return [{"ts": ts, "name": name, "rarity": rarity, "is_free": free} for (name, rarity), ts in zip(labels, stamps)]
+
+
+def _segment(entry: dict, prev: dict | None, weapon: bool) -> list[dict]:
+    """从上一个 6 星之后到这个 6 星的那些抽。"""
+    fillers = int(entry["diff"]) - 1
+    head = min(entry["index"], fillers - min(_left_over(prev, weapon), fillers))
+    stamps = [*_tail(fillers - head, prev, entry["ts"], weapon), *[entry["ts"]] * (head + 1)]
+    return _pulls([*_fillers(fillers, [entry]), (entry["name"], 6)], stamps)
+
+
+def _left_over(prev: dict | None, weapon: bool) -> int:
+    """出 6 星的那次十连里，排在它后面的抽数。"""
+    return 9 - prev["index"] if prev and (weapon or prev["index"] > 0) else 0
+
+
+def _tail(count: int, prev: dict | None, before: int | None, weapon: bool) -> list[int]:
+    """6 星 prev 之后 `count` 抽的时间：先是同一次十连剩下的，其余散在 before 之前。"""
+    if prev is None:
+        return _spread(count, None, before)
+    same = min(_left_over(prev, weapon), count)
+    return [prev["ts"]] * same + _spread(count - same, prev["ts"], before)
+
+
+def _free_ten(ts: int, entries: list[dict]) -> list[dict]:
+    """一次免费十连：同一秒的十行。小黑盒列一条，出了几个 6 星就列几条。"""
+    sixes = _six_stars(entries)
+    labels = _fillers(10 - len(sixes), entries)
+    for six in sixes:
+        labels.insert(six["index"], (six["name"], 6))
+    return _pulls(labels, [ts] * 10, free=True)
 
 
 def _opening(pool: dict, window: tuple[int, int] | None, account_start: int) -> int:
@@ -164,67 +180,72 @@ def _snapshot_seq(result: dict, pool_id: str, weapon: bool) -> int | None:
     return int(value) if value else None
 
 
-def _pool_events(
-    pool: dict, official: list[Official], weapon: bool, window: tuple[int, int] | None = None, account_start: int = 0
+def _begins(paid: list[Official], weapon: bool) -> tuple[int, int]:
+    """官方的付费记录从哪一秒、那次十连的第几抽开始：官方列表的开头可能切在一次十连中间。"""
+    ts = paid[0].ts
+    stored = sum(row.ts == ts for row in paid)
+    return ts, 10 - stored if weapon or 1 < stored < 10 else 0
+
+
+def _paid_events(
+    pool: dict, official: list[Official], weapon: bool, window: tuple[int, int] | None, account_start: int
 ) -> tuple[list[dict], str]:
-    """某个卡池里早于已有官方记录的抽卡，最早的在前；或者跳过它的原因。"""
+    """某个卡池里早于已有官方记录的付费抽，最早的在前；或者跳过它的原因。"""
     entries = _six_stars(pool.get("records") or [])
+    rest = [e for e in pool.get("records") or [] if not e.get("name")]  # 最后一个 6 星之后的那段：没有名字，列着 5 星
     pity = int(pool.get("current_pity") or 0)
     if sum(int(e.get("diff") or 0) for e in entries) + pity != int(pool.get("total_count") or 0):
         return [], "小黑盒数据自身对不上（六星间隔与总抽数不符）"
 
     paid = sorted((o for o in official if not o.is_free), key=lambda o: (o.ts, o.pos))
-    events: list[dict] = []
-    if not paid:
-        prev = None
-        for entry in entries:
-            _segment(events, entry, int(entry["diff"]) - 1, prev, weapon)
-            prev = entry
-        if prev is not None:
-            _segment(events, None, pity, prev, weapon)
-        elif pity:  # 一个 6 星都没有：卡池开放时间是唯一的锚点
-            start = _opening(pool, window, account_start)
-            if start <= 0:
-                return [], "没有出过六星，也查不到开放时间，无法确定抽卡时间"
-            events += [{"ts": ts, "name": PLACEHOLDER_NAME, "rarity": PLACEHOLDER_RARITY, "is_free": False} for ts in _spread(pity, start, None)]
-    else:
-        first_ts = paid[0].ts
-        if not any(e["ts"] < first_ts for e in entries) and int(pool.get("total_count") or 0) <= len(paid):
-            return [], ""  # 这个卡池里小黑盒没有比已有官方记录更早的东西
+    if not paid and not entries:  # 一个 6 星都没有：卡池开放时间是唯一的锚点
+        start = _opening(pool, window, account_start)
+        if pity and start <= 0:
+            return [], "没有出过六星，也查不到开放时间，无法确定抽卡时间"
+        return _pulls(_fillers(pity, rest), _spread(pity, start, None)), ""
+
+    older, before, missing, labels = entries, None, pity, _fillers(pity, rest)
+    if paid:
+        begins = _begins(paid, weapon)
+        older = [e for e in entries if (e["ts"], e["index"]) < begins]
+        overlap = entries[len(older):]
         ours = Counter((o.name, o.ts) for o in paid if o.rarity == 6)
-        theirs = Counter((e["name"], e["ts"]) for e in entries if e["ts"] >= first_ts)
+        theirs = Counter((e["name"], e["ts"]) for e in overlap)
         if theirs - ours:
             return [], "与我这里已有的官方记录对不上"
+        if not older and int(pool.get("total_count") or 0) <= len(paid):
+            return [], ""  # 这个卡池里小黑盒没有比已有官方记录更早的东西
         if ours - theirs:
             return [], "小黑盒的数据比我这里已有的旧，请先在小黑盒里更新后再导入"
-        older = [e for e in entries if e["ts"] < first_ts]
-        overlap = [e for e in entries if e["ts"] >= first_ts]
-        if overlap:
-            target = overlap[0]
-            row = next(o for o in paid if o.rarity == 6 and (o.name, o.ts) == (target["name"], target["ts"]))
-            have = sum(1 for o in paid if (o.ts, o.pos) <= (row.ts, row.pos))
-            missing = int(target["diff"]) - have
-        else:
-            missing = pity - len(paid)
+        stored = paid
+        if overlap:  # 官方记录里第一个 6 星之前的那段，前面缺了几抽
+            rest = overlap[:1]
+            end = next(n for n, o in enumerate(paid, 1) if o.rarity == 6 and (o.name, o.ts) == (rest[0]["name"], rest[0]["ts"]))
+            stored, pity = paid[:end], int(rest[0]["diff"])
+        before, missing = begins[0], pity - len(stored)
         if missing < 0:
             return [], "小黑盒的数据比我这里已有的旧，请先在小黑盒里更新后再导入"
-        prev = None
-        for entry in older:
-            _segment(events, entry, int(entry["diff"]) - 1, prev, weapon)
-            prev = entry
-        if missing:
-            carry = (9 - prev["index"]) if prev and (weapon or prev["index"] > 0) else 0
-            tail = min(carry, missing)
-            prev_ts = prev["ts"] if prev else None  # 没有更早的 6 星：缺的只是官方记录第一行之前的那些抽
-            stamps = [prev_ts] * tail + _spread(missing - tail, prev_ts, first_ts)
-            events += [{"ts": ts, "name": PLACEHOLDER_NAME, "rarity": PLACEHOLDER_RARITY, "is_free": False} for ts in stamps]
+        labels = _fillers(missing, rest, stored)
 
-    has_free = any(o.is_free for o in official)
-    first_official = min((o.ts for o in official), default=None)
+    events = [row for prev, entry in zip([None, *older], older) for row in _segment(entry, prev, weapon)]
+    return events + _pulls(labels, _tail(missing, older[-1] if older else None, before, weapon)), ""
+
+
+def _pool_events(
+    pool: dict, official: list[Official], weapon: bool, window: tuple[int, int] | None = None, account_start: int = 0
+) -> tuple[list[dict], str]:
+    """某个卡池里早于已有官方记录的抽卡，含免费十连；或者跳过它的原因。"""
+    events, reason = _paid_events(pool, official, weapon, window, account_start)
+    if reason:
+        return [], reason
+    tens: dict[int, list[dict]] = {}
     for entry in pool.get("free_records") or []:
-        if entry.get("is_free") and not _is_gift(entry) and not has_free:
-            if first_official is None or int(entry["timestamp"]) // 1000 < first_official:
-                events += _free_segment(entry)
+        if entry.get("is_free") and not _is_gift(entry):
+            tens.setdefault(int(entry["timestamp"]) // 1000, []).append(entry)
+    first_official = min((o.ts for o in official), default=None)  # 时间和官方的一秒不差：更早的，官方那里已经没有了
+    for ts, entries in tens.items():
+        if first_official is None or ts < first_official:
+            events += _free_ten(ts, entries)
     return events, ""
 
 
@@ -263,10 +284,7 @@ def build_plan(result: dict, uid: str, official: list[Official], pool_windows: d
                 plan.error = "小黑盒返回的记录里出现了其他 UID，已拒绝导入"
                 plan.rows, plan.pools = [], []
                 return plan
-            if pool_id.lower().startswith("rerun"):  # 重构寻访（1.6）：够新，官方记录几乎都是全的
-                stored = sum(1 for row in by_pool.get(pool_id, []) if not row.is_free)
-                outcome.skipped = SAVED if stored >= int(pool.get("total_count") or 0) else "复刻的卡池我还不能从小黑盒补"
-            elif not (pool_id.lower().startswith(SUPPORTED_PREFIXES) or pool_id in SUPPORTED_IDS):
+            if not (pool_id.lower().startswith(SUPPORTED_PREFIXES) or pool_id in SUPPORTED_IDS):
                 outcome.skipped = "暂不支持的卡池类型"
             else:
                 seq = _snapshot_seq(result, pool_id, weapon)
@@ -277,6 +295,8 @@ def build_plan(result: dict, uid: str, official: list[Official], pool_windows: d
                     outcome.pulls = len(events)
                     outcome.six_stars = sum(1 for e in events if e["rarity"] == 6)
                     staged.append((pool_id, outcome.pool_name, weapon, events))
+                elif not reason and sum(not row.is_free for row in known) >= int(pool.get("total_count") or 0):
+                    plan.saved += 1
             if outcome.pulls or outcome.skipped:
                 plan.pools.append(outcome)
 

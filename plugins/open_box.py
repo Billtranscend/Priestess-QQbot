@@ -23,6 +23,8 @@ NO_OPERATORS = "没有匹配的干员（持有 {}） · {}"
 TITLE = "**干员** 筛选"
 UNOWNED = "未拥有"
 UNOWNED_WORDS = (UNOWNED, "未持有", "缺失", "缺干员", "unowned")
+TRAINING = "养成统计"
+TRAINING_WORDS = (TRAINING, "统计", "练度统计", "养成")  # "练度" 是方舟开盒的排序词
 ROLE_SUFFIX = " 角色{}"
 
 RARITY = "星级"
@@ -77,8 +79,17 @@ def _split_code(filters: tuple[str, ...]) -> tuple[tuple[str, ...], str | None]:
 class CardRequest:
     person: str | None  # 要看的群友（openid）；没写是 None
     role: int | None
-    words: tuple[str, ...]  # 筛选词
+    words: tuple[str, ...]  # 筛选词，和 TRAINING_WORDS 里的词
     page: int | None
+
+    @property
+    def training(self) -> bool:
+        """看养成统计，不看干员列表。"""
+        return any(word in TRAINING_WORDS for word in self.words)
+
+    @property
+    def filters(self) -> tuple[str, ...]:
+        return tuple(word for word in self.words if word not in TRAINING_WORDS)
 
     @property
     def home(self) -> bool:
@@ -127,7 +138,8 @@ class Box:
             rows = page_row(number, total, lambda i: f"{command} {PAGE_LABEL.format(i)}{suffix}")
             title += PAGE_POSITION.format(number, total)
         rows += rows_of([
-            (word, f"{self.command} {word}{suffix}") for word in self.filters if word not in request.words
+            (word, f"{self.command} {word}{suffix}") for word in self.filters
+            if word not in request.words and not (word == TRAINING and request.training)
         ], self.per_row)
         return title, rows
 

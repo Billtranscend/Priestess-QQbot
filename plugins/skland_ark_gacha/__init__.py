@@ -295,17 +295,14 @@ async def _update(owner_id: int, session: AsyncSession, role_index: int | None) 
     await session.rollback()  # 请求期间不持有事务
     if not role.access_token:
         await finish(NO_TOKEN, at_sender=True)
-    filled = await fill([role], "arknights")
     try:
-        records = await _pull(role, await SklandLoginAPI.get_grant_code(role.access_token, 1))
+        added = await sync_role(owner_id, role, role.access_token)
     except SklandException as e:
         if why := await refused(e, login, role):
             await finish(why, at_sender=True)
         raise
-    added = await _save(owner_id, role, records)
     if isinstance(added, str):  # 拉取期间解绑了，或者换了账号
         await finish(SYNC_FAILED, at_sender=True)
-    added += filled
     logger.info(f"Arknights gacha update: {added} new records")
     await _tell_listeners(owner_id, "success", added, True)  # 和排队的同步一样（例如小黑盒导入据此核对）
     return added
@@ -357,6 +354,16 @@ async def _save_once(owner_id: int, role, records: dict) -> int | str:
         added = await insert_new(session, role.id, records.values())
         await session.commit()
     return added
+
+
+async def sync_role(owner_id: int, role, token: str) -> int | str:
+    """同步一个角色（/mrfz抽卡记录更新），读法和存法与每晚相同。
+
+    返回新增条数；拉取期间解绑或换了账号时什么都不写，返回原因。读取失败时抛出错误。
+    """
+    filled = await fill([role], "arknights")
+    added = await _save(owner_id, role, await _pull(role, await SklandLoginAPI.get_grant_code(token, 1)))
+    return added if isinstance(added, str) else filled + added
 
 
 async def sync_user(owner_id: int) -> tuple[str, int]:

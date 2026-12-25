@@ -1,10 +1,12 @@
-"""终末地账号卡和干员练度（/zmd开盒 [@用户] [筛选词…] [第N页] [角色序号]）。
+"""终末地账号卡和干员练度（/zmd开盒 [@用户] [筛选词…] [第N页] [角色序号]，或者 /zmd开盒 养成统计）。
 
 首页显示账号概况、据点和练度最高的一页干员。指定筛选词或页码时只显示干员。
 
-    page.py     画图
-    query.py    筛选词和先后
-    missing.py  未拥有的干员
+    page.py           画账号卡和干员
+    training.py       养成统计的数字
+    training_page.py  画养成统计
+    query.py          筛选词和先后
+    missing.py        未拥有的干员
 指令后面写了什么、翻页和按钮用 plugins/open_box.py，和 /mrfz开盒 相同。
 """
 
@@ -21,23 +23,26 @@ from plugins import ef_theme
 from plugins.command_words import CODE_EXPIRED, MENTION_NOT_SEEN, glues, typed_mention
 from plugins.endfield_wiki import ZMD_NOT_READY
 from plugins.members import MemberId, member_id
-from plugins.open_box import NO_OPERATORS, SEPARATORS, UNOWNED, Box, CardRequest, page_of
+from plugins.open_box import NO_OPERATORS, SEPARATORS, TRAINING, UNOWNED, Box, CardRequest, page_of
 from plugins.skland.api import SklandAPI
 from plugins.skland.db_handler import keep_tokens
 from plugins.skland.model import Character, SkUser
 from plugins.skland.replies import check_user_character, refused
 from plugins.skland.schemas.account import CRED
 from plugins.skland.schemas.ef_card import EndfieldCard, Operator
+from plugins.skland.schemas.ef_training import TrainingCard
 from plugins.skland.services.auth import refresh_credentials
 from priestess import Asked, AsyncSession, answer, command, finish, logger
 from priestess.qq.outbox import NotSent
 
-from . import missing, page
+from . import missing, page, training_page
 from .query import PROFESSIONS, OperatorQuery, list_operators, read_query, skill_levels
+from .training import rank
 
 BOX = Box(
-    code="endfield_operators", command="/zmd开盒", filters=(*PROFESSIONS, "6星", UNOWNED), log_name="Endfield operator",
-    per_row=4,  # 连翻页的一行一共三排，一条消息放得下
+    code="endfield_operators", command="/zmd开盒", filters=(*PROFESSIONS, "6星", UNOWNED, TRAINING),
+    log_name="Endfield operator",
+    per_row=4,  # 连翻页的一行一共四排，一条消息放得下
     pages_in_words=True,
 )
 EVERYONE = {"all", "全部"}  # 不筛选，和没写一样
@@ -47,10 +52,10 @@ CARD_FAILED = "角色卡生成失败，请稍后再试"
 
 
 @refresh_credentials
-async def _fetch_card(user: SkUser, char: Character) -> EndfieldCard:
+async def _fetch_card(user: SkUser, char: Character, model: type[EndfieldCard]) -> EndfieldCard:
     return await SklandAPI.endfield_card(
         CRED(cred=user.cred, token=user.cred_token),
-        user_id=user.skland_user_id, role_id=char.role_id, server_id=char.channel_master_id,
+        user_id=user.skland_user_id, role_id=char.role_id, server_id=char.channel_master_id, model=model,
     )
 
 
@@ -85,10 +90,12 @@ async def _role_with_uid(session: AsyncSession, uid: str) -> tuple[SkUser, Chara
     return selected
 
 
-async def _load_card(session: AsyncSession, user: SkUser, character: Character, own: bool) -> EndfieldCard:
+async def _load_card(
+    session: AsyncSession, user: SkUser, character: Character, own: bool, model: type[EndfieldCard],
+) -> EndfieldCard:
     await session.close()  # 问森空岛的时候不占着数据库连接；两个对象已经读出来的照样能用
     try:
-        return await _fetch_card(user, character)
+        return await _fetch_card(user, character, model)
     except Exception as e:
         if text := await refused(e, user, character, own=own):
             logger.info(f"Endfield roster: login expired or role gone ({type(e).__name__})")
@@ -118,7 +125,7 @@ async def _list_html(
 
 async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bool) -> None:
     try:
-        query = read_query(request.words, card.chars)
+        query = read_query(request.filters, card.chars)
     except ValueError as e:
         await finish(str(e), at_sender=True)
     if not missing.ready():
@@ -127,14 +134,17 @@ async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bo
         box = replace(box, filters=tuple(word for word in box.filters if word != UNOWNED))
     found = await _find(card, query)
     if not found and request.words:
-        message = NO_OPERATORS.format(len(card.chars), query.summary)
+        message = NO_OPERATORS.format(len(card.chars), query.summary).rstrip(" ·")  # 只写了养成统计时没有筛选词
         await finish(message, at_sender=own, reply_to=not own)
-    shown, number, total = page_of(found, request.page, page.PER_PAGE)
+    training = request.training and not query.unowned  # 没有的干员没有练度
+    shown, number, total = (found, 1, 1) if training else page_of(found, request.page, page.PER_PAGE)
     levels = [level for char in card.chars for _, level in skill_levels(char)]
     logger.info(f"Endfield roster: {len(card.chars)} operators, "
                 f"skill levels matched {sum(level is not None for level in levels)}/{len(levels)}")
     try:
-        if request.home:
+        if training:
+            html = training_page.training_html(card, rank(found), query.summary)
+        elif request.home:
             html = page.home_html(card, shown, total)
         else:
             html = await _list_html(card, query, shown, count=len(found), number=number, total=total)
@@ -175,4 +185,5 @@ async def show_card(asked: Asked, owner: MemberId, session: AsyncSession) -> Non
         user, character = selected
     words = SEPARATORS.split(" ".join(request.words))
     request = replace(request, words=tuple(word for word in words if word and word.casefold() not in EVERYONE))
-    await _send_page(box, await _load_card(session, user, character, own), request, own)
+    card = await _load_card(session, user, character, own, TrainingCard if request.training else EndfieldCard)
+    await _send_page(box, card, request, own)

@@ -110,10 +110,12 @@ class SklandAPI:
 
     @staticmethod
     @retried()
-    async def endfield_card(cred: CRED, *, user_id: str, role_id: str, server_id: str) -> EndfieldCard:
+    async def endfield_card(
+        cred: CRED, *, user_id: str, role_id: str, server_id: str, model: type[EndfieldCard] = EndfieldCard,
+    ) -> EndfieldCard:
         failed = "获取终末地角色卡片失败"
         url = f"{ENDFIELD}/card/detail?roleId={role_id}&serverId={server_id}&userId={user_id}"
-        return parsed(EndfieldCard, _data(await _signed_get(cred, url), failed).get("detail"), failed)
+        return parsed(model, _data(await _signed_get(cred, url), failed).get("detail"), failed)
 
     @staticmethod
     async def ark_garrison(cred: CRED, *, uid: str, activity_id: str) -> GarrisonData:

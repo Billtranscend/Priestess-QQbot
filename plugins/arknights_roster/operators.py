@@ -6,7 +6,7 @@ import time
 from html import escape
 
 from plugins import ark_theme
-from plugins.open_box import COUNT, PAGE, UNOWNED, Box
+from plugins.open_box import COUNT, PAGE, TRAINING, UNOWNED, Box
 
 from .roster import OperatorCard
 from .tiles import PAGE_CSS, TILE_CSS, _avatar, _img, foot, module_label, portrait, skills
@@ -16,7 +16,7 @@ SCALE = 1.25
 QUALITY = 55
 BOX = Box(
     code="arknights_operators", command="/mrfz开盒", log_name="Arknights operator",
-    filters=("先锋", "近卫", "重装", "狙击", "术师", "医疗", "辅助", "特种", "6星", UNOWNED),
+    filters=("先锋", "近卫", "重装", "狙击", "术师", "医疗", "辅助", "特种", "6星", UNOWNED, TRAINING),
 )
 OPERATORS_FAILED = "干员列表生成失败，请稍后再试"
 KICKER = "Rhodes Island · Operator Records"

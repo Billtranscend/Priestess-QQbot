@@ -44,6 +44,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from weakref import WeakValueDictionary
 
 import httpx
@@ -69,7 +70,7 @@ from priestess.paths import data_dir
 from priestess.qq.outbox import NotSent
 
 from .ark_plan import UNRECORDED, GamePool, PoolIndex, build_ark_plan
-from .plan import SAVED, Official, Plan, build_plan
+from .plan import Official, Plan, build_plan
 
 TOOL_URL = "https://www.xiaoheihe.cn/game/endfield/card_statistic?user_id={heybox_id}"
 OVERVIEW_PATH = "/game/endfield/player/overview"
@@ -84,6 +85,7 @@ PAGE_SPARE = 30
 FETCH_ATTEMPTS = 3
 RECONCILE_DELAY = 10  # 官方行写入后等几秒；它的事务得先提交
 RECONCILE_ATTEMPTS = 3
+SYNC_WAIT = 20  # 导入前先拉官方最新的记录，最多等多少秒
 QUEUE_WAIT = 300  # 前面有人在导入时最多排队等多少秒（一次导入两款游戏，通常半分钟左右）
 RETRY_WINDOW = 3300  # UID 对不上的那次导入记多久：官方机器人只能在 3500 秒内回复一条消息，回复里说“一小时内”
 CN = timezone(timedelta(hours=8))
@@ -645,12 +647,11 @@ def summary(plan: Plan, app_code: str = "endfield") -> str:
         sixes = [name + (f"×{count}" if count > 1 else "") for name, count in unrecorded.items()]  # 同一个干员出了几次就写几次
         more = f"等 {sum(unrecorded.values())} 个" if len(sixes) > 5 else ""
         lines.append(f"没法补的六星：{'、'.join(sixes[:5])}{more}（小黑盒没记是哪个卡池抽的）")
+    if plan.saved and plan.imported:  # 一个都没补的，上面已经说了无需导入
+        lines.append(f"已保存的 {plan.saved} 个卡池跳过")
     left: dict[str, list[str]] = {}  # 没导入的卡池按原因合并，一个原因最多一行
     for pool in plan.skipped:
         left.setdefault(pool.skipped, []).append(pool.pool_name)
-    saved = left.pop(SAVED, [])
-    if saved and plan.imported:  # 一个都没补的，上面已经说了无需导入
-        lines.append(f"已保存的 {len(saved)} 个卡池跳过")
     lines += [f"未导入{_names(pools)}：{why}" for why, pools in left.items() if why != UNRECORDED]
     return "\n".join(lines)
 
@@ -705,6 +706,24 @@ async def _fetch_game(app_code: str, user_id: int, heybox_id: str) -> GameImport
     return result
 
 
+async def _sync_first(session: AsyncSession, owner_id: int, character: Character) -> None:
+    """先拉这个角色官方最新的记录：他今天抽的小黑盒有、这里还没有的话，会被当成对不上，或者当成更早的补进来。"""
+    app_code, token = character.app_code, await session.scalar(select(SkUser.access_token).where(SkUser.id == character.account_id))
+    if not token:
+        return
+    role = SimpleNamespace(
+        id=character.id, uid=character.uid, role_id=character.role_id, channel_master_id=character.channel_master_id, access_token=token)
+    await session.rollback()  # 请求期间不持有事务
+    try:
+        async with asyncio.timeout(SYNC_WAIT):
+            added = await (auto_gacha if app_code == "endfield" else ark_gacha).sync_role(owner_id, role, token)
+        if added and not isinstance(added, str):
+            _schedule_reconcile(role.id, 1)  # 接下来的导入写不成时，以前导入的也要照新的官方记录重建
+    except Exception as e:  # 拉不了就按已有的导，每晚的同步会补上
+        logger.info(f"Heybox import ({app_code}): official rows not fetched first ({type(e).__name__})")
+    await session.refresh(character)
+
+
 async def _import_game(app_code: str, user_id: int, heybox_id: str, result: dict) -> GameImport:
     """同一成员的写入和快照须一起完成，重建才能读到一致的数据。"""
     game = GAMES[app_code]
@@ -721,6 +740,7 @@ async def _import_game(app_code: str, user_id: int, heybox_id: str, result: dict
                     return GameImport("mismatch", MISMATCH.format(game=game), heybox_uid)
                 # 提交后 ORM 对象过期，快照和回复只用普通值。
                 key, role_id, role_name = _snapshot_key(character), character.id, _role_name(character)
+                await _sync_first(session, user_id, character)
                 plan = await run_import(session, character, result)
         except Exception as e:
             logger.opt(exception=True).error(f"Heybox import ({app_code}) failed while building or writing rows: {type(e).__name__}: {e}")
