@@ -34,10 +34,10 @@
                     {% endif %}
 {% endmacro %}
 
-{# 一个付费抽出的六星。颜色和“超非”看用了保底的多少：80 抽的卡池从 45 抽、70 抽起，武器池保底 40 抽，从 23 抽、35 抽起 #}
+{# 一个付费抽出的六星。标签和颜色看用了保底的多少：80 抽的卡池 10 抽以内超欧，45 抽起变色，70 抽起超非；武器池 40 抽，是 5、23、35 抽 #}
 {% macro paid_six(pool, row) %}
         {% set several = row.sixes > 1 %}
-        {% set middle, late = row.count >= pool.limit * 9 / 16, row.count >= pool.limit * 7 / 8 %}
+        {% set early, middle, late = row.count <= pool.limit / 8, row.count >= pool.limit * 9 / 16, row.count >= pool.limit * 7 / 8 %}
         <div class="rec{% if several %} multi{% endif %}{% if several and row.last %} lead{% endif %}">
             {% if several and row.last %}
             <div class="grp">
@@ -56,7 +56,7 @@
                         {% if row.pull.is_new %}
                         <span class="t new">NEW</span>
                         {% endif %}
-                        {% if row.count <= 10 %}
+                        {% if early %}
                         <span class="t lucky">
                             超欧
                         </span>
