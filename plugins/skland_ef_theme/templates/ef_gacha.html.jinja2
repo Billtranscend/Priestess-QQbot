@@ -241,7 +241,7 @@ img { display: block; }
         <div class="ef-head gh">
             <div class="k"><span>Endfield · Headhunting Record</span><span class="sheet"><b>{{ view.title }}</b>{% if view.part %}<i>{{ view.part }}</i>{% endif %}</span></div>
             <div class="who">
-                <div class="avatar"><img src="{{ avatar_url }}" alt="avatar"></div>
+                <div class="avatar">{% if avatar_url %}<img src="{{ avatar_url }}" alt="avatar">{% endif %}</div>
                 <div>
                     <h1>{{ nickname | e }}</h1>
                     <p>UID: {{ role_id }}</p>

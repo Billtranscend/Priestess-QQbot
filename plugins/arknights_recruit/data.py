@@ -8,7 +8,6 @@ from functools import lru_cache
 from pathlib import Path
 
 from loguru import logger
-from nonebot.exception import MatcherException
 
 from plugins.ark_tables import POOL_TABLE, OperatorCatalogEntry, gacha_table_data
 from plugins.skland.config import GACHA_DATA_PATH
@@ -97,8 +96,6 @@ def load_data() -> RecruitData | None:
         path = GACHA_DATA_PATH / POOL_TABLE
         tags, sections = _read_table(path, path.stat().st_mtime_ns)
         return RecruitData(tags, _pool(sections))
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Arknights recruit data unavailable: {type(e).__name__}")
         return None

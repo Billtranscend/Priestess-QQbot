@@ -1,6 +1,6 @@
 """角色都很久没登录游戏的森空岛账号（14 天规则）：怎么判断，怎么问，所有账号查完以后怎么清。
 
-账号下每个明日方舟、终末地角色都超过 DAYS 天没登录游戏，每周体检就解绑这个账号并清除它的记录，不留备份。
+账号下每个明日方舟、终末地角色都超过 DAYS 天没登录游戏，每天的体检就解绑这个账号并清除它的记录，不留备份。
 最后登录时间：明日方舟看 player/info 的 status.lastOnlineTs，终末地看角色卡片的 base.lastLoginTime（都是秒）。
 用机器人不算登录；每晚签到也不会改这两个时间。最近 DAYS 天里有官方抽卡记录的角色一定登录过，不用再问。
 """
@@ -28,6 +28,7 @@ from . import probing, removing
 
 DAYS = 14
 DAY = 86400
+UNCLEAR_MIN = 1  # 问不清的多于这么多个、又多于一成，这次就一个都不清：森空岛的回答靠不住
 INACTIVE, ACTIVE, UNCLEAR = "inactive", "active", "unclear"
 PLAYER_INFO_URL = f"{login_check.BASE}/game/player/info"  # 明日方舟：status.lastOnlineTs
 EF_CARD_URL = "https://zonai.skland.com/web/v1/game/endfield/card/detail"  # 终末地：base.lastLoginTime
@@ -125,7 +126,7 @@ async def settle(apply: bool, stats: Counter, touched: set[int]) -> None:
     limit = removing.limits.get("inactive_accounts")
     if limit is not None and len(found) > limit:
         stats["inactive_braked"] = len(found)
-    elif stats["inactive_unclear"] > max(3, stats["inactive_read"] // 10):
+    elif stats["inactive_unclear"] > max(UNCLEAR_MIN, stats["inactive_read"] // 10):
         stats["inactive_braked"], stats["inactive_braked_unclear"] = len(found), 1  # 「不限」也不解除这一条
     if stats["inactive_braked"]:
         logger.warning(f"Skland health check: {len(found)} inactive accounts found but none erased (over the cap, or too many unclear)")

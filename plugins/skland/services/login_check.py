@@ -1,6 +1,6 @@
 """保存的登录还能不能用：和 auth.py 不同，要分清森空岛拒绝的原因，才能决定解不解绑账号。
 
-每周体检逐个账号问（plugins/skland_health），/skl绑定 也先问一次。错误码和说法都留着，不变成异常。
+每天的体检逐个账号问（plugins/skland_health），/skl绑定 也先问一次。错误码和说法都留着，不变成异常。
 """
 
 from __future__ import annotations
@@ -19,13 +19,13 @@ from ..model import SkUser
 from ..schemas.account import CRED
 
 BASE = "https://zonai.skland.com/api/v1"
-CLIENT = exits.Requests(address=None, timeout=20, paced=True)  # 体检固定走默认出口，不继承签到任务的地址。
+TIMEOUT = 20
 BINDING_URL = f"{BASE}/game/player/binding"
 REFRESH_URL = f"{BASE}/auth/refresh"
 CRED_URL = f"{BASE}/user/auth/generate_cred_by_code"
 GRANT_URL = "https://as.hypergryph.com/user/oauth2/v2/grant"
 EXPIRED = "登录已过期"  # 当场解绑的账号状态
-DOUBTFUL = "续期被拒、授权说登录已过期"  # 续期的回答说不清：连续两个周一都这样才解绑
+DOUBTFUL = "续期被拒、授权说登录已过期"  # 续期的回答说不清：满 5 天都这样才解绑
 
 
 class NetworkError(Exception):
@@ -36,7 +36,7 @@ async def ask(method: str, url: str, **kwargs: Any) -> dict:
     last = "error"
     for attempt in range(3):
         try:
-            response = await CLIENT.request(method, url, **kwargs)
+            response = await exits.Requests(timeout=TIMEOUT).request(method, url, **kwargs)  # 走当前任务选的出口
             payload = response.json()
             if isinstance(payload, dict):
                 return payload

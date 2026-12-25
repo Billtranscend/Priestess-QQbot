@@ -15,19 +15,5 @@
 
 from __future__ import annotations
 
-from nonebot import require
-from nonebot.plugin import PluginMetadata
-
-for _name in ("nonebot_plugin_orm", "plugins.members"):
-    require(_name)
-
-from . import commands as commands  # noqa: E402
-from . import next_steps as next_steps  # noqa: E402
-
-__plugin_meta__ = PluginMetadata(
-    name="Skland",
-    description="森空岛的请求、登录、账号、签到和角色。",
-    usage="/skl角色、/skl角色更新、/skl切换方舟角色 序号、/skl切换终末地角色 序号；/zmd签到、/mrfz签到、/签到详情；"
-          "超级用户：/全体签到、/全体签到详情、/skl全体角色更新。",
-    type="application",
-)
+from . import commands as commands
+from . import next_steps as next_steps

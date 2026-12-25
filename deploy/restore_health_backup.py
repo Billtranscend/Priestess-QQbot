@@ -1,4 +1,4 @@
-"""把每周体检删掉的森空岛账号、角色和抽卡记录，从体检备份写回数据库。
+"""把体检删掉的森空岛账号、角色和抽卡记录，从体检备份写回数据库。
 
     .venv/bin/python deploy/restore_health_backup.py <备份文件> <数据库文件或 PostgreSQL 地址> [--apply]
 
@@ -12,6 +12,8 @@
 /skl解绑），这里会把它连同凭证写回：--apply 之前先看列出的成员该不该回来。
 
 先停掉机器人，写回后再启动：默认角色不在备份里，启动时 skland_health 会给写回来的成员重新挑一个。
+卫戍协议的对局也不在这份备份里，它留在 data/arknights_garrison/history.sqlite3 里，和这份备份一起过期。
+只是想要回抽卡记录的，不用这个脚本：本人 14 天内重新扫码，自动补回来（plugins/skland_health/returning.py）。
 
 三张表的 id 都不是 AUTOINCREMENT，SQLite 会把删掉的最大 id 再发给新行，所以不能按 id 直接 INSERT OR IGNORE。
 每一行先按自然键核对（账号：owner_id + skland_user_id；角色：account_id + app_code + channel_master_id + role_id；
@@ -34,7 +36,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("skland_health_backup", ROOT / "plugins" / "skland_health" / "backup.py")
 backup = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(backup)  # 不经过插件包：那里会启动 nonebot
+_spec.loader.exec_module(backup)  # 不经过插件包：那里会登记指令和定时任务
 
 NATURAL = {
     "skland_user": ("owner_id", "skland_user_id"),

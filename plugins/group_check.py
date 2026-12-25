@@ -115,8 +115,7 @@ async def ask_closed() -> None:
 
 async def _name_friends() -> None:
     """加好友时没问到昵称的，补问。"""
-    nameless = [Chat("private", friend["openid"]) for friend in bot.people.friends() if not friend["nickname"]]
-    if nameless:
+    if nameless := [Chat("private", friend) for friend in bot.people.nameless_friends()]:
         logger.info(f"Group check: friends without a name: {dict(Counter([await _tried(chat) for chat in nameless]))}")
 
 

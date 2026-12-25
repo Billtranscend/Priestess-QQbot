@@ -2,7 +2,6 @@
 
 只要 plugins/skl_help/help.html 或影响它的设置（.env 里的 HELP_BOT_NAME）有变化，
 机器人启动时会自己重新渲染，/skl帮助 每次请求时读取这张图；这个脚本用来立刻看到 help.html 的改动效果。
-改了这个设置的话应该重启机器人：运行中的机器人按启动时的设置判断，会用自己渲染的版本覆盖这一张。
 
     .venv/bin/python deploy/render_skl_help.py            # 机器人发送的那张图
     .venv/bin/python deploy/render_skl_help.py out.webp   # 另存一份，不动机器人的图
@@ -18,18 +17,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 output = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
-os.chdir(ROOT)  # NoneBot 从工作目录读取 .env
+os.chdir(ROOT)  # .env 从工作目录读
 sys.path.insert(0, str(ROOT))
 
-import nonebot  # noqa: E402
-
-nonebot.init(driver="~none")  # 只读设置，不连网
-
-# 按路径加载：导入插件包会在机器人之外注册它的指令
+# 按路径加载：导入插件包会把整个机器人的指令都登记一遍
 spec = importlib.util.spec_from_file_location("skl_help_render", ROOT / "plugins" / "skl_help" / "render.py")
 render = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(render)
 
-options = render.settings(nonebot.get_driver().config)
+options = render.settings()
 target = render.render(render.page(**options), output)
 print(f"{target} {target.stat().st_size // 1024} KB (name {options['name']})")

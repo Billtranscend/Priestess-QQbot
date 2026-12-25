@@ -12,60 +12,61 @@
 ## 架构
 
 ```
-QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  priestess/  -->  plugins/official_bridge
-                                                                      |
-                                               OneBot v11 事件与接口  |
-                                                                      v
-                                                         NoneBot2 (bot.py, systemd)
-                                                           +-- plugins/: 森空岛 (skland/)、资料库、榜单、日历 ...
-                                                           +-- 通用插件: nonebot-plugin-orm、localstore
-                                                           +-- SQLite (data/) 或 PostgreSQL，无头 Chromium 出图
+QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  priestess/   长连接、发消息、指令、按钮、定时任务、数据库会话
+                                                   ^
+                                                   |  bot.py 按次序加载
+                                                   v
+                                                plugins/    森空岛（skland/）、资料库、榜单、日历……
+                                                   |
+                                                   +-- 数据：SQLite（data/）或 PostgreSQL
+                                                   +-- 出图：无头 Chromium
 ```
 
-和平台的连接、收消息、发消息都在 `priestess/`。插件大多还是按 OneBot v11 写的：`plugins/official_bridge` 把收到的事转成 OneBot v11 事件交给它们，
-它们调用的 OneBot 接口由 `priestess/` 去办。我正在把插件一个个搬到 `priestess/`，不再绕这一圈；`/公招`、`/理智`、`/本周任务` 已经搬过去了。
-桥接层各文件的分工写在 `official_bridge/__init__.py` 开头。
+`priestess/` 是机器人自己的底子，插件只跟它打交道，不直接碰平台。它不认识任何一个插件。
 
-`bot.py` 加载桥接层，所以 `QQ_BOTS` 必须设置。它还注册 OneBot v11 适配器：还没搬的插件和桥接层的机器人都按它写。
-机器人只往外连，不开端口；事件循环是 uvloop，由 `bot.py` 自己跑，用哪个 NoneBot 驱动也写在那里。
-
-发消息只有一个出口，`priestess/qq/outbox.py`：挂在谁的消息上、一分钟发多少条、没发成的能不能再发，都在那里定。
-按钮放不下或被平台拒收时改发文字，菜单用过以后撤回，在 `priestess/buttons.py`；还没搬的插件经 `plugins/quick_buttons.py` 用它。
-
-插件里和桥接层打交道的地方不多：
-
-- 几处用 `sys.modules` 查找桥接层，从不直接导入它：`old_numbers.py` 问一个旧编号是谁，`group_notice.py` 问哪些群能主动发言，
-  `skland_bind_sign` 私聊发二维码前问是不是好友。
-- 谁还在场、封禁了谁，都按平台的 OpenID 认，在 `priestess/qq/people.py` 和 `priestess/blocked.py`。
+- 一条指令写成一个函数，用 `@command("理智")` 登记。函数要什么，就在参数里写上类型：`asked: Asked` 是谁问的、后面写了什么、@ 了谁，
+  `session: AsyncSession` 是数据库会话，`owner_id: MemberId` 是他的成员编号（`MemberId` 从 `plugins.members` 导入）。漏写了类型，机器人启动不了。
+- 回答用 `answer`，答完就结束用 `finish`，问一句再等回答用 `ask`，发到一个群用 `push`。这些都从 `priestess` 导入，写法看 `plugins/skland_sanity`。
+- 定时任务 `scheduler`、启动和停机时要做的事 `on_start` 和 `on_stop` 在 `priestess.app`，数据文件夹 `data_dir` 在 `priestess.paths`，
+  自己开数据库会话用 `priestess.database` 的 `get_session`。
+- 发消息只有一个出口，`priestess/qq/outbox.py`：挂在谁的消息上、一分钟发多少条、没发成的能不能再发，都在那里定。
+- 按钮放不下或被平台拒收时改发文字，菜单用过以后撤回，在 `priestess/buttons.py`。
+- 人和群只用平台给的 OpenID 认。插件把一个人的东西存进数据库时，记的是 `plugins/members` 里他的成员编号，不是 OpenID。
+- 插件要自己建表的，照 `plugins/members` 写 `model.py`（继承 `priestess.database` 的 `Model`）和旁边的 `migrations/`。
+  迁移里该写哪几行，用 `.venv/bin/python deploy/orm_cli.py differences` 看，写好再运行 `upgrade`。只写 `model.py`、没有迁移，机器人不肯启动。
+- 机器人只往外连，不开端口；事件循环是 uvloop，启动和停止的步骤写在 `priestess/app.py`。
 
 ## 目录结构
 
 ```
-bot.py                         入口，按顺序加载插件
+bot.py                         入口：要加载哪些插件，按什么次序
 requirements.txt               代码直接用到的包，固定版本
-requirements-official.txt      连平台用的 websockets，和 NoneBot 的客户端驱动
 requirements.lock              线上机器人正在用的全部包版本，安装时用 -c 约束
 .env.example                   配置示例
 docs/                          指令、部署、运行、迁移和开发说明，README 用到的截图
 deploy/
   nonebot.service.example      systemd 单元示例
   render_skl_help.py           马上重新生成帮助图（机器人启动时也会按需生成）
-  orm_cli.py                   数据库迁移命令行
+  orm_cli.py                   升级、退回数据库；改了 model.py 以后，看迁移里该写哪几行
   restart_when_idle.py         避开定时任务的时段，等到没有指令在处理时，再重启服务
   restore_health_backup.py     把账号体检删掉的账号、角色和抽卡记录从备份写回数据库（先核对，加 --apply 才写）
-priestess/                     机器人自己的底子，插件从这里拿：启动和停止的步骤、定时任务（app.py），数据库会话（database.py），
-                               数据文件夹（paths.py），登记指令（commands.py），回答和问话（answers.py），按钮和菜单（buttons.py），
-                               封禁名单（blocked.py）
-  qq/                          和平台打交道：接口（api.py），发消息（outbox.py、content.py），见过的人和群（people.py），
-                               群里让不让主动发言（switch.py），长连接（gateway.py），读事件和消息（events.py、inbox.py）
+priestess/                     机器人自己的底子
+  app.py                       启动、停止和定时任务
+  bot.py                       整个机器人共用的几样东西：连接、发件箱、见过的人和群、超级用户
+  settings.py                  读 .env 和 .env.prod
+  commands.py                  登记指令，认出一句话是哪条指令
+  answers.py                   回答一条指令：文字、图片，可以 @ 发指令的人、引用他的指令；问一句，等他回答
+  buttons.py                   按钮和菜单
+  database.py                  数据库会话，启动时核对表的样子，升级
+  blocked.py                   封禁名单
+  log.py、paths.py、watch.py   日志的样子，数据文件夹，垃圾回收和看门狗
+  qq/                          和平台打交道：接口（api.py），长连接（gateway.py），读事件和消息（events.py、inbox.py），
+                               发消息（content.py、outbox.py），见过的人和群（people.py），群里让不让主动发言（switch.py）
 plugins/
-  official_bridge/             QQ 官方机器人桥接层
   members/                     成员：每个人一个编号，记着他在平台上的 OpenID；两张数据表（model.py）和建表的迁移
   group_check.py               每天查一遍各群的群名，清掉已解散的群；/群检查
   bans/                        /封禁
-  answers.py                   回答一条指令：文字、图片，可以 @ 发指令的人、引用他的指令
-  quick_buttons.py             还没搬到 priestess 的插件用的快捷按钮，由 priestess/buttons.py 办
-  command_words.py             指令后面写了什么：选哪个角色、问的是谁，搬过去的插件用
+  command_words.py             指令后面写了什么：选哪个角色、问的是谁
   friend_welcome/              加好友时的欢迎语和可点的指令，机器人进群时的设置说明；/抽卡记录 问看哪一款游戏
   ef_theme/                    共用的终末地风格样式和字体
   ark_theme/                   共用的明日方舟风格样式
@@ -91,9 +92,9 @@ plugins/
                                数据表（model.py、db_handler.py、migrations/），凭证刷新、账号和角色的同步、绑定、签到、
                                抽卡统计（services/，gacha.py 是记录页和欧非榜共用的），角色和签到的指令（commands/），
                                每晚的签到（nightly/，00:05 一轮签完两款），回复里的下一步按钮（next_steps.py），用模板画的图（render.py、templates/）
-  skland_health/               账号体检；inactive.py 是 14 天规则的判断；
+  skland_health/               账号体检；inactive.py 是 14 天规则的判断；returning.py 给 14 天内重新绑定的补回抽卡记录；
                                backup.py 是删除前的备份（backups/skland-health/ 下只追加的 .jsonl）
-  skland_away.py               疑似已离开的成员（不在机器人任何群里、也不是好友）：先停掉为他跑的定时任务，周一体检时解绑
+  skland_away.py               疑似已离开的成员（不在机器人任何群里、也不是好友）：先停掉为他跑的定时任务，满 7 天还是这样，体检时解绑
   skland_activity/             活跃档：每晚的抽卡同步、竞速和配装按最近玩得多不多决定读不读一个成员（tiers.py 打分定档，
                                status.py 读角色状态，记录在 data/skland_activity/activity.sqlite3）
   skland_sanity/               /理智 查询
@@ -107,25 +108,21 @@ plugins/
   skland_auto_gacha/           终末地抽卡记录每天自动同步
   skland_ef_pools/             用 AKEData 的数据生成终末地卡池表；banners.json 是以往卡池的横幅图地址，游戏的卡池页已经查不到
   skland_ark_gacha/            明日方舟抽卡记录：按卡池类型看已保存的记录（自己画的明日方舟风格页面）、手动更新、每天自动同步
-  skland_bind_sign/            /skl绑定、/skl添加账号、/skl解绑，绑定后的签到、卫戍榜更新和抽卡同步通知；asking.py 问一句、等成员回答
+  skland_bind_sign/            /skl绑定、/skl添加账号、/skl解绑，绑定后的签到、卫戍榜更新和抽卡同步通知
   skland_roles.py              取成员默认角色的公共查询
   skland_pools.py              终末地卡池表的读取，游戏卡池页的接口地址
   skland_exits.py              机器有几个出口 IP 时，每晚的全员任务按出口分开发请求，各自限速
-  sqlite_foreign_keys/         给 SQLite 打开外键约束，解绑时角色和抽卡记录跟着账号一起删
-  log_privacy/                 日志不记聊天内容，只留消息编号、发送者和群号；群里的普通聊天连这一行也不留，只有指令才留
   skland_resource_resilience/  明日方舟和终末地的游戏数据、图片：启动时先读本地，联网检查放到启动以后，每天更新
-  command_tolerance/           指令进来前统一写法：去掉开头的文字版「@机器人」、「角色2」换成 -r 2；指令自己没接住的错误回一句
-  strict_command.py            指令严格匹配的规则
-  shared.py                    共用的小工具：原子写 JSON、取当前的 OneBot 机器人、私聊通知超级用户、
-                               机器人离开群的判断、群里没开主动发言的拒收判断
-local_plugins/                 只在本机用的插件：放进来的包会被 bot.py 自动加载，目录不进仓库（可选）
+  members_file.py              竞速成绩、配装这样一人一份的大文件：一行一个成员，读写时不卡住机器人
+  shared.py                    共用的小工具：原子写 JSON、私聊通知超级用户、所有网络客户端共用一份证书
+local_plugins/                 只在本机用的插件（可选）：一个插件一个文件夹，里面要有 __init__.py，启动时自动加载；目录不进仓库
 ```
 
 运行时生成、不进仓库的目录：`data/`（数据库和各插件的数据）、`cache/`、`backups/`（账号体检的备份）。
 
 ## 固定的依赖版本
 
-`requirements.txt` 和 `requirements-official.txt` 列出代码直接用到的每一个包，`requirements.lock` 是线上机器人正在用的完整版本表，
+`requirements.txt` 列出代码直接用到的每一个包，`requirements.lock` 是线上机器人正在用的完整版本表，
 安装时带上 `-c requirements.lock`。大多数包固定版本只是为了和线上一样；下面几个的内部函数被这里的代码换掉或直接用到，
 升级前要先看过对应的代码：
 
@@ -133,10 +130,9 @@ local_plugins/                 只在本机用的插件：放进来的包会被 
 |---|---|---|
 | playwright | `browser` 要看它的驱动进程还在不在、卡住时结束它，没有公开的办法 | 日志里 `Render browser not started`，出不了图 |
 | httpx | `shared.py` 让所有客户端共用一份证书配置 | 日志里一条警告，不换，每次建客户端慢一点。装了 h2 也一样 |
-| nonebot2 | `bot.py` 自己跑它的启动、停机钩子，`skland_resource_resilience` 用它没有公开的启动完成钩子，`official_bridge` 用到驱动里没有公开的机器人表 | 启动报错 |
-| nonebot-plugin-orm | `deploy/orm_cli.py` 用到它没有公开的数据目录 | 升级数据库的命令报错 |
+| alembic | `priestess/database.py` 自己算升级要跑哪些迁移 | 升级数据库的命令报错 |
 
-Python 也只在 3.12 上跑过：`bot.py` 的垃圾回收阈值是按它调的。
+Python 也只在 3.12 上跑过：`priestess/watch.py` 的垃圾回收阈值是按它调的。
 
 ## 修改帮助图
 
@@ -145,7 +141,7 @@ Python 也只在 3.12 上跑过：`bot.py` 的垃圾回收阈值是按它调的�
 | 标记 | 换成什么 |
 |---|---|
 | `BOT_NAME` | `.env` 的 `HELP_BOT_NAME`，默认「机器人」 |
-| `<!--own_rows-->` | 你自己写的插件要列在图里的几行（`skl_help/render.py` 的 `own_rows`），没有就什么都不加 |
+| `<!--own_rows-->` | 你自己写的插件要列在图里的几行。在插件里 `from plugins.skl_help import render`，再写 `render.own_rows = "<tr>…</tr>"`，格式照 `help.html` 里「其他」那张表。没有就什么都不加 |
 
 机器人启动时比较这次生成的页面和上次的是否一样，
 不一样才重新出图，所以改完重启就行。
@@ -161,11 +157,11 @@ Python 也只在 3.12 上跑过：`bot.py` 的垃圾回收阈值是按它调的�
 
 ## 图片清晰度与体积
 
-所有图片都用 WebP 发送，同样清晰时大约是 JPEG 的四成大小。上传速度随时段变化很大，图越大等得越久。
+除了二维码，图片都用 WebP 发送，同样清晰时大约是 JPEG 的四成大小。上传速度随时段变化很大，图越大等得越久。
 清晰度和体积在这几处调：
 
 - 自己画的页面：`plugins/ef_theme/__init__.py` 的 `PAGE_SCALE` 和 `PAGE_QUALITY`
-- `/zmd开盒`、`/mrfz开盒`：`plugins/endfield_roster/page.py`、`plugins/arknights_roster/operators.py` 顶部的常量，共用的说法在 `plugins/open_box.py`
+- `/zmd开盒`、`/mrfz开盒`：`plugins/endfield_roster/page.py`、`plugins/arknights_roster/operators.py` 顶部的常量
 - `/skl角色`、`/zmd抽卡记录`：`plugins/skland/render.py` 的 `QUALITY`；两款游戏的抽卡记录按列数定清晰度，在 `plugins/skland_ef_theme/gacha.py` 的 `SCALE`
 - `/卫`、`/卫戍榜`、`/卫戍统计`：`plugins/arknights_garrison/render.py`；`/mrfz欧非榜`：`plugins/skland_gacha_rank/arknights.py`；肉鸽：`plugins/arknights_roster/rogue.py`；
   关卡封面：`plugins/endfield_guide/stages.py`
@@ -176,5 +172,8 @@ Python 也只在 3.12 上跑过：`bot.py` 的垃圾回收阈值是按它调的�
 ## 改完以后
 
 先在测试群里把改动涉及的指令真的发一遍，没问题再更新到正式的机器人上。仓库里没有自动检查，改坏了不会有提醒。
+
+测试用另外建的一个机器人：代码装到另一个文件夹，写它自己的 `.env` 和 `.env.prod`，用 PostgreSQL 的再换一个数据库，就和正式的互不相干。
+同一个文件夹里只能开一个。
 
 [返回首页](../README.md)

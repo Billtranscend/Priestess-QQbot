@@ -1,11 +1,10 @@
 # Priestess QQbot
 
-给《明日方舟：终末地》和《明日方舟》玩家群用的 QQ 机器人。它走 QQ 开放平台的官方接口，不用登录 QQ 号，用 [NoneBot2](https://nonebot.dev/)（Python 的聊天机器人框架）写成。
+给《明日方舟：终末地》和《明日方舟》玩家群用的 QQ 机器人，用 Python 写成。它直接用 QQ 开放平台的官方接口，不用登录 QQ 号，也不需要别的机器人框架。
 
-A QQ group bot for Arknights: Endfield and Arknights players, running as a QQ official bot on NoneBot2.
+A QQ group bot for Arknights: Endfield and Arknights players. It talks to the QQ official bot platform directly, in plain Python.
 
 ![Python](https://img.shields.io/badge/python-3.12-blue)
-![NoneBot2](https://img.shields.io/badge/nonebot2-2.5.0-green)
 ![Platform](https://img.shields.io/badge/platform-linux-lightgrey)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-yellow)
 
@@ -125,25 +124,22 @@ A QQ group bot for Arknights: Endfield and Arknights players, running as a QQ of
 
 | 项目 | 用途 | 许可证 |
 |---|---|---|
-| [nonebot/nonebot2](https://github.com/nonebot/nonebot2) | 机器人框架 | MIT |
-| [nonebot/adapter-onebot](https://github.com/nonebot/adapter-onebot) | OneBot v11，还没改写完的插件用它 | MIT |
-| [nonebot/plugin-orm](https://github.com/nonebot/plugin-orm)、[plugin-localstore](https://github.com/nonebot/plugin-localstore) | 数据库、数据目录 | MIT |
 | [he0119/nonebot-plugin-user](https://github.com/he0119/nonebot-plugin-user) | 成员的两张数据表改写自它 | MIT |
 | [SQLAlchemy](https://github.com/sqlalchemy/sqlalchemy)、[Alembic](https://github.com/sqlalchemy/alembic)、[APScheduler](https://github.com/agronholm/apscheduler)、[pydantic](https://github.com/pydantic/pydantic)、[loguru](https://github.com/Delgan/loguru) | 数据库访问和升级、定时任务、核对接口返回的数据、日志 | MIT |
 | [microsoft/playwright-python](https://github.com/microsoft/playwright-python) | 无头浏览器，出图用，读小黑盒的页面也用它 | Apache-2.0 |
 | [python-pillow/Pillow](https://github.com/python-pillow/Pillow) | 图片处理 | MIT-CMU |
 | [pallets/jinja](https://github.com/pallets/jinja) | 图片的模板 | BSD-3-Clause |
-| [encode/httpx](https://github.com/encode/httpx)、[websockets](https://github.com/python-websockets/websockets) | 网络请求，和 QQ 开放平台的连接 | BSD-3-Clause |
+| [encode/httpx](https://github.com/encode/httpx)、[websockets](https://github.com/python-websockets/websockets) | 网络请求，和 QQ 开放平台的长连接 | BSD-3-Clause |
 | [MagicStack/uvloop](https://github.com/MagicStack/uvloop) | 事件循环 | MIT / Apache-2.0 |
 | [mozillazg/python-pinyin](https://github.com/mozillazg/python-pinyin) | 同音字检索 | MIT |
 | [lincolnloop/python-qrcode](https://github.com/lincolnloop/python-qrcode) | 绑定用的二维码 | BSD-3-Clause |
 | [tailwindlabs/tailwindcss](https://github.com/tailwindlabs/tailwindcss) | 角色列表图的样式 | MIT |
 | [jpt/barlow](https://github.com/jpt/barlow) | Barlow Condensed 字体，图上的数字和英文 | SIL OFL 1.1 |
 | [文泉驿正黑](http://wenq.org/) | 图上的中文，部署时另外装 | GPL-2.0，允许嵌入 |
-| [psycopg/psycopg](https://github.com/psycopg/psycopg) | 用 PostgreSQL 时的驱动，另外装 | LGPL-3.0 |
+| [psycopg/psycopg](https://github.com/psycopg/psycopg) | 用 PostgreSQL 时的驱动 | LGPL-3.0 |
 
-也谢谢 [nonebot/adapter-qq](https://github.com/nonebot/adapter-qq)、[nonebot-bison](https://github.com/MountainDash/nonebot-bison)、[nonebot-plugin-htmlrender](https://github.com/kexue-z/nonebot-plugin-htmlrender)、[nonebot-plugin-alconna](https://github.com/nonebot/plugin-alconna)、
-[nonebot-plugin-waiter](https://github.com/RF-Tar-Railt/nonebot-plugin-waiter) 和 [nonebot-plugin-uninfo](https://github.com/RF-Tar-Railt/nonebot-plugin-uninfo)，这个机器人用过它们。
+以前这个机器人跑在 [NoneBot2](https://github.com/nonebot/nonebot2) 上，用过它的 QQ 和 OneBot 适配器、[plugin-orm](https://github.com/nonebot/plugin-orm) 和 [plugin-localstore](https://github.com/nonebot/plugin-localstore)，还有 [nonebot-bison](https://github.com/MountainDash/nonebot-bison)、[nonebot-plugin-htmlrender](https://github.com/kexue-z/nonebot-plugin-htmlrender)、[nonebot-plugin-alconna](https://github.com/nonebot/plugin-alconna)、
+[nonebot-plugin-waiter](https://github.com/RF-Tar-Railt/nonebot-plugin-waiter) 和 [nonebot-plugin-uninfo](https://github.com/RF-Tar-Railt/nonebot-plugin-uninfo)。现在不用了，也谢谢它们。
 
 改写自别人的代码，仓库里的字体、图标和外号表，出处和许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 

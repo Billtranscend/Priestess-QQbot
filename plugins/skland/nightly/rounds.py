@@ -7,9 +7,8 @@ from dataclasses import dataclass, field
 from itertools import batched
 
 from loguru import logger
-from nonebot.exception import MatcherException
 
-from ..errors import says_expired
+from ..errors import NOT_YOURS, says_expired
 from ..pace import Pace, paced_by
 from ..schemas.sign import SignCacheEntry
 from ..services import sign
@@ -108,8 +107,9 @@ async def _sign_batch(
 
 
 def _other_failures(signed: dict[str, list]) -> int:
-    """登录过期以外的失败才重签，也才计入拦截提醒。"""
-    return sum(signing.retryable(entry) for entries in signed.values() for entry in entries)
+    """拦截提醒里还没签上的角色数：登录过期的、森空岛里已经没有了的，和拦截无关，不算。"""
+    return sum(signing.retryable(entry) and NOT_YOURS not in entry["result"]
+               for entries in signed.values() for entry in entries)
 
 
 def _merge_sign_entries(first: list[SignCacheEntry], second: list[SignCacheEntry]) -> list[SignCacheEntry]:
@@ -171,8 +171,6 @@ async def _sign_round(games: tuple[str, ...], tell: bool) -> SignRound:
     again = 0
     try:
         again = await _sign_again(todo, games, batch)
-    except MatcherException:
-        raise
     except Exception as e:  # 重签只是补救：它自己出错时，第一遍签到的结果照样写下去
         logger.warning(f"Nightly sign-in: second pass failed ({type(e).__name__})")
 
@@ -213,8 +211,6 @@ async def _sign_round(games: tuple[str, ...], tell: bool) -> SignRound:
             await notices.tell_notice(notices.EXIT_DOWN.format(n=batch.down), "exit")
         try:
             await notices.tell_own_expiry(own, todo, signed, present)
-        except MatcherException:
-            raise
         except Exception as e:  # 私聊不成不影响签到
             logger.warning(f"Nightly sign-in: the superuser's own expired login not told ({type(e).__name__})")
     return report

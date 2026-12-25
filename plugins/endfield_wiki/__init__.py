@@ -22,31 +22,14 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from loguru import logger
-from nonebot import on_command, on_message
-from nonebot.adapters.onebot.v11 import Message, MessageEvent
-from nonebot.exception import MatcherException
-from nonebot.matcher import Matcher
-from nonebot.params import CommandArg
-from nonebot.permission import SUPERUSER
-from nonebot.plugin import PluginMetadata
-from nonebot.typing import T_State
-
-from plugins import answers, ef_theme, group_notice
-from plugins.shared import first_bot, prepare_text, tell_superusers, write_json
-from plugins.strict_command import strict
-from priestess.app import on_start, scheduler
+from plugins import ef_theme, group_notice
+from plugins.shared import prepare_text, tell_superusers, write_json
+from priestess import Asked, Message, Work, answer, bot, command, finish, logger, on_message
+from priestess.app import in_background, on_start, scheduler
 from priestess.paths import data_dir
 
 from . import changes, data, render
 from .lookup import MAX_NAME, Resolver, Result, normalize
-
-__plugin_meta__ = PluginMetadata(
-    name="Endfield wiki",
-    description="基于 AKEData 的终末地干员、武器、装备套装资料卡，可按昵称查，有新干员或武器时发通知。",
-    usage="/zmd干员 提丰  /提丰专武  /寒夜幽影",
-    type="application",
-)
 
 DATA_DIR = data_dir("endfield_wiki")
 INDEX_FILE = DATA_DIR / "index.json"
@@ -75,11 +58,11 @@ LOOKUP_CANDIDATES = "找到多个结果：{names}\n请输入更完整的名字"
 LOOKUP_NO_SIGNATURE = "{name} 没有专属武器"
 LOOKUP_RECOMMENDED = "，推荐武器：{names}"
 RENDER_FAILED = "资料图生成失败，请稍后再试"
+SYNC_FAILED = "同步失败：{}"
 
 _sync_lock = asyncio.Lock()
 _notice_lock = asyncio.Lock()  # 一轮更新通知要发两三分钟，这期间再同步（例如手动 /资料库更新）不会重发
 _cache: dict = {"mtime": None, "index": None, "key": None, "resolver": None}
-_background: set[asyncio.Task] = set()
 
 
 def _read_json(path: Path, default):
@@ -132,8 +115,6 @@ async def rich_css(index: dict) -> str:
     return _rich_css_cache[key]
 
 
-
-
 async def _cached_image(url: str, name: str) -> str:
     try:
         path = IMAGE_DIR / name
@@ -149,8 +130,6 @@ async def _cached_image(url: str, name: str) -> str:
             tmp.write_bytes(response.content)
             tmp.replace(path)
         return path.as_uri()
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Endfield wiki image unavailable: {type(e).__name__}")
         return ""
@@ -179,21 +158,17 @@ def resolve_query(name: str, operators_only: bool = False) -> tuple[Result, str]
     return result, resolver.labels.get((result.kind, result.id), "")
 
 
-async def _lookup_rule(event: MessageEvent, state: T_State) -> bool:
-    text = event.get_plaintext().strip()
+@on_message(95)  # 排在明日方舟的（94）后面
+def _look(message: Message) -> Work | None:
+    text = message.text
     if not text.startswith("/") or len(text) > 30:
-        return False
+        return None
     # 名字匹配会去掉空格并容许错字，带参数的指令也可能误中。
     if text.split(maxsplit=1)[0][1:] in {ESSENCE_COMMAND, *ESSENCE_ALIASES}:
-        return False
-    loaded = _resolver()
-    if not loaded:
-        return False
-    result = loaded[1].resolve(text[1:])
-    if result is None:
-        return False
-    state["wiki_result"] = result
-    return True
+        return None
+    if (loaded := _resolver()) is None or (result := loaded[1].resolve(text[1:])) is None:
+        return None
+    return send_result(result)
 
 
 def _builds() -> tuple[dict, int]:
@@ -238,42 +213,31 @@ async def _weapon_icon(weapon: dict) -> str:
     return await _cached_image(data.weapon_icon_url(weapon["icon"]), f"wpn_{weapon['icon']}.png")
 
 
-async def _send_page(html: str) -> None:
-    image = await ef_theme.render_page(html, render.WIDTH, template_path=DATA_DIR.as_uri(), cache=True)
-    await answers.send(image)
+async def _draw(html: str) -> bytes:
+    return await ef_theme.render_page(html, render.WIDTH, template_path=DATA_DIR.as_uri(), cache=True)
 
 
-lookup = on_message(rule=_lookup_rule, priority=95, block=True)
-
-
-@lookup.handle()
-async def _handle_lookup(state: T_State) -> None:
-    await send_result(state["wiki_result"], lookup)
-
-
-zmd_operator = on_command("zmd干员", aliases={"ef干员", "终末地干员"}, rule=strict, priority=5, block=True)
-
-
-@zmd_operator.handle()
-async def _handle_zmd(arg: Message = CommandArg()) -> None:
-    name = arg.extract_plain_text().strip()
+@command("zmd干员", "ef干员", "终末地干员")
+async def zmd_operator(asked: Asked) -> None:
+    name = asked.text
     if not name:
-        await zmd_operator.finish(ZMD_USAGE)
+        await finish(ZMD_USAGE)
     found = resolve_query(name)
     if not found:
         if len(name) <= MAX_NAME and _resolver() is None:
-            await zmd_operator.finish(ZMD_NOT_READY)
-        await zmd_operator.finish(ZMD_NOT_FOUND.format(name=re.sub(r"\d{5,}", "<id>", name[:MAX_NAME])))
-    await send_result(found[0], zmd_operator)
+            await finish(ZMD_NOT_READY)
+        await finish(ZMD_NOT_FOUND.format(name=re.sub(r"\d{5,}", "<id>", name[:MAX_NAME])))
+    await send_result(found[0])
 
 
-async def send_result(result: Result, matcher: type[Matcher]) -> None:
-    """直接查名字和指定游戏时共用同一套文字回答和出图处理。"""
+async def send_result(result: Result) -> None:
+    """直接查名字和指定游戏时共用同一套文字回答和出图处理。arknights_wiki 选中终末地的，也由这里回答。"""
     index, _ = _resolver()
     version = index.get("version", "")
 
     if message := _lookup_message(index, result):
-        await matcher.finish(message)
+        await answer(message)
+        return
 
     try:
         render.RICH_CSS = await rich_css(index)
@@ -311,15 +275,12 @@ async def send_result(result: Result, matcher: type[Matcher]) -> None:
             names = {cid: o["name"] for cid, o in index["operators"].items()}
             html = render.operator_html(op, icon, version, sig, builds, min_sample, pieces, dict(zip(ship, ship_srcs)),
                                         team, {c: {"src": s, "name": names.get(c, "")} for c, s in zip(mates, mate_srcs)})
-        await _send_page(html)
-    except MatcherException:
-        raise
+        image = await _draw(html)
     except Exception as e:
         logger.warning(f"Endfield wiki render failed: {type(e).__name__}")
-        await matcher.finish(RENDER_FAILED)
-
-
-essence = on_command(ESSENCE_COMMAND, aliases=ESSENCE_ALIASES, rule=strict, priority=5, block=True)
+        await answer(RENDER_FAILED)
+        return
+    await answer(image)
 
 
 async def _essence_html(index: dict, selected: dict[str, str]) -> str:
@@ -343,46 +304,45 @@ async def _essence_html(index: dict, selected: dict[str, str]) -> str:
     return render.essence_weapon_html(weapon, icon, info["terms"], rows, version, selected[weapon["id"]])
 
 
-@essence.handle()
-async def _handle_essence(arg: Message = CommandArg()) -> None:
-    names = re.findall(r"[^\s，,、]+", arg.extract_plain_text())
+@command(ESSENCE_COMMAND, *ESSENCE_ALIASES)
+async def essence(asked: Asked) -> None:
+    names = re.findall(r"[^\s，,、]+", asked.text)
     if not names:
-        await essence.finish(ESSENCE_USAGE)
+        await finish(ESSENCE_USAGE)
     if len(names) > ESSENCE_MAX:
-        await essence.finish(ESSENCE_TOO_MANY)
+        await finish(ESSENCE_TOO_MANY)
     loaded = _resolver()
     if not loaded or not loaded[0].get("essence"):
-        await essence.finish(ESSENCE_NO_DATA)
+        await finish(ESSENCE_NO_DATA)
     index, resolver = loaded
     selected: dict[str, str] = {}
     for name in names:
         result = resolver.weapon_for(name)
         if not result or (result.kind == "weapon" and result.id not in index["weapons"]):
-            await essence.finish(ESSENCE_NOT_FOUND.format(name=re.sub(r"\d{5,}", "<id>", name)))
+            await finish(ESSENCE_NOT_FOUND.format(name=re.sub(r"\d{5,}", "<id>", name)))
         if message := _lookup_message(index, result):
-            await essence.finish(message)
+            await finish(message)
         if result.id not in index["essence"]["weapons"]:
-            await essence.finish(ESSENCE_NONE.format(name=index["weapons"][result.id]["name"]))
+            await finish(ESSENCE_NONE.format(name=index["weapons"][result.id]["name"]))
         selected[result.id] = result.note or selected.get(result.id, "")
 
     try:
         render.RICH_CSS = await rich_css(index)
-        await _send_page(await _essence_html(index, selected))
-    except MatcherException:
-        raise
+        image = await _draw(await _essence_html(index, selected))
     except Exception as e:
         logger.warning(f"Endfield wiki essence render failed: {type(e).__name__}")
-        await essence.finish(RENDER_FAILED)
+        await finish(RENDER_FAILED)
+    await answer(image)
 
 
 # ── 数据同步和更新通知 ─────────────────────────────────────────────────
 
 
 async def _notify_all_groups(
-    version: dict, previous: str, new_names: dict[str, list[str]], done: list[int] | None = None, saved: Callable[[], None] = lambda: None
+    version: dict, previous: str, new_names: dict[str, list[str]], done: list[str] | None = None, saved: Callable[[], None] = lambda: None
 ) -> bool:
     """新数据一进索引就发送，不管几点（数据都是一大早出来的）。发完了（或者不用发）时返回 True；
-    机器人不在线、群列表读不到、或者有群肯定没发成时返回 False，下一轮同步再给它们发。
+    机器人不在线、或者有群肯定没发成时返回 False，下一轮同步再给它们发。
 
     只在版本新增了干员或武器时才发：只新增套装或关卡，
     或只改了数值和文字的版本，照常收录，但不在群里通知。
@@ -392,20 +352,13 @@ async def _notify_all_groups(
     if not (new_names.get("干员") or new_names.get("武器")):
         logger.info(f"Endfield wiki: {version['id']} adds no operator or weapon, no group notice")
         return True
-    bot = first_bot()
-    if bot is None:
-        logger.warning("Endfield wiki: no bot online, update notice postponed")
+    if not bot.online:
+        logger.warning("Endfield wiki: not connected, update notice postponed")
         return False
     published = version.get("publishedAt", "")[:10]
     message = "\n".join([f"AKEData 终末地解包数据已更新\n{previous} → {version['id']}（{published}）", *changes.notice_lines(new_names)])
-    try:
-        groups = await bot.get_group_list()
-    except Exception as e:
-        logger.warning(f"Endfield wiki: group list not read ({type(e).__name__}), update notice postponed")
-        return False
-    done = [] if done is None else done
     logger.info(f"Endfield wiki update notice started for {version['id']}")
-    outcomes = await group_notice.to_groups([group["group_id"] for group in groups], message, done, saved)
+    outcomes = await group_notice.to_groups(message, [] if done is None else done, saved)
     return not outcomes[group_notice.FAILED]
 
 
@@ -448,7 +401,7 @@ async def _deliver_pending() -> None:
             pending["since"] = time.time()
             _save_done(pending)
         expired = time.time() - pending["since"] > NOTICE_HOURS * 3600
-        if expired and first_bot() is None:
+        if expired and not bot.online:
             return  # 放弃要私聊超级用户：机器人回来后的那一轮再放弃
         if expired:
             logger.warning(f"Endfield wiki: update notice for {pending['version'].get('id')} given up after {NOTICE_HOURS} h, {len(done)} groups done")
@@ -585,24 +538,20 @@ async def _scheduled_sync() -> None:
             await _sync_succeeded()
 
 
+async def _first_sync() -> None:
+    await asyncio.sleep(30)
+    await _scheduled_sync()
+
+
 @on_start
-async def _startup_sync() -> None:
-    async def run() -> None:
-        await asyncio.sleep(30)
-        await _scheduled_sync()
-
-    task = asyncio.get_running_loop().create_task(run())
-    _background.add(task)
-    task.add_done_callback(_background.discard)
+def _startup_sync() -> None:
+    in_background(_first_sync(), "Endfield wiki: the first check")
 
 
-force_sync = on_command("资料库更新", rule=strict, permission=SUPERUSER, priority=5, block=True)
-
-
-@force_sync.handle()
-async def _() -> None:
+@command("资料库更新", owners_only=True)
+async def force_sync() -> None:
     try:
         message = await sync(force=True)
     except Exception as e:
-        message = f"同步失败：{type(e).__name__}"
-    await force_sync.finish(message)
+        message = SYNC_FAILED.format(type(e).__name__)
+    await finish(message)

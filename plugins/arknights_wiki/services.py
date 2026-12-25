@@ -10,14 +10,13 @@ from functools import lru_cache
 from pathlib import Path
 
 import httpx
-from loguru import logger
-from nonebot.exception import MatcherException
 from sqlalchemy import select
 
 from plugins.shared import SSL_CONTEXT, tell_superusers, write_json
 from plugins.skland.model import Character
 from plugins.skland_activity import status
-from priestess.app import on_start, on_stop, scheduler
+from priestess import logger
+from priestess.app import in_background, on_start, on_stop, scheduler
 from priestess.database import get_session
 from priestess.paths import data_dir
 
@@ -52,7 +51,6 @@ MODULE = "uniequip_direction/{icon}.png"
 _last_resolver: lookup.Resolver | None = None
 _sync_lock = asyncio.Lock()
 _stats_lock = asyncio.Lock()
-_background: set[asyncio.Task] = set()
 _failures = {"count": 0, "alerted": False, "building": False}
 
 
@@ -98,8 +96,6 @@ def _warmup() -> dict | None:
         current = index()
         if current is not None:
             resolver()
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Arknights wiki warmup failed: {type(e).__name__}")
     return current
@@ -147,8 +143,6 @@ async def sync(force: bool = False) -> str:
         _failures["building"] = False
         try:
             message = await asyncio.to_thread(_download, force)
-        except MatcherException:
-            raise
         except Exception as e:
             logger.warning(f"Arknights wiki sync failed: {type(e).__name__}")
             await _sync_failed(e)
@@ -186,8 +180,6 @@ async def aggregate() -> None:
                 cutoff = time.time()
                 alive = set(await session.scalars(select(Character.id).where(Character.app_code == "arknights")))
             await asyncio.to_thread(_aggregate, alive, cutoff)
-        except MatcherException:
-            raise
         except Exception as e:
             logger.warning(f"Arknights wiki aggregation failed: {type(e).__name__}")
 
@@ -199,18 +191,17 @@ async def scheduled_sync() -> None:
         await aggregate()
 
 
-@on_start
-async def startup() -> None:
-    async def run() -> None:
-        current = await asyncio.to_thread(_warmup) if INDEX_FILE.exists() else None
-        if not current or current.get("schema") != data.SCHEMA:
-            await scheduled_sync()
-        elif not STATS.exists():
-            await aggregate()
+async def _first_look() -> None:
+    current = await asyncio.to_thread(_warmup) if INDEX_FILE.exists() else None
+    if not current or current.get("schema") != data.SCHEMA:
+        await scheduled_sync()
+    elif not STATS.exists():
+        await aggregate()
 
-    task = asyncio.create_task(run())
-    _background.add(task)
-    task.add_done_callback(_background.discard)
+
+@on_start
+def startup() -> None:
+    in_background(_first_look(), "Arknights wiki: the first check")
 
 
 async def _cached_image(client: httpx.AsyncClient, asset: str) -> str:
@@ -230,8 +221,6 @@ async def _cached_image(client: httpx.AsyncClient, asset: str) -> str:
             tmp.write_bytes(response.content)
             tmp.replace(path)
         return path.as_uri()
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Arknights wiki image unavailable: {type(e).__name__}")
         return ""

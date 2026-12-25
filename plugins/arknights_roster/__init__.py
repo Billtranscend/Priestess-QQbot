@@ -17,46 +17,26 @@ import time
 from datetime import timedelta
 from html import escape
 
-from loguru import logger
-from nonebot import on_command, require
-from nonebot.adapters import Message
-from nonebot.adapters.onebot.v11 import MessageEvent
-from nonebot.exception import MatcherException
-from nonebot.params import CommandArg
-from nonebot.plugin import PluginMetadata
-from nonebot.rule import Rule
-from nonebot.typing import T_State
-
-require("plugins.skland")
-require("nonebot_plugin_orm")
-
-from nonebot_plugin_orm import async_scoped_session
-
-from plugins import answers, ark_theme, ef_theme
+from plugins import ark_theme, ef_theme
 from plugins.ark_tables import OperatorCatalog, OperatorCatalogEntry, gacha_table_data
+from plugins.command_words import CODE_EXPIRED, MENTION_NOT_SEEN, glues, typed_mention
 from plugins.members import MemberId, member_id
 from plugins.open_box import NO_OPERATORS, PAGE, CardRequest, page_of
 from plugins.skland.api import SklandAPI
 from plugins.skland.db_handler import keep_tokens
 from plugins.skland.errors import RequestException, SklandException
 from plugins.skland.model import Character, SkUser
-from plugins.skland.replies import check_user_character, request_failed, rescan_text
+from plugins.skland.replies import check_user_character, refused, request_failed
 from plugins.skland.schemas.account import CRED
 from plugins.skland.schemas.ark_card import ArkCard, AssistChar, Recruit
 from plugins.skland.services.auth import refresh_credentials
-from plugins.strict_command import CODE_EXPIRED, MENTION_NOT_SEEN, command_with_mention, typed_mention
+from priestess import Asked, AsyncSession, answer, command, finish, logger
+from priestess.qq.outbox import NotSent
 
 from . import operators, rogue  # noqa: F401  加载时注册肉鸽战绩的指令
 from .query import OperatorQuery, read_query
 from .roster import OperatorCard, list_operators
 from .tiles import AVATAR_TIMEOUT, PAGE_CSS, WIDTH, _avatar, _img, _rarity, _res, _skill_icon, fill_avatars, foot
-
-__plugin_meta__ = PluginMetadata(
-    name="Arknights roster",
-    description="明日方舟角色卡：账号概况、助战、基建和干员练度",
-    usage="/mrfz开盒 [@用户] [筛选词…] [第N页] [角色序号]",
-    type="application",
-)
 
 CARD_FAILED = "角色卡生成失败，请稍后再试"
 TRAINING_ORDER = "练度高的在前"
@@ -264,41 +244,24 @@ def render(card: ArkCard, catalog: dict[str, OperatorCatalogEntry], cards: list[
     )
 
 
-async def _card_arguments(event: MessageEvent, state: T_State) -> bool:
-    """类似 strict_command，但不带空格的 "/mrfz开盒-r 2" 也算数。"""
-    return command_with_mention(event, state, ("-r", "--role"))
-
-
-open_box = on_command(
-    "mrfz开盒",
-    aliases={"方舟开盒", "明日方舟开盒", "mrfz卡片", "方舟卡片", "明日方舟卡片", "mrfz查询", "方舟查询", "明日方舟查询"},
-    rule=Rule(_card_arguments),
-    priority=5,
-    block=True,
-)
-
-
 @refresh_credentials
 async def _fetch_card(user: SkUser, char: Character) -> ArkCard:
     return await SklandAPI.ark_card(CRED(cred=user.cred, token=user.cred_token), char.uid)
 
 
-async def _load_card(
-    selected: tuple[SkUser, Character], session: async_scoped_session, home: bool, own: bool,
-) -> ArkCard | None:
+async def _load_card(session: AsyncSession, user: SkUser, character: Character, home: bool, own: bool) -> ArkCard:
+    await session.close()  # 问森空岛的时候不占着数据库连接；两个对象已经读出来的照样能用
     try:
-        return await _fetch_card(*selected)
-    except MatcherException:
-        raise
+        return await _fetch_card(user, character)
     except Exception as e:
-        if rescan := rescan_text(e, own=own):
-            await open_box.finish(rescan)
+        if text := await refused(e, user, character, own=own):
+            await finish(text)
         if not home and isinstance(e, SklandException):
-            await answers.send(request_failed(e), at_sender=True)
-            return None
+            await finish(request_failed(e), at_sender=True)
         logger.warning(f"Arknights roster request failed: {type(e).__name__}")
-        await open_box.finish(CARD_FAILED if home else operators.OPERATORS_FAILED)
+        await finish(CARD_FAILED if home else operators.OPERATORS_FAILED)
     finally:
+        session.add(user)  # 途中续期的 token 改在它上面
         await keep_tokens(session, "Arknights roster")
 
 
@@ -310,8 +273,6 @@ async def _prepare_avatars(cards: list[OperatorCard], home_card: ArkCard | None)
             ids.add(secretary.charId)
     try:
         await asyncio.wait_for(fill_avatars(ids), timeout=AVATAR_TIMEOUT)
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Arknights operator avatars unavailable: {type(e).__name__}")
 
@@ -323,7 +284,7 @@ async def _send_page(
         found = list_operators(catalog, card, query)
         if not found:
             message = NO_OPERATORS.format(len(card.chars), query.summary)
-            await answers.finish(message, at_sender=own, reply_to=not own)
+            await finish(message, at_sender=own, reply_to=not own)
         cards, number, total = page_of(found, request.page, operators.OPERATORS_PER_PAGE)
         await _prepare_avatars(cards, card if request.home else None)
         if request.home:
@@ -333,39 +294,37 @@ async def _send_page(
                 card.status.name, query.summary, cards, count=len(found), number=number, total=total,
             )
         image = await ef_theme.render_page(html, WIDTH, height=1, scale=operators.SCALE, quality=operators.QUALITY)
-        await answers.send(image, at_sender=own, reply_to=not own)
-    except MatcherException:
-        raise
+        await answer(image, at_sender=own, reply_to=not own)
     except Exception as e:
+        if isinstance(e, NotSent) and not e.picture:  # 话没送到不算没画成：再说一句也送不到
+            raise
         logger.warning(f"Arknights operator page failed: {type(e).__name__}")
-        message = CARD_FAILED if request.home else operators.OPERATORS_FAILED
-        await answers.send(message, at_sender=own, reply_to=not own)
-        return
+        await finish(CARD_FAILED if request.home else operators.OPERATORS_FAILED, at_sender=own, reply_to=not own)
     await operators.BOX.offer(request, number, total, own)
 
 
-@open_box.handle()
-async def handle_roster(
-    event: MessageEvent, owner: MemberId, session: async_scoped_session, arg: Message = CommandArg(),
-) -> None:
-    request = operators.BOX.request(event.message, arg)
+@command(
+    "mrfz开盒", "方舟开盒", "明日方舟开盒", "mrfz卡片", "方舟卡片", "明日方舟卡片", "mrfz查询", "方舟查询", "明日方舟查询",
+    rule=glues("-r", "--role", mention=True),
+)
+async def show_card(asked: Asked, owner: MemberId, session: AsyncSession) -> None:
+    request = operators.BOX.request(asked)
     if request is None:
-        await answers.finish(CODE_EXPIRED, at_sender=True)
-    if request.platform_id is None and typed_mention(arg):
-        await answers.finish(MENTION_NOT_SEEN, at_sender=True)
+        await finish(CODE_EXPIRED, at_sender=True)
+    if request.person is None and typed_mention(asked):
+        await finish(MENTION_NOT_SEEN, at_sender=True)
     try:
         catalog = gacha_table_data.operator_catalog
         if not catalog.entries:
             catalog = gacha_table_data.load_operator_catalog()
         query = read_query(catalog, request.words)
     except (RequestException, ValueError) as e:
-        await answers.finish(str(e), at_sender=True)
+        await finish(str(e), at_sender=True)
 
-    target = await member_id(request.platform_id) if request.platform_id else owner
+    target = await member_id(request.person) if request.person else owner
     own = target == owner
     selected = await check_user_character(target, owner, session, app_code="arknights", role_index=request.role)
-    if selected is None:
+    if selected is None:  # 原因已经发出
         return
-    card = await _load_card(selected, session, request.home, own)
-    if card is not None:
-        await _send_page(card, catalog, query, request, own)
+    card = await _load_card(session, *selected, request.home, own)
+    await _send_page(card, catalog, query, request, own)

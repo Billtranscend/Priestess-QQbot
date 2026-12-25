@@ -94,7 +94,6 @@ class Message:
     ref: str = field(default="", repr=False)  # 要引用它时用
     said: str = field(default="", repr=False)  # 他打的字，空白规整成一个空格；指令的写法统一之后也不变
     named: bool = False  # 回答里已经点过他的名
-    called: bool = False  # 群里 @ 了我（桥接要告诉还没搬的插件）
 
     def __post_init__(self) -> None:
         self.said = self.said or " ".join(self.text.split())
@@ -256,7 +255,7 @@ def _message(happened: Happened, chat: Chat, sender: Person) -> Message:
     called = bool(mine) or happened.type == "GROUP_AT_MESSAGE_CREATE"
     parts, quoted = _addressed(_parts(str(data.get("content") or ""), listed, mine), _quoted(data), called)
     return Message(Ticket(chat, _needed(data, "id")), sender, parts, _files(data.get("attachments")), quoted,
-                   _moment(data.get("timestamp")), _index(data, "msg_idx"), called=called)
+                   _moment(data.get("timestamp")), _index(data, "msg_idx"))
 
 
 def _parts(content: str, listed: list[dict[str, Any]], mine: set[str]) -> list[str | Person | None]:

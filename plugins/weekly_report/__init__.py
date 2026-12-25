@@ -12,23 +12,10 @@ import contextlib
 from datetime import datetime, timedelta
 from html import escape
 
-from nonebot import require
-from nonebot.plugin import PluginMetadata
-
-require("plugins.endfield_wiki")
-require("plugins.endfield_guide")
-
 from plugins import ef_theme
 from plugins import endfield_guide as guide
 from plugins import endfield_wiki as wiki
 from priestess import Asked, command, finish, logger
-
-__plugin_meta__ = PluginMetadata(
-    name="Weekly tasks",
-    description="两款游戏的本周任务，发指令时生成。",
-    usage="/本周任务",
-    type="application",
-)
 
 CN = guide.CN
 WIDTH = 1000

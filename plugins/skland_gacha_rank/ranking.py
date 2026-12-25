@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -43,7 +43,7 @@ Kept = dict[int, tuple[Signature, Any]]  # 成员（机器人自己的用户 id�
 class Shown:
     """榜上的一个人除了数字以外的部分；每款游戏的 Entry 是它和该游戏 Stat 的组合。"""
 
-    ids: frozenset[str] = frozenset()  # 这个成员在聊天里被认出的那些号码
+    owner: int = 0  # 哪个成员
     name: str = NAMELESS
     local: bool = False  # 是显示榜单的这个群的成员
 
@@ -99,21 +99,16 @@ def luck_text(value: float) -> str:
     return "0.0" if text in ("+0.0", "-0.0") else text.replace("-", "−")
 
 
-def entries_of(stats: dict[int, Any], ids: dict[int, set[str]], roles: dict[int, str], cards: dict[str, str], optout: set[str], entry: type) -> list:
-    """要排名的成员：有数字、仍在绑定、且没有选择退出的所有人。
+def entries_of(stats: dict[int, Any], known: Collection[int], here: dict[int, str], roles: dict[int, str],
+               left: Collection[int | None], entry: type) -> list:
+    """要排名的成员：有数字、现在还是成员、且没有选择退出的所有人。
 
-    ids：每个成员在聊天里被认出的号码；roles：每个成员的游戏角色名；
-    cards：号码 -> 名字，用于显示榜单的这个群的成员（私聊里没有）；entry：这款游戏的 Entry。
+    known：现在的全部成员（封禁的人马上就不是了，保存的数字要过一会儿才没有）；here：本群的成员 -> 他在群里的名字，
+    私聊里没有；roles：每个成员的游戏角色名；left：退出了的成员；entry：这款游戏的 Entry。
     """
-    entries = []
-    for owner, stat in stats.items():
-        known = ids.get(owner)
-        if not known or known & optout or f"o{owner}" in optout:
-            continue
-        here = next((number for number in sorted(known) if number in cards), None)
-        name = (cards[here] if here is not None else "") or (roles.get(owner) or "").strip() or NAMELESS
-        entries.append(entry(**asdict(stat), ids=frozenset(known), name=name, local=here is not None))
-    return entries
+    return [entry(**asdict(stat), owner=owner, name=here.get(owner) or roles.get(owner, "").strip() or NAMELESS,
+                  local=owner in here)
+            for owner, stat in stats.items() if owner in known and owner not in left]
 
 
 # ---------------------------------------------------------------- 所有人的数字，在指令之间保存

@@ -79,7 +79,7 @@ async def run(jobs: Iterable[tuple[Path, str]], fetch: Fetch, workers: int) -> i
             for _ in range(min(workers, WORKERS)):
                 group.create_task(worker())
     except ExceptionGroup as errors:
-        # 退出客户端之前等同批任务停下，调用方仍接到原来的异常（包括 NoneBot 流程异常）。
+        # 退出客户端之前等同批任务停下，调用方仍接到原来的异常。
         raise errors.exceptions[0] from None
     return count
 

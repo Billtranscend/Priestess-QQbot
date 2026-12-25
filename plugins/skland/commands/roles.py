@@ -5,27 +5,22 @@
 
 from __future__ import annotations
 
-from loguru import logger
-from nonebot import on_command
-from nonebot.adapters import Message
-from nonebot.params import CommandArg, RawCommand
-from nonebot.permission import SUPERUSER
-from nonebot_plugin_orm import async_scoped_session
-
-from plugins import answers, skland_exits as exits, skland_roles
+from plugins import skland_exits as exits
+from plugins import skland_roles
+from plugins.command_words import alone
 from plugins.members import MemberId
-from plugins.quick_buttons import Button, Rows, plain, rows_fit, rows_of, send_buttons
-from plugins.strict_command import alone
+from priestess import Asked, AsyncSession, answer, command, escaped, finish, logger, send_buttons
+from priestess.buttons import Button, Rows, rows_fit, rows_of
 from priestess.database import get_session
 
 from ..db_handler import get_accounts, get_default_character, get_user_characters, select_all_accounts
 from ..errors import AccountOperationInProgress
 from ..model import Character
-from ..replies import BUSY, NO_SUCH_ROLE, NOT_BOUND, SHORT_NAMES, SWITCHES, send_roles
+from ..replies import BUSY, CANCELLED, DROPPED, NO_SUCH_ROLE, RESCAN, SHORT_NAMES, SWITCHES, not_bound, send_roles
 from ..services.accounts import GAME_NAMES, managing, sync_account
 
 UPDATED = "角色更新完成\n成功: {}, 失败: {}"
-DEFAULTS_LOST = "\n以下游戏的默认角色已失效，请重新选择：{}"
+NOT_LISTED = f"森空岛这次没有列出你的{{}}角色，我先留着。{CANCELLED}"
 ALL_UPDATED = "全体角色更新完成\n成功: {}, 失败: {}"
 SWITCHED = "默认角色已切换为：{} / {} / {}"
 SWITCH_USAGE = "请在指令后面空一格写上角色序号，例如 {} 2。序号在 /skl角色 的卡片上，每个角色前面的数字就是"
@@ -49,7 +44,7 @@ Offers = dict[str, list[Role]]  # 每款游戏里可以换过去的角色
 
 # ── 切换按钮 ───────────────────────────────────────────────────
 
-async def switchable(owner_id: int, session: async_scoped_session) -> Offers:
+async def switchable(owner_id: int, session: AsyncSession) -> Offers:
     """成员有多个角色的每款游戏：默认角色以外的角色。"""
     offers = {}
     for game in SWITCHES:
@@ -87,46 +82,50 @@ async def _explain(game: str, text: str, offers: Offers) -> None:
     """切换做不了时的说明，下面挂上另一款游戏可以换的角色。"""
     rows = [row for other, roles in offers.items() if other != game for row in rows_fit(role_choices(other, roles))]
     # 无文字兜底：说明里已经写了要发的指令，按钮发不出时在这里带 @ 发一遍
-    if not await send_buttons(plain(text), [*rows, [UPDATE]]):
-        await answers.send(text, at_sender=True)
+    if not await send_buttons(escaped(text), [*rows, [UPDATE]]):
+        await answer(text, at_sender=True)
 
 
 # ── 看和更新 ───────────────────────────────────────────────────
 
-show = on_command("skl角色", aliases={"森空岛角色", "skd角色"}, rule=alone, priority=5, block=True)
-update = on_command(
-    "skl角色更新", aliases={"森空岛角色更新", "skd角色更新", "角色更新"}, rule=alone, priority=5, block=True)
-update_all = on_command(
-    "skl全体角色更新", aliases={"森空岛全体角色更新", "skd全体角色更新", "全体角色更新"},
-    rule=alone, permission=SUPERUSER, priority=5, block=True)
-
-
-@show.handle()
-async def _(owner_id: MemberId, session: async_scoped_session) -> None:
+@command("skl角色", "森空岛角色", "skd角色", rule=alone)
+async def show(owner_id: MemberId, session: AsyncSession) -> None:
     if await send_roles(owner_id, session) and (offer := role_offer(await switchable(owner_id, session))):
         await send_buttons(*offer)  # 无文字兜底：图上已有结果，图后再跟一条文字会刷屏
 
 
-@update.handle()
-async def _(owner_id: MemberId, session: async_scoped_session) -> None:
+@command("skl角色更新", "森空岛角色更新", "skd角色更新", "角色更新", rule=alone)
+async def update(owner_id: MemberId, session: AsyncSession) -> None:
     account_ids = [account.id for account in await get_accounts(owner_id, session)]
     await session.rollback()
     if not account_ids:
-        await update.finish(NOT_BOUND, at_sender=True)
+        await finish(await not_bound(owner_id), at_sender=True)
+    expired: list[int] = []
     try:
         with managing(owner_id):
-            updated = [await sync_account(account_id) for account_id in account_ids]
+            updated = [await sync_account(account_id, expired) for account_id in account_ids]
     except AccountOperationInProgress:
-        await update.finish(BUSY, at_sender=True)
-    done = [lost for lost in updated if lost is not None]
+        await finish(BUSY, at_sender=True)
+    done = [account for account in updated if account is not None]
+    if lost := set().union(*(account.lost for account in done)):
+        await skland_roles.restore_defaults(owner_id, "Skland roles")
     text = UPDATED.format(len(done), len(updated) - len(done))
-    if lost := set().union(*done):
-        text += DEFAULTS_LOST.format("、".join(GAME_NAMES[game] for game in sorted(lost)))
-    await send_roles(owner_id, session, text)
+    if expired:
+        text += "\n" + RESCAN
+    if any(account.dropped for account in done):
+        text += "\n" + DROPPED
+    listed = set().union(*(account.listed for account in done))  # 别的登录下还有的，图上看得到，不说
+    for game in sorted(set().union(*(account.missing for account in done)) - listed):
+        text += "\n" + NOT_LISTED.format(SHORT_NAMES[game])
+    if not await send_roles(owner_id, session, text):
+        return
+    offers = await switchable(owner_id, session) if lost else {}
+    if offer := role_offer({game: roles for game, roles in offers.items() if game in lost}):
+        await send_buttons(*offer)  # 无文字兜底：默认角色已经补了一个，图上看得到，想换别的才点
 
 
-@update_all.handle()
-async def _(session: async_scoped_session) -> None:
+@command("skl全体角色更新", "森空岛全体角色更新", "skd全体角色更新", "全体角色更新", rule=alone, owners_only=True)
+async def update_all(session: AsyncSession) -> None:
     accounts = [(account.owner_id, account.id) for account in await select_all_accounts(session)]
     await session.rollback()
     exits.send_from(None, paced=True)
@@ -137,16 +136,15 @@ async def _(session: async_scoped_session) -> None:
                 done += await sync_account(account_id) is not None
         except AccountOperationInProgress:
             continue
-    await update_all.finish(ALL_UPDATED.format(done, len(accounts) - done), at_sender=True)
+    if await skland_roles.ensure_defaults(session):
+        await session.commit()
+    await finish(ALL_UPDATED.format(done, len(accounts) - done), at_sender=True)
 
 
 # ── 换默认角色 ─────────────────────────────────────────────────
 
-switch = on_command(
-    "skl切换终末地角色",
-    aliases={f"{who}切换{game}角色" for who in ("", "skl", "skd", "森空岛")
-             for game in ("终末地", "zmd", "ef", "明日方舟", "方舟", "mrfz")},
-    priority=5, block=True)
+SPELLINGS = [f"{who}切换{game}角色" for who in ("skl", "skd", "森空岛", "")
+             for game in ("终末地", "zmd", "ef", "明日方舟", "方舟", "mrfz")]
 
 
 def _other(game: str) -> str:
@@ -179,21 +177,18 @@ def number_explained(game: str, number: int, accounts: int, roles: list[Characte
     return text + _elsewhere(game)
 
 
-@switch.handle()
-async def _(
-    owner_id: MemberId, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
-) -> None:
-    game = "arknights" if "方舟" in raw or "mrfz" in raw else "endfield"
-    asked = arg.extract_plain_text().strip()
-    number = int(asked) if asked.isdecimal() else None
-    if asked and number is None:
-        await switch.finish(SWITCH_USAGE.format(SWITCHES[game]), at_sender=True)
+@command(*SPELLINGS, rule=lambda asked: True)  # 后面写什么都收：序号可以紧贴着，写了别的就告诉他怎么写
+async def switch(asked: Asked, owner_id: MemberId, session: AsyncSession) -> None:
+    game = "arknights" if "方舟" in asked.typed or "mrfz" in asked.typed else "endfield"
+    number = int(asked.text) if asked.text.isdecimal() else None
+    if asked.text and number is None:
+        await finish(SWITCH_USAGE.format(SWITCHES[game]), at_sender=True)
 
     roles = await get_user_characters(owner_id, game, session)
     accounts = len(await get_accounts(owner_id, session))
     if not accounts:
         await session.rollback()
-        await switch.finish(NOT_BOUND, at_sender=True)
+        await finish(await not_bound(owner_id), at_sender=True)
     offers = await switchable(owner_id, session)
     current = await get_default_character(owner_id, game, session)
     if number is None and current is None and len(roles) == 1:
@@ -214,7 +209,7 @@ async def _(
 
 
 async def _switch(
-    owner_id: int, game: str, picked: Character | None, in_use: bool, session: async_scoped_session,
+    owner_id: int, game: str, picked: Character | None, in_use: bool, session: AsyncSession,
 ) -> None:
     if picked is None:
         await session.rollback()
@@ -222,7 +217,7 @@ async def _switch(
         return
     if in_use:
         await session.rollback()
-        await switch.finish(CURRENT, at_sender=True)
+        await finish(CURRENT, at_sender=True)
     text = SWITCHED.format(GAME_NAMES[game], picked.nickname, picked.server_name)
     role_id = picked.id
     await session.rollback()
@@ -230,7 +225,7 @@ async def _switch(
         async with get_session() as own:
             switched = await skland_roles.switch_default(own, owner_id, role_id, game)
     except AccountOperationInProgress:
-        await switch.finish(BUSY, at_sender=True)
+        await finish(BUSY, at_sender=True)
     if not switched:
         logger.info("Skland default role not switched: the roles changed meanwhile")
     await send_roles(owner_id, session, text if switched else CHANGED)

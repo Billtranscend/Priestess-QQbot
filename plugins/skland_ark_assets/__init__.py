@@ -15,9 +15,6 @@ from urllib.parse import quote
 
 import httpx
 from loguru import logger
-from nonebot import require
-
-require("plugins.skland")
 
 from plugins import ark_images
 from plugins.ark_tables import gacha_table_data

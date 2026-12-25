@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from itertools import batched
 
 from loguru import logger
-from nonebot.exception import MatcherException
 from sqlalchemy import bindparam, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
@@ -99,8 +98,6 @@ async def read_accounts(
     """只在出队前读这一批，预刷新不读角色和授权用的 access_token。"""
     try:
         return await once_reachable(lambda: _select_accounts(wanted, games))
-    except MatcherException:
-        raise
     except Exception as e:
         # 单个账号读不出来时拆开重读。连接或数据库出错时拆批只会增加负担，留给补签处理。
         if len(wanted) == 1 or isinstance(e, (DBAPIError, PoolTimeout, OSError)):
@@ -135,8 +132,6 @@ async def _save_tokens(session: AsyncSession, label: str, change: dict[str, str 
                 raise StaleDataError
         await session.commit()
         return True
-    except MatcherException:
-        raise
     except Exception as e:
         await session.rollback()
         logger.warning(f"{label}: refreshed tokens of one account not saved ({type(e).__name__})")

@@ -12,31 +12,16 @@ from __future__ import annotations
 
 import asyncio
 
-from loguru import logger
-from nonebot import on_command, require
-from nonebot.exception import MatcherException
-from nonebot.permission import SUPERUSER
-from nonebot.plugin import PluginMetadata
+from plugins import skland_ef_pools
+from plugins.ark_tables import gacha_table_data
+from plugins.command_words import alone
+from plugins.skland.errors import RequestException
+from plugins.skland_pools import ef_gacha_pool_data
+from priestess import command, finish, logger
+from priestess.app import in_background, on_start, scheduler
 
-require("plugins.skland")
-require("plugins.skland_ef_pools")
-
-from plugins import skland_ef_pools  # noqa: E402
-from plugins.ark_tables import gacha_table_data  # noqa: E402
-from plugins.skland.errors import RequestException  # noqa: E402
-from plugins.skland_pools import ef_gacha_pool_data  # noqa: E402
-from plugins.strict_command import alone  # noqa: E402
-from priestess.app import in_background, on_start, scheduler  # noqa: E402
-
-from . import ark_data, pictures  # noqa: E402
-from .download import open_client  # noqa: E402
-
-__plugin_meta__ = PluginMetadata(
-    name="Skland resource resilience",
-    description="游戏数据和图片资源：启动时先用本地的，之后在后台检查更新。",
-    usage="超级用户：/资源更新 立即检查游戏数据。",
-    type="application",
-)
+from . import ark_data, pictures
+from .download import open_client
 
 ARK_UPDATED = "明日方舟数据资源更新成功，版本: {}"
 ARK_CURRENT = "明日方舟数据资源已是最新"
@@ -79,8 +64,6 @@ async def check_data(refresh_profiles: bool = True) -> None:
     """后台和定时的数据检查：出错只记日志。"""
     try:
         await update_data(refresh_profiles=refresh_profiles)
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Skland data check failed: {type(e).__name__}")
 
@@ -101,8 +84,6 @@ async def check_images(repair: bool = False) -> None:
         try:
             async with asyncio.timeout(ROUND_SECONDS), open_client() as client:
                 await pictures.Round(client).run(repair)
-        except MatcherException:
-            raise
         except Exception as e:  # 后台任务和定时任务的异常没人接
             reason = str(e) if isinstance(e, RequestException) else type(e).__name__
             logger.warning(f"Skland image resource check failed: {reason}")
@@ -128,12 +109,9 @@ async def _check_after_startup(data: bool) -> None:
     await check_images()
 
 
-update_command = on_command("资源更新", rule=alone, permission=SUPERUSER, priority=5, block=True)
-
-
-@update_command.handle()
-async def _() -> None:
-    await update_command.finish("\n".join(await update_data()))
+@command("资源更新", rule=alone, owners_only=True)
+async def update_now() -> None:
+    await finish("\n".join(await update_data()))
 
 
 scheduler.add_job(check_data, "cron", hour=9, timezone="Asia/Shanghai", id="skland_game_data", misfire_grace_time=3600,

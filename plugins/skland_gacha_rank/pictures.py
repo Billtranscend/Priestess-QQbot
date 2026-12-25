@@ -39,17 +39,17 @@ def _name(entry) -> str:
     return f"<div><em>{escape(entry.name)}</em>{HERE if entry.local else ''}</div>"
 
 
-def _rows(board: Board, entries: list, luck: Luck, requester: str) -> str:
+def _rows(board: Board, entries: list, luck: Luck, requester: int | None) -> str:
     """按显示的顺序；每张表从 1 数起。"""
     return "".join(
-        f'<tr class="{"me" if requester in e.ids else ""}"><td class="rk"><span>{shown}</span></td><td class="nm">{_name(e)}</td>'
+        f'<tr class="{"me" if e.owner == requester else ""}"><td class="rk"><span>{shown}</span></td><td class="nm">{_name(e)}</td>'
         f'<td class="val"><b>{board.avg(e):.1f}</b><small>抽</small></td>'
         f'<td class="cnt"><b>{board.count(e)}</b> {board.measure} UP<small>欧气 {luck_text(luck.of(board.avg(e), board.count(e)))}</small></td></tr>'
         for shown, e in enumerate(entries, 1)
     )
 
 
-def _tables(look: Look, board: Board, ranked: list, requester: str) -> str:
+def _tables(look: Look, board: Board, ranked: list, requester: int | None) -> str:
     """某个榜最欧的十人和最非的十人，并排显示；上榜不到二十人时两张表各列一半，同一个人不会两边都有。"""
 
     luck = board.luck(ranked)
@@ -65,12 +65,12 @@ def _tables(look: Look, board: Board, ranked: list, requester: str) -> str:
     return f'<div class="pair">{table("欧皇榜", "lucky", lucky)}{table("非酋榜", "unlucky", unlucky)}</div>'
 
 
-def _mine(board: Board, ranked: list, entries: list, requester: str) -> str:
+def _mine(board: Board, ranked: list, entries: list, requester: int | None) -> str:
     """一行字，写出查询者在某个榜上的名次；没有保存的记录时为空。"""
-    if not any(requester in e.ids for e in entries):
+    if not any(e.owner == requester for e in entries):
         return ""
     label = f"你的{board.pool}排名："
-    pos = next((i for i, e in enumerate(ranked, 1) if requester in e.ids), None)
+    pos = next((i for i, e in enumerate(ranked, 1) if e.owner == requester), None)
     if pos is None:
         return f"<div>{label}<em>UP 不足 {MIN_UP} {board.measure}，暂未上榜</em></div>"
     me = ranked[pos - 1]
@@ -150,7 +150,7 @@ def _page(game: Game, code: str, title: str, subtitle: str, body: str, note: str
     )
 
 
-def render_overview(game: Game, entries: list, requester: str) -> str | None:
+def render_overview(game: Game, entries: list, requester: int | None) -> str | None:
     """这款游戏的每个榜，各列前十和后十；主榜上一个能排名的人都没有时为 None。"""
     boards = [(b, ranked) for b in game.boards if (ranked := b.ranked(entries))]
     if not boards or boards[0][0] is not game.boards[0]:
@@ -175,7 +175,7 @@ def render_overview(game: Game, entries: list, requester: str) -> str | None:
     )
 
 
-def render_board(game: Game, board: Board, entries: list, requester: str) -> str | None:
+def render_board(game: Game, board: Board, entries: list, requester: int | None) -> str | None:
     """一个榜：榜上所有人，或者超过 FULL_ENDS 两倍时只列两端；榜上没人能排名时为 None。"""
     ranked = board.ranked(entries)
     if not ranked:
@@ -187,7 +187,7 @@ def render_board(game: Game, board: Board, entries: list, requester: str) -> str
         """part：（在整个榜上的名次，成员）。from_worst：非酋那一段，从最非的数起，第 1 就是最非的。"""
         shown = list(enumerate((e for _, e in part[::-1]), 1)) if from_worst else part
         cells = "".join(
-            f'<span class="{"me" if requester in e.ids else "top" if n <= 3 else ""}"><i>{n}</i><em>{escape(e.name)}</em>{HERE if e.local else ""}'
+            f'<span class="{"me" if e.owner == requester else "top" if n <= 3 else ""}"><i>{n}</i><em>{escape(e.name)}</em>{HERE if e.local else ""}'
             f"<u>{board.count(e)} {board.measure}</u><b>{board.avg(e):.1f}</b><q>{luck_text(luck.of(board.avg(e), board.count(e)))}</q></span>"
             for n, e in shown
         )

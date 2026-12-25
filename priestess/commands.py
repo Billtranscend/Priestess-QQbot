@@ -126,7 +126,6 @@ _listeners: list[tuple[int, Take]] = []
 _told: dict[type, list[Function]] = defaultdict(list)
 _providers: dict[Any, Callable[[Asked], Awaitable[Any]]] = {}
 before: list[Callable[[str, Message], None]] = []  # 每次办之前叫一声（插件，消息）；出错不挡
-registered: list[Callable[[tuple[str, ...], int, Take], None]] = []  # 每登记一个就告诉它（写法，次序，认消息的）
 
 
 def command(name: str, *aliases: str, rule: Rule = ends_cleanly, owners_only: bool = False,
@@ -137,8 +136,6 @@ def command(name: str, *aliases: str, rule: Rule = ends_cleanly, owners_only: bo
         for word in mine.names:
             if commands.setdefault(word, mine) is not mine:
                 raise ValueError(f"/{word} belongs to {commands[word].function.__module__} already")
-        for tell in registered:
-            tell(mine.names, COMMAND_ORDER, mine.take)
         return function
 
     return register
@@ -152,8 +149,6 @@ def on_message(order: int) -> Callable[[Look], Look]:
 
         _listeners.append((order, take))
         _listeners.sort(key=itemgetter(0))
-        for tell in registered:
-            tell((), order, take)
         return look
 
     return register

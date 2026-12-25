@@ -1,35 +1,38 @@
-"""一次体检：几个 worker 把每个账号检查一遍，最后处理 14 天规则、默认角色、备份和排着的抽卡同步。同一时间只跑一次。"""
+"""一次体检：几个 worker 把要查的账号检查一遍，最后处理 14 天规则、默认角色、备份和排着的抽卡同步。同一时间只跑一次。"""
 
 from __future__ import annotations
 
 import asyncio
 import time
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from loguru import logger
-from nonebot_plugin_orm import get_scoped_session
-from sqlalchemy import select
+from sqlalchemy import and_, select
 
 from plugins import skland_away, skland_roles
+from plugins import skland_exits as exits
 from plugins.skland.model import Character, SkUser
+from plugins.skland.services.sign import BEIJING
+from plugins.skland_auto_gacha.core import weekly_turn
 from priestess.database import get_session
 
 from . import inactive, one_account, probing, removing, strikes
 
-WORKERS = 5  # 同时检查的账号数
+WORKERS = 5  # 每个出口同时检查的账号数；问森空岛的速度由 skland_exits 封顶
 lock = asyncio.Lock()
 
 
-async def run(apply: bool, unlimited: bool = False) -> dict:
+async def run(apply: bool, unlimited: bool = False, *, everyone: bool = True) -> dict:
     """检查每个账号；`apply` 为真时，还会重新同步角色并移除失效的东西。`unlimited` 为真时不设每种原因的上限。
+    `everyone` 为假（每天的定时任务）时只细查 _due_today 说的那些，别的昨晚都签上了。
 
     开始记一行 started，结束记结果（"{'apply': …"）或 failed：deploy/restart_when_idle.py 看到开始了没结束就不重启。
     """
     async with lock:
         logger.info(f"Skland health check: started ({'clean-up' if apply else 'preview'})")
         try:
-            result = await _check_all(apply, unlimited)
+            result = await _check_all(apply, unlimited, everyone)
         except Exception as e:
             logger.warning(f"Skland health check: failed ({removing.why(e)})")
             raise
@@ -37,19 +40,32 @@ async def run(apply: bool, unlimited: bool = False) -> dict:
         return result
 
 
-async def _check_all(apply: bool, unlimited: bool = False) -> dict:
+def _due_today(roles: dict[int, list[int | None]], today: date) -> list[int]:
+    """今天要细查的账号（roles：每个账号的角色，数据库 id）。
+
+    昨晚每个角色都签上了的，登录和角色就都是好的，不用天天问；只有角色列表（有没有新角色、改没改名）和 14 天规则要看，
+    每人一周一次，按账号编号摊到每一天。没签上的、签完以后才绑的、疑似已离开而没替他签的，每天都查；
+    昨晚签到没跑成时就是所有人。
+    """
+    return [account for account, mine in roles.items() if weekly_turn(account, today) or not probing.signed.issuperset(mine)]
+
+
+async def _check_all(apply: bool, unlimited: bool, everyone: bool) -> dict:
     """run 的正文：检查一遍，返回结果。"""
     stats, reasons, export = Counter(), Counter(), Counter()  # export：备份了每张表多少行
     removing.export_path = removing.BACKUP_DIR / f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.jsonl" if apply else None
     strikes.suspects.clear()
     strikes.suspects.update(strikes.load())
     probing.list_errors.clear()
+    probing.signed = await asyncio.to_thread(probing.signed_lately, time.time())
+    exits.send_from(None, paced=True)  # 收尾时再问的几个账号走默认出口
+    addresses, _ = await exits.live()
     inactive.candidates.clear()
     inactive.superusers.clear()
     touched: set[int] = set()  # 失去了账号或角色的所有者
     removed_owners: list[int] = []  # 其中一个账号都不剩的
     started = time.time()
-    session = get_scoped_session()
+    session = get_session()
     try:
         away = await skland_away.away_owners(session)
         if away is None:
@@ -57,10 +73,17 @@ async def _check_all(apply: bool, unlimited: bool = False) -> dict:
         inactive.superusers.update(await skland_away.superuser_owners(session))
         now = time.time()
         away = away or {}
-        account_ids = list((await session.scalars(select(SkUser.id))).all())
-        size = {"accounts": len(account_ids),
-                "roles": len((await session.scalars(select(Character.id).join(SkUser, Character.account_id == SkUser.id)
-                                                    .where(Character.app_code.in_(probing.CHECKED_APPS)))).all())}
+        usable = and_(Character.account_id == SkUser.id, Character.app_code.in_(probing.CHECKED_APPS), Character.role_id != "")
+        roles: dict[int, list[int | None]] = {}  # 一个角色都没有的账号是 [None]
+        for account_id, role_id in await session.execute(select(SkUser.id, Character.id).outerjoin(Character, usable)):
+            roles.setdefault(account_id, []).append(role_id)
+        for account_id, mine in roles.items():  # 昨晚签上了的，登录和这个角色都是好的：被拒的从头算
+            if good := probing.signed.intersection(mine):
+                for key in (f"account:{account_id}", *(f"role:{role}" for role in good)):
+                    strikes.suspects.pop(key, None)
+        account_ids = list(roles) if everyone else _due_today(roles, datetime.now(BEIJING).date())
+        stats["signed_in"] = len(roles) - len(account_ids)
+        size = {"accounts": len(roles), "roles": sum(role is not None for mine in roles.values() for role in mine)}
         removing.taken.clear()
         removing.limits.clear()
         if not unlimited:
@@ -69,7 +92,8 @@ async def _check_all(apply: bool, unlimited: bool = False) -> dict:
         for account_id in account_ids:
             queue.put_nowait(account_id)
 
-        async def worker() -> None:
+        async def worker(address: str | None) -> None:
+            exits.send_from(address, paced=True)
             while not queue.empty():
                 account_id = queue.get_nowait()
                 try:
@@ -81,7 +105,8 @@ async def _check_all(apply: bool, unlimited: bool = False) -> dict:
                     logger.warning(f"Skland health check: account skipped after {removing.why(e)}")
                 await asyncio.sleep(probing.GAP)
 
-        await asyncio.gather(*(worker() for _ in range(min(WORKERS, len(account_ids)) or 1)))
+        per_exit = min(WORKERS, len(account_ids)) or 1
+        await asyncio.gather(*(worker(address) for address in addresses for _ in range(per_exit)))
         await inactive.settle(apply, stats, touched)
         if probing.list_errors:
             logger.info(f"Skland health check: binding lists not understood: {dict(probing.list_errors)}")

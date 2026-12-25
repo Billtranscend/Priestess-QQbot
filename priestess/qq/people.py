@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
 SELF = "@self"  # 群成员里我自己的那一行，记着我在那个群的身份
 
-# 表不能改样子：退回上一个版本时，它还要打得开同一个文件。uid、gid 是桥接发的旧编号，linked 说它是不是真的 QQ 号、群号，
-# 这里都不看（见 _add）；active 也只是还占着位置：离开的群删掉记录，记着的都是我在的。
+# 表不能改样子：退回上一个版本时，它还要打得开同一个文件。uid、gid 是早先发的编号，只有 person_of、group_of 看；linked 说它是不是
+# 真的 QQ 号、群号，没有用了；active 和 unlisted 也只是还占着位置：离开的群删掉记录，记着的都是我在的。
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     openid TEXT PRIMARY KEY,
@@ -67,6 +67,9 @@ CREATE TABLE IF NOT EXISTS unlisted (
 CREATE INDEX IF NOT EXISTS members_by_openid ON members (openid);
 """
 
+FIRST = {"uid": 10_000_000_000, "gid": 10_000_000_000}  # 桥接编的都在这以下
+GONE = "{file} is missing or empty, but it was in use before. Not starting: restore it from a backup; delete {used} only to start over"
+
 # 两条规矩，几处查询共用（members 写作 m，users 写作 u）：没有退群记录的，还在那个群里；称呼一个人，先用他在群里的名片
 _STILL_IN = "NOT EXISTS (SELECT 1 FROM departed d WHERE d.group_openid = m.group_openid AND d.openid = m.openid)"
 _NAME = "COALESCE(NULLIF(m.nickname, ''), u.nickname, '')"
@@ -91,28 +94,34 @@ class Member:
 
 
 class People:
-    """整个机器人只开一个。桥接还在时，它的 IdMap（plugins/official_bridge/idmap.py）就是这一个。"""
+    """整个机器人只开一个。"""
 
-    # 秒：已经记着的成员再发言时，last_seen 最多隔这么久重写一次（看它的有桥接的成员信息、last_present 和进群时改不改身份）
+    # 秒：已经记着的成员再发言时，last_seen 最多隔这么久重写一次（看它的有 last_present 和进群时改不改身份）
     seen_every = 600.0
 
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        used = path.with_name(f"{path.name}.used")  # 用过的记号：库没了的话，谁还在哪个群就都不知道了，大家都会像是走了
+        if used.exists() and not (path.is_file() and path.stat().st_size):
+            raise RuntimeError(GONE.format(file=path.name, used=used.name))
         self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
+        if used.exists() and not self._db.execute("SELECT 1 FROM sqlite_master WHERE name = 'users'").fetchone():
+            raise RuntimeError(GONE.format(file=path.name, used=used.name))  # 机器人没停就复制的，表还在旁边的 -wal 里
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(_SCHEMA)
         if "muted_at" not in {row["name"] for row in self._db.execute("PRAGMA table_info(groups)")}:
             self._db.execute("ALTER TABLE groups ADD COLUMN muted_at REAL NOT NULL DEFAULT 0")
         # 很早的版本把离开的群标成停用，记录留着。重新算上，每天查群时平台说没有了再清
         self._db.execute("UPDATE groups SET active = 1 WHERE active = 0")
+        used.touch()
 
     def close(self) -> None:
         self._db.close()
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
-        """里面的多次写入合成一次提交（一次写盘）。里面不能再调用自己开事务的方法（mark_absent、forget_group）。"""
+        """里面的多次写入合成一次提交（一次写盘）。里面不能再调用自己开事务的 forget_group。"""
         self._db.execute("BEGIN IMMEDIATE")
         try:
             yield
@@ -145,11 +154,9 @@ class People:
         self._db.execute(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({marks})", tuple(values.values()))
 
     def _number(self, table: str, column: str) -> int:
-        """新的一行填什么编号。桥接在的时候由它发：IdMap 改写这个方法。
-
-        单独用时比表里最大的多一：不必另外记什么，不空也不重；万一退回还有桥接的版本，接着它发过的往下数的号它也能用。
-        """
-        return self._db.execute(f"SELECT COALESCE(MAX({column}), 0) + 1 FROM {table}").fetchone()[0]
+        """新的一行填什么编号：不空、不重，也不是哪个号码从前给过谁的，绑定表和封禁名单里可能还写着那一个。"""
+        largest = self._db.execute(f"SELECT MAX({column}) FROM {table}").fetchone()[0]
+        return max(largest or 0, FIRST[column]) + 1
 
     # ── 人 ─────────────────────────────────────────────────────
 
@@ -165,9 +172,9 @@ class People:
             # 只是名字变了不算露面：被 @、名单、引用里都会带来新名字，updated_at 是 last_present 的一项
             self._db.execute("UPDATE users SET nickname = ? WHERE openid = ?", (name, person))
 
-    def friends(self) -> list[sqlite3.Row]:
-        """我的好友，整行（桥接用）。"""
-        return self._db.execute("SELECT * FROM users WHERE friend = 1").fetchall()
+    def nameless_friends(self) -> list[str]:
+        """不知道叫什么的好友。"""
+        return [person for (person,) in self._db.execute("SELECT openid FROM users WHERE friend = 1 AND nickname = ''")]
 
     def is_friend(self, person: str) -> bool:
         row = self._db.execute("SELECT friend FROM users WHERE openid = ?", (person,)).fetchone()
@@ -200,7 +207,23 @@ class People:
             "UNION SELECT openid FROM members WHERE nickname = :name AND openid != :me", {"name": name, "me": SELF})
         return {person for (person,) in rows}
 
+    def person_of(self, number: int | str) -> str | None:
+        """早先按号码记的东西（封禁名单、绑定表里的旧行）里，这个号码是谁；不认识的、写错了不是号码的是 None。"""
+        return self._numbered("SELECT openid FROM users WHERE uid = ?", number)
+
+    def _numbered(self, query: str, number: int | str) -> str | None:
+        try:
+            value = int(number)
+        except ValueError:
+            return None
+        row = self._db.execute(query, (value,)).fetchone() if value < 2 ** 63 else None  # 再大的查不了，也不是谁的
+        return row["openid"] if row else None
+
     # ── 群 ─────────────────────────────────────────────────────
+
+    def group_of(self, number: int | str) -> str | None:
+        """早先按群号记的东西里，这个号码是哪个群；我不在的是 None。"""
+        return self._numbered("SELECT openid FROM groups WHERE gid = ?", number)
 
     def touch_group(self, group: str) -> None:
         """在一个群里见到了什么：头一回就记下。"""
@@ -221,21 +244,16 @@ class People:
 
     def group(self, group: str) -> Group | None:
         """这个群；我不在里面时是 None。"""
-        found = self._groups("WHERE openid = ?", group)
-        return found[0] if found else None
+        return next(iter(self.groups("WHERE openid = ?", group)), None)
 
-    def groups(self) -> list[Group]:
+    def groups(self, only: str = "", *values: Any) -> list[Group]:
         """我在的群。"""
-        return self._groups()
+        rows = self._db.execute(f"SELECT openid, name, muted_at FROM groups {only}", values)
+        return [Group(row["openid"], row["name"], bool(row["muted_at"])) for row in rows]
 
     def open_groups(self) -> set[str]:
         """我能主动往里发的群。没有主动发过、不知道开没开的也算。"""
-        return {group.id for group in self._groups() if not group.muted}
-
-    def _groups(self, only: str = "", *values: Any) -> list[Group]:
-        """这个类里要用群时从这里取，不调 group 和 groups：桥接在时，IdMap 把那两个名字改成了按编号问。"""
-        rows = self._db.execute(f"SELECT openid, name, muted_at FROM groups {only}", values)
-        return [Group(row["openid"], row["name"], bool(row["muted_at"])) for row in rows]
+        return {group.id for group in self.groups() if not group.muted}
 
     def forget_group(self, group: str) -> bool:
         """我不在这个群了（被移出或群已解散）：删掉关于它的一切，返回原来有没有记着它。
@@ -258,6 +276,8 @@ class People:
             self._db.execute(f"DELETE FROM {table} WHERE group_openid = ?", (group,))
         for kept in ("group_gone_once", "members_read", "members_tried"):
             self.drop_meta(f"{kept}:{group}")
+        if self._db.execute("SELECT 1 FROM sqlite_master WHERE name = 'roster'").fetchone():  # 很早以前按群号存的名单，旧库里还留着
+            self._db.execute("DELETE FROM roster WHERE gid = (SELECT gid FROM groups WHERE openid = ?)", (group,))
         self._db.execute("DELETE FROM groups WHERE openid = ?", (group,))
 
     # ── 群里见过的人 ───────────────────────────────────────────────
@@ -265,16 +285,16 @@ class People:
     def touch_member(self, group: str, person: str, role: str | None = None, nickname: str | None = None,
                      joined_at: float | None = None, seen: bool = False, listed: bool = False,
                      at: float | None = None) -> bool:
-        """记录群里的一个成员：`seen` 表示刚发过言，`listed` 表示平台给出的成员名单里有他，两者都不是时是在 @ 里遇到的。
-        `at` 是那条消息的时间，或那份名单开始读的时间。不知道身份时 `role` 给 None：空串会把记着的盖掉。
+        """记录群里的一个成员：`seen` 表示刚发过言，`listed` 表示平台说他就在群里（他拉我进来的），两者都不是时是在 @ 里遇到的。
+        `at` 是那条消息的时间。不知道身份时 `role` 给 None：空串会把记着的盖掉。
 
         成员是新的，或名字、身份、入群时间有变化，立刻写。只是又发了一次言时按 seen_every 节流：
         每条群消息都走到这里，而每次写入都要等硬盘确认。
-        记着已退群的人发了言或出现在平台名单里，就是又在群里了：去掉那条记录，不受节流影响（只被 @ 到不算）；
+        记着已退群的人这样露了面，就是又在群里了：去掉那条记录，不受节流影响（只被 @ 到不算）；
         给了 `at` 时，要晚于记下的退群时间才算（见 clear_departed）。返回是否因此去掉了一条。
         """
         back = (seen or listed) and self.clear_departed(group, person, at)
-        row = self.member(group, person)
+        row = self._member(group, person)
         if row is not None:
             unchanged = (
                 (role is None or role == row["role"])
@@ -294,19 +314,9 @@ class People:
         )
         return back
 
-    def member(self, group: str, person: str) -> sqlite3.Row | None:
-        """记着的整行，退了群的也还在（桥接用）。"""
-        return self._db.execute("SELECT * FROM members WHERE group_openid = ? AND openid = ?",
-                                (group, person)).fetchone()
-
-    def members(self, group: str) -> list[sqlite3.Row]:
-        """在这个群里见过的人，整行，退了群的也还在（桥接用）。"""
-        return self._db.execute("SELECT * FROM members WHERE group_openid = ? AND openid != ?",
-                                (group, SELF)).fetchall()
-
-    def known_in(self, group: str) -> set[str]:
-        """记录里这个群的人，退了群的也算。"""
-        return {row["openid"] for row in self.members(group)}
+    def _member(self, group: str, person: str) -> sqlite3.Row | None:
+        """记着的整行，退了群的也还在。"""
+        return self._db.execute("SELECT * FROM members WHERE group_openid = ? AND openid = ?", (group, person)).fetchone()
 
     def members_of(self, group: str) -> list[Member]:
         """现在在群里的人：见过、没有退群的。没有我自己。"""
@@ -322,9 +332,8 @@ class People:
         return _role(row["role"]) if row is not None else ""
 
     # ── 进群、退群 ────────────────────────────────────────────────
-    # 平台说已退群的成员（群成员事件；隔开的两次完整名单上都没有、第二次还核对得上）：members 里的行不删，只另记一笔，
-    # 名单、身份、present 和 last_present 就不再把他算在这个群里。他再进群、再发言或出现在平台名单里时去掉。
-    # 只有一次不在完整名单上的记在 unlisted，照样算在场。
+    # 平台说退了群的成员：members 里的行不删，只另记一笔，名单、身份、present 和 last_present 就不再把他算在这个群里。
+    # 他再进群、再发言时去掉。
     # 平台的事件会晚到、会颠倒：先后只看它们各自写的时间，不看谁先收到。不在记录里的群（比如我刚被移出的）由调用方先挡住。
 
     def joined(self, group: str, person: str, at: float) -> bool:
@@ -332,7 +341,7 @@ class People:
         back = self.clear_departed(group, person, after=at, ties=True)
         if self.has_departed(group, person):
             return False
-        row = self.member(group, person)
+        row = self._member(group, person)
         if row is None or back or at > row["last_seen"]:
             # 重新进群的只能是普通成员，原来记着的管理员身份作废；名字还不知道
             self.touch_person(person)
@@ -343,10 +352,8 @@ class People:
 
     def left(self, group: str, person: str, at: float) -> bool:
         """平台说他在 at 那时退了群。返回记下了没有：他在那之后又进过群的不记，是这个事件到晚了。"""
-        row = self.member(group, person)
+        row = self._member(group, person)
         if row is not None and at < row["joined_at"] <= time.time():
-            # 读名单期间来的话，名单上有他也没写他（以事件为准），所以在这里撤掉早先那一笔
-            self.clear_departed(group, person, at)
             return False
         self.mark_departed(group, person, at)
         return True
@@ -358,16 +365,11 @@ class People:
             "ON CONFLICT(group_openid, openid) DO UPDATE SET left_at = MAX(left_at, excluded.left_at)",
             (group, person, at or time.time()),
         )
-        self._not_missing(group, person)  # 已经定了，不必再等第二次
 
     def clear_departed(self, group: str, person: str, after: float | None = None, ties: bool = False) -> bool:
-        """去掉退群记录，返回去掉了没有。给了 after（发言、进群的时间，或名单开始读的时间）时，只有晚于记下的
-        退群时间才去掉：退群前发的、却在退群事件之后才到的消息不算回来。`ties` 为真时同一秒也算晚于（进群：
-        平台的时间只到秒，同一秒里退了又进的人应当在群里）。先读：每条群消息都走到这里，
-        绝大多数人没有这条记录，不必写盘。
-        "有一次名单上没有他"（unlisted）不论时间一律作废：那只会让判定退群晚一次读取。"""
-        if self._missing_since(group, person) is not None:
-            self._not_missing(group, person)
+        """去掉退群记录，返回去掉了没有。给了 after（发言、进群的时间）时，只有晚于记下的退群时间才去掉：退群前发的、
+        却在退群事件之后才到的消息不算回来。`ties` 为真时同一秒也算晚于（进群：平台的时间只到秒，同一秒里退了又进的人
+        应当在群里）。先读：每条群消息都走到这里，绝大多数人没有这条记录，不必写盘。"""
         row = self._db.execute("SELECT left_at FROM departed WHERE group_openid = ? AND openid = ?",
                                (group, person)).fetchone()
         if row is None or (after is not None and (after < row["left_at"] if ties else after <= row["left_at"])):
@@ -378,39 +380,6 @@ class People:
     def has_departed(self, group: str, person: str) -> bool:
         return self._db.execute("SELECT 1 FROM departed WHERE group_openid = ? AND openid = ?",
                                 (group, person)).fetchone() is not None
-
-    def unlisted_in(self, group: str) -> set[str]:
-        """已经有一次不在完整名单上、之后没再露过面、也还没记成退群的人。"""
-        rows = self._db.execute("SELECT openid FROM unlisted WHERE group_openid = ?", (group,))
-        return {person for (person,) in rows}
-
-    def mark_absent(self, group: str, listed: set[str], at: float | None = None, known: set[str] | None = None,
-                    confirmed: set[str] | None = None) -> int:
-        """平台给出了这个群完整的成员名单：我们记着、名单上却没有的人，第一次只记下时间（照样算在场）；`confirmed` 里的
-        （早先一次就没有、这次又核对过）才记成已退群，时间算第一次没有他的那次。`known` 是开读之前记录里的人（读的过程中
-        才因为被 @ 而记下的新人不算）；没给时取现在的。不删成员行。返回新记成退群的人数。"""
-        known = self.known_in(group) if known is None else known
-        confirmed = confirmed or set()
-        missing = [person for person in sorted(known - listed) if not self.has_departed(group, person)]
-        noted = 0
-        with self.transaction():
-            for person in missing:
-                since = self._missing_since(group, person)
-                if since is None:
-                    self._db.execute("INSERT INTO unlisted (group_openid, openid, since) VALUES (?, ?, ?)",
-                                     (group, person, at or time.time()))
-                elif person in confirmed:
-                    self.mark_departed(group, person, since)
-                    noted += 1
-        return noted
-
-    def _missing_since(self, group: str, person: str) -> float | None:
-        row = self._db.execute("SELECT since FROM unlisted WHERE group_openid = ? AND openid = ?",
-                               (group, person)).fetchone()
-        return row["since"] if row is not None else None
-
-    def _not_missing(self, group: str, person: str) -> None:
-        self._db.execute("DELETE FROM unlisted WHERE group_openid = ? AND openid = ?", (group, person))
 
     # ── 谁在场 ───────────────────────────────────────────────────
 

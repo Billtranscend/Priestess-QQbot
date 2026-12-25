@@ -7,7 +7,7 @@ help.html 里有两处在这里填：
 
 只要生成的页面与上次渲染时的不同，就会重新渲染图片，所以改 help.html 或换机器人都不需要手动操作。
 
-这里不导入 NoneBot：deploy/render_skl_help.py 会单独加载这个文件。
+deploy/render_skl_help.py 会单独加载这个文件。
 """
 
 from __future__ import annotations
@@ -18,7 +18,8 @@ import os
 import threading
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+
+from priestess.settings import read
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = Path(__file__).with_name("help.html")
@@ -26,16 +27,21 @@ OUT_DIR = ROOT / "data" / "skl_help"
 IMAGE = OUT_DIR / "help.webp"
 STAMP = OUT_DIR / "help.sha256"
 VERSION = "1"  # 渲染方式改变时加一，让每个部署都重新渲染
-DEFAULT_NAME = "机器人"
 
 own_rows = ""  # 本机的插件可以换掉它：它的指令，写成「其他」那张表里的几行
 
 _rendering = threading.Lock()
 
 
-def settings(config: Any) -> dict[str, str]:
-    """决定页面内容的设置：机器人的名字从 NoneBot 配置（.env）读取，加上本机的插件给的几行。"""
-    return {"name": str(getattr(config, "help_bot_name", "") or "").strip() or DEFAULT_NAME, "rows": own_rows}
+def settings() -> dict[str, str]:
+    """决定页面内容的：.env 里写的机器人的名字，加上本机的插件给的几行。"""
+    return {"name": _name(), "rows": own_rows}
+
+
+@lru_cache(maxsize=1)
+def _name() -> str:
+    """只读一次：运行中把 .env 改坏了，帮助照样发得出。"""
+    return read().help_bot_name.strip()
 
 
 def page(*, name: str, rows: str = "") -> str:

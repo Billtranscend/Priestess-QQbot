@@ -1,6 +1,6 @@
 # 部署
 
-这一页讲怎么从零把机器人部署成 QQ 官方机器人。我自己的机器人就是这样跑的，不过它是从 NapCat 迁移过来的，
+这一页讲怎么从零把机器人部署成 QQ 官方机器人。我自己的机器人就是这样跑的，不过它以前用 NapCat 登录普通 QQ 号，后来才换过来，
 从零部署这条路我没有完整走过一遍。照着做遇到问题，到 [Issues](https://github.com/Billtranscend/Priestess-QQbot/issues) 告诉我。
 
 已经按旧仓库的 NapCat 版部署过、想把数据带过来的，先看 [从 NapCat 版迁移](migrate-to-official.md)。
@@ -19,16 +19,14 @@
 
 ## 工作方式
 
-机器人跑在 NoneBot2 上，自己连 QQ 开放平台，不用登录任何 QQ 号。
-
-插件都是按 OneBot v11 写的，这是一套通用的聊天机器人接口，和 QQ 开放平台自己的不一样。`plugins/official_bridge` 夹在中间，下面叫它「桥接层」：
-把平台发来的消息转成 OneBot v11 事件交给插件，再把插件调用的 OneBot 接口换成平台的接口。所以插件不用为官方机器人改写。
+机器人直接连 QQ 开放平台，不用登录任何 QQ 号，也不需要别的机器人框架。收发消息、定时任务和数据库在 `priestess/`，
+各种指令在 `plugins/`，大多一项功能一个文件夹，见 [目录结构](development.md#目录结构)。
 
 ```
-QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  -->  NoneBot2 (bot.py) 与各插件
+QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  priestess/  <-->  plugins/
 ```
 
-桥接层随机器人一起加载，所以 `QQ_BOTS`（机器人的 AppID 和 AppSecret，第 4 步填）必须设置。
+要设的只有 `QQ_BOTS`，机器人的 AppID 和 AppSecret，第 4 步填。
 
 ## 运行环境
 
@@ -39,7 +37,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 | 内存 | 2 GB 以上 | 平时用 1 GB 左右，出图用的是无头 Chromium |
 | 硬盘 | 留 3 GB | 装好约 1 GB，以后还会存游戏图片 |
 | Python | 3.12 | 只在 3.12 上跑过，建议用同一个版本 |
-| Python 依赖 | `requirements.txt`、`requirements-official.txt` | 照 `requirements.lock` 里的版本装，见第 3 步 |
+| Python 依赖 | `requirements.txt` | 照 `requirements.lock` 里的版本装，见第 3 步 |
 | 数据库 | 不用另外装 | 默认是 SQLite。我的机器人用的是 PostgreSQL 16，见 [用 PostgreSQL](#用-postgresql) |
 | 无头浏览器 | Playwright 的 Chromium | 出图用。装完 Python 依赖后要单独装一次，连同系统库，见第 3 步 |
 | 中文字体 | 文泉驿正黑（`fonts-wqy-zenhei`） | 图里的中文用它；数字和英文用仓库自带的 Barlow Condensed |
@@ -55,12 +53,12 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 - GitHub：`raw.githubusercontent.com`、`api.github.com`；
 - 小黑盒：`xiaoheihe.cn`、`max-c.com`。
 
-安装时还要访问 PyPI 和 Playwright 的浏览器下载地址。
+安装和更新时还要访问 `github.com`、PyPI 和 Playwright 的浏览器下载地址。
 
 ## 部署步骤
 
 1. 在 [QQ 开放平台](https://q.qq.com/) 注册账号，创建一个机器人，拿到 AppID 和 AppSecret，然后在它的管理端：
-   - 「事件订阅与回调地址」选 WebSocket。要收哪些消息不用在那里挑，已经写在第 4 步的 `QQ_BOTS` 里；
+   - 「事件订阅与回调地址」选 WebSocket。要收哪些消息不用在那里挑，机器人连上时自己会订；
    - IP 白名单可以不设，平台建议设。设了就要把服务器的公网 IP 加进去，名单以外的地址会被拒绝。
 
    不用等审核：创建机器人的人用最新版手机 QQ，就能把它加进自己是群主或管理员的群。
@@ -68,13 +66,14 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 
 2. 装系统依赖，建好目录
 
+   这一步和后面每一步都用同一个普通用户执行，不要用 root，systemd 服务也用这个用户运行。
+   服务器只给了 root 的，先用 root 建一个：`adduser priestess && usermod -aG sudo,adm priestess`，再用 `su - priestess` 换成它。
+
    ```bash
    sudo apt update
    sudo apt install -y python3.12-venv fonts-wqy-zenhei git
    sudo install -d -m 700 -o "$(id -un)" -g "$(id -gn)" /opt/priestess-qqbot
    ```
-
-   后面每一步都用同一个普通用户执行，不要用 root。systemd 服务也用这个用户运行。
 
 3. 取代码，装 Python 依赖和出图用的浏览器
 
@@ -82,7 +81,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
    git clone https://github.com/Billtranscend/Priestess-QQbot.git /opt/priestess-qqbot
    cd /opt/priestess-qqbot
    python3.12 -m venv .venv
-   .venv/bin/pip install -r requirements.txt -r requirements-official.txt -c requirements.lock
+   .venv/bin/pip install -r requirements.txt -c requirements.lock
    sudo .venv/bin/playwright install-deps chromium   # Chromium 需要的系统库
    PLAYWRIGHT_BROWSERS_PATH="$PWD/data/browsers" .venv/bin/playwright install --only-shell chromium   # 浏览器本身，不要加 sudo
    ```
@@ -104,7 +103,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
    - `SUPERUSERS` 先空着，第 6 步再填。
    - 其他项保持 `.env.example` 的写法就行，每项的意思见下面的 [配置](#配置)。
 
-   号码和 AppID 都要加引号写成字符串，例如 `["123456789"]`。写成 `[123456789]` 就起不来，报 `Input should be a valid string`。
+   这两项的值是 JSON，里面的引号都要写，AppID 也要加引号，不然起不来，日志里是 `Input should be a valid …`。
 
 5. 初始化数据库，第一次启动
 
@@ -116,9 +115,10 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
    数据库默认是 SQLite，存在 `data/nonebot_plugin_orm/db.sqlite3`。想用 PostgreSQL，要在这一步之前写好
    `SQLALCHEMY_DATABASE_URL`，见下面的 [配置](#配置)。
 
-   第一条命令没有报错就是好了。启动以后看日志：
+   第一条命令最后一行是 `The database is at the latest migration.` 就好了。启动以后看日志：
 
-   - `official bridge: connected, serving as OneBot <AppID>`：连上平台了，一般几秒。没有出现的话，见下面的 [常见问题](#常见问题)；
+   - `Connected to the platform as <机器人的昵称>`：连上平台了。第一次启动要先从 GitHub 下载明日方舟的数据表，下完才连，网慢的要等几分钟，以后一般几秒。
+     一直没有出现的话，见下面的 [常见问题](#常见问题)；
    - `Endfield wiki index built`：终末地的资料库建好了，不到一分钟，在这之前查资料没有回应。
 
    第一次启动会有几行 WARNING，说哪个数据还没有、要去下载，是正常的。
@@ -126,24 +126,24 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 
 6. 把自己设成超级用户
 
-   平台不给 QQ 号。桥接层给每个成员分一个从 90 亿起的编号，你自己也一样，所以 `SUPERUSERS` 里填 QQ 号没有用。
+   平台不给 QQ 号，每个人只有一个 32 位的标识，叫 OpenID。`SUPERUSERS` 里填的就是它。
 
-   第 5 步你在群里发 `/帮助` 的时候，运行 `bot.py` 的终端里有这样一行：
+   加机器人为好友，私聊发一句话。`SUPERUSERS` 空着的时候，日志里会有这样一行：
 
    ```
-   [message.group.normal]: Message … from 9…@[群:8…]
+   SUPERUSERS is not set. The one who has just written to me in private is <你的 OpenID>
    ```
 
-   `from` 后面、`@` 前面那个 9 开头的数字就是你的编号。把它填进 `.env`，例如 `SUPERUSERS=["<你的编号>"]`，按 Ctrl+C 停掉机器人再启动，管理指令就能用了。
-   注册成服务之后，这样的日志用 `journalctl -u nonebot` 看。
+   把它填进 `.env`，例如 `SUPERUSERS=["<你的 OpenID>"]`，按 Ctrl+C 停掉机器人再启动，管理指令就能用了。
+   填过以后日志里就不再写 OpenID 了。要再加一个超级用户，让他先在群里发一条指令，再到 `data/official_bridge/idmap.sqlite3` 的 `users` 表里
+   按昵称查他的 OpenID，几个 OpenID 用逗号隔开。
+   超级用户本来就要加机器人为好友，私聊的提醒才收得到。注册成服务之后，日志用 `journalctl -u nonebot` 看。
 
-   也可以加它为好友，私聊发一句话，日志里是 `[message.private.friend]: Message … from 9…`，`from` 后面的数字一样是你的编号。
-   超级用户本来就要加机器人为好友，私聊的提醒才收得到。
+   OpenID 只在这一个机器人里有效：换了 AppID，同一个人的 OpenID 就变了，原来的绑定也就认不出是谁的。
 
-   编号存在 `data/official_bridge/idmap.sqlite3` 里。这个文件还在、机器人的 AppID 没换，同一个人的编号就不会变，
-   所以它要和数据库一起备份。它丢了的话，机器人不肯启动，免得编号从头分配、绑定全对错人，从备份里恢复就行。
-   真要从头来，数据库和整个 `data/` 都要清空，不然新来的人会分到别人用过的编号，接手他的绑定。`SUPERUSERS` 也先清空：
-   第一个说话的人可能拿到你原来的编号，变成超级用户。
+   谁叫什么、谁在哪个群，记在 `data/official_bridge/idmap.sqlite3` 里，要和数据库一起备份。它丢了的话，机器人不肯启动：
+   空着跑起来，它不知道自己在哪些群、群里有谁、谁是好友，通知发不出去，竞速榜上也会少人，要等大家再说话才慢慢记回来。
+   从备份里恢复就行，先把旁边的 `idmap.sqlite3-wal` 和 `idmap.sqlite3-shm` 删掉；真要从头来，把旁边的 `idmap.sqlite3.used` 也删掉。
 
 7. 注册成系统服务
 
@@ -164,7 +164,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
    journalctl -u nonebot -f        # 接着看日志，按 Ctrl+C 退出
    ```
 
-   和第 5 步一样，日志里出现 `connected` 就好了。
+   和第 5 步一样，日志里出现 `Connected to the platform` 就好了。
 
 以后怎么更新、怎么重启，见 [更新与重启](operation.md#更新与重启)。
 
@@ -192,15 +192,14 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 
 ## 平台的限制
 
-插件都做了兼容，但有些地方和普通 QQ 号不一样：
+官方机器人有些地方和普通 QQ 号不一样：
 
 - 没有企业认证的机器人不能公开：只有创建它的人能把它加进自己是群主或管理员的群。别人要私聊它，得先在管理端的「开发设置」里
   把他的 QQ 号加成体验号码，最多 20 个。
-- 平台不给 QQ 号和群号，只给加密的标识。桥接层给每个成员和群分一个编号，成员从 90 亿起，群从 80 亿起。
-  编号不是 QQ 号，也不会重复分配。
-- 群成员列表要平台另外开通。没开通的，榜单上的「本群」标记和群里的统计，按机器人在这个群里见过的成员算。
+- 平台不给 QQ 号和群号，每个人、每个群只有一个 32 位的标识（OpenID），机器人就用它认人认群。
+- 机器人不读群成员列表（那要平台另外开通），榜单上的「本群」标记和群里的统计，按它在这个群里见过的成员算。
 - 成员在不在群也是推断的：看机器人在哪些群里见过他，是不是好友。平台给了群成员变动事件的机器人，
-  在 `QQ_BOTS` 的 `intent` 里加上 `"group_members": true`，有人退群就马上知道。没有这个权限的不要加，加了会一直连不上平台，日志里是 `code 4014`。
+  在 `QQ_BOTS` 里加上 `"intent": {"group_members": true}`，有人退群就马上知道。没有这个权限的不要加，加了会一直连不上平台，日志里是 `code 4014`。
   推断错了会怎样，见 [账号体检](operation.md#账号体检)。
 - 一条消息只能带一张图片或一个文件，没有合并转发卡片、表情回应和精华消息。好几页的结果一次出一页，用按钮翻；
   `/全部活动` 这类有好几张图的，逐张发。
@@ -212,9 +211,9 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 
 ## 群名，和机器人退出的群
 
-- 平台不给群号，但给群名。机器人进群时和每天北京时间 0 点，桥接层向平台查一遍各群的群名，要列出群的地方就用这个名字，
-  群改名后第二天跟上。超级用户发 `/群检查` 可以马上查一遍。
-- 机器人被移出的群，以及平台说已经不存在的群，桥接层马上删掉它的全部记录，并像被移出时一样通知各插件。
+- 平台不给群号，但给群名。机器人进群时和每天北京时间 0 点，向平台查一遍各群的群名，记在 `data/official_bridge/idmap.sqlite3` 的 `groups` 表里，
+  群改名后第二天跟上。日志里的 `group XXXX` 是群的 OpenID 的前四位，对着这张表就知道是哪个群。超级用户发 `/群检查` 可以马上查一遍。
+- 机器人被移出的群，以及平台说已经不存在的群，它的记录马上全部删掉。
   之后再被拉进来，就是一个新群。
 
 ## 帮助图
@@ -230,12 +229,14 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 
 | 配置项 | 说明 |
 |---|---|
-| `QQ_BOTS` | AppID、AppSecret 和事件订阅。写在 `.env.prod`，不要提交 |
-| `SUPERUSERS` | 超级用户的编号，见部署步骤第 6 步 |
+| `QQ_BOTS` | AppID 和 AppSecret。写在 `.env.prod`，不要提交。平台开通了群成员变动事件的，再加上 `intent`，见 [平台的限制](#平台的限制) |
+| `SUPERUSERS` | 超级用户的 OpenID，见部署步骤第 6 步 |
 | `SQLALCHEMY_DATABASE_URL` | 数据库地址。不设时用 SQLite。用 PostgreSQL 的见 [下面](#用-postgresql)。第一次启动前就要定好，仓库里没有换库时搬数据的脚本 |
+| `SQLALCHEMY_ENGINE_OPTIONS` | 不用写。数据库连接池的大小，用 PostgreSQL、人又多的时候才要，见 [下面](#用-postgresql) |
 | `HELP_BOT_NAME` | 帮助图里「@机器人」处显示的名字 |
+| `NICKNAME` | 不用写。群友还会怎么叫它，例如 `["小普"]`：手打的「@小普 /指令」也认，平台上的昵称本来就认。只在设了「获取群内全部消息」的群里有用，别的群里手打的 @，机器人收不到 |
 | `GC_TUNING` | 不用写。默认让 Python 少做垃圾回收，省 CPU；设为 `false` 用回 Python 原来的做法。两种都每小时在日志里记一行 `GC: …` |
-| `ENVIRONMENT`、`LOG_LEVEL`、`COMMAND_START` | 不用写。`ENVIRONMENT` 默认是 `prod`，机器人才会读 `.env.prod`。`LOG_LEVEL` 不要调高，调高了部署步骤里要找的那几行日志就没了，`deploy/restart_when_idle.py` 也看不出有没有指令在处理 |
+| `ENVIRONMENT`、`LOG_LEVEL` | 不用写。`ENVIRONMENT` 默认是 `prod`，机器人才会读 `.env.prod`。`LOG_LEVEL` 不要调高，调高了部署步骤里要找的那几行日志就没了，`deploy/restart_when_idle.py` 也看不出有没有指令在处理 |
 
 ### 用 PostgreSQL
 
@@ -245,7 +246,6 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  plugins/official_bridge  --
 sudo apt install -y postgresql
 sudo -u postgres createuser --pwprompt priestess
 sudo -u postgres createdb -O priestess priestess
-.venv/bin/pip install 'psycopg[binary]' -c requirements.lock
 ```
 
 然后在 `.env` 里写上，密码里的 `@` 写成 `%40`，`/` 写成 `%2F`：
@@ -266,8 +266,9 @@ SQLALCHEMY_ENGINE_OPTIONS='{"pool_size": 20, "max_overflow": 60}'
 
 ## 推送 B 站动态
 
-现在的版本不带 B 站推送，也不能再接 [nonebot-bison](https://github.com/MountainDash/nonebot-bison) 了：替它转发的那部分代码已经拆掉。
-要接 Bison 的，用 [`with-bison`](https://github.com/Billtranscend/Priestess-QQbot/tree/with-bison) 这个标签，怎么接写在那里的部署说明里。那个版本不再更新。
+现在的版本不带 B 站推送，也不能接 [nonebot-bison](https://github.com/MountainDash/nonebot-bison)（把 B 站等平台的动态推到群里的程序）。
+要接 Bison 的，用 [`with-bison`](https://github.com/Billtranscend/Priestess-QQbot/tree/with-bison) 这个标签，照那里的部署说明装，怎么接也写在那里。
+其中 `git clone` 那一行要加上 `--branch with-bison`，不加取到的是最新版，接不了。那个版本不再更新。
 
 ## 常见问题
 
@@ -276,9 +277,10 @@ SQLALCHEMY_ENGINE_OPTIONS='{"pool_size": 20, "max_overflow": 60}'
 
 **收不到活动通知、资料库更新通知。** 群主要在群的机器人设置里打开「机器人主动在群聊内发言」。
 
-**管理指令没有反应。** `SUPERUSERS` 里要填桥接层分配的编号，不是 QQ 号，见部署步骤第 6 步。
+**管理指令没有反应。** `SUPERUSERS` 里要填你的 OpenID，不是 QQ 号。填错了的，启动时日志里有一行
+`… of the SUPERUSERS are neither an openid nor the number of somebody I know`。先改回 `[]`，重启，再照部署步骤第 6 步填。
 
-**日志里一直没有出现 `connected`。** 看日志里有没有下面这几句：
+**日志里一直没有出现 `Connected to the platform`。** 看日志里有没有下面这几句：
 
 | 日志 | 多半是 |
 |---|---|
@@ -286,12 +288,11 @@ SQLALCHEMY_ENGINE_OPTIONS='{"pool_size": 20, "max_overflow": 60}'
 | `Gateway: address not read (no token (code …))` | AppID 或者 AppSecret 不对 |
 | `Gateway: address not read (status 401, …)` | 平台上设了 IP 白名单，服务器的公网 IP 不在里面 |
 | `Gateway: address not read (…)`，括号里有 `Connect` | 服务器连不上 `api.bot.qq.com` |
-| `Gateway: closed by the platform (code 4014)` | `QQ_BOTS` 的 `intent` 里有机器人没有权限的项，改回 `false` 或者删掉 |
+| `Gateway: closed by the platform (code 4014)` | `QQ_BOTS` 的 `intent` 里写了 `group_members`，机器人没有这个权限，删掉 |
 
 除了第一种，机器人都会自己一直重试。在平台上改好的不用重启，改了 `.env.prod` 的要重启。
 
-**启动时停在「目标数据库未更新到最新迁移」，或者服务一直重启、日志里是「请通过 nb orm upgrade 升级数据库后重试」。**
-数据库那一步没做，更新以后也要做一次：`.venv/bin/python deploy/orm_cli.py upgrade`。不用装 `nb`。
+**启动不了，日志里是 `the database is not at the latest migration`。** 数据库那一步没做，更新以后也要做一次：`.venv/bin/python deploy/orm_cli.py upgrade`。
 
 **文字的指令正常，图都发不出来，日志里有 `Render browser not started`。** 浏览器没装，或者装在了机器人找不到的地方。
 用运行机器人的用户，重做部署步骤第 3 步的最后两条命令。不用重启，下一张图就会再试，帮助图最多要等 5 分钟。

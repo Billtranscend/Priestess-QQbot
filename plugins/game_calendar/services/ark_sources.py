@@ -8,7 +8,6 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
-from nonebot.exception import MatcherException
 
 from ..api import arknights as api
 from ..arknights import plain
@@ -69,8 +68,6 @@ async def refresh(path: Path, now: datetime) -> None:
                 listed = await again(lambda: api.listed(client), WHO)
                 error = await _catch_up(client, snapshot.notices, listed)
             _read_all(snapshot, listed, now)
-        except MatcherException:
-            raise
         except Exception as e:
             error = e
         if error or snapshot.failure or snapshot != before:  # 每分钟看一次，多半什么都没变：不用再存

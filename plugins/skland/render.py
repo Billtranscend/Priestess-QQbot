@@ -11,17 +11,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
-import weakref
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from jinja2 import Environment, FileSystemLoader
 from loguru import logger
-from nonebot.matcher import current_matcher
 from playwright.async_api import TimeoutError as PageTimeout
 
-from plugins import answers, ef_theme
+from plugins import ef_theme
+from priestess import answers
+from priestess.qq.outbox import NotSent
 
 from .schemas.account import BoundRolesCard
 
@@ -36,7 +37,7 @@ TIMEOUT_TEXT = "生成图片超时（图片素材加载太慢），请稍后再�
 Filters = dict[str, Callable[..., Any]]
 
 _slots = asyncio.Semaphore(SLOTS)
-_told: weakref.WeakSet[Any] = weakref.WeakSet()  # 已经给成员发过 TIMEOUT_TEXT 的 matcher
+_told: deque[str] = deque(maxlen=100)  # 最近对哪些消息说过 TIMEOUT_TEXT
 
 
 @functools.lru_cache(maxsize=8)
@@ -79,12 +80,12 @@ async def template_to_pic(
 
 async def _tell_timeout() -> None:
     """在指令里说明为什么没有图；每条指令只说一次。"""
-    matcher = current_matcher.get(None)
-    if matcher is None or matcher in _told:
+    about = answers.current.get(None)
+    if about is None or about.ticket.id in _told:
         return
-    _told.add(matcher)
-    with contextlib.suppress(Exception):
-        await answers.send(TIMEOUT_TEXT, reply_to=True)
+    _told.append(about.ticket.id)
+    with contextlib.suppress(NotSent):
+        await answers.answer(TIMEOUT_TEXT, reply_to=True)
 
 
 def _to_webp(image: bytes, long_page: bool) -> bytes:

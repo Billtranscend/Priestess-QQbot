@@ -10,24 +10,20 @@ import re
 from collections.abc import Callable
 from datetime import datetime
 
-from nonebot import on_command
-from nonebot.adapters import Message
-from nonebot.params import CommandArg, RawCommand
-from nonebot.permission import SUPERUSER
-from nonebot_plugin_orm import async_scoped_session
-
-from plugins.command_tolerance import FAILED
+from plugins.command_words import alone, role_index, with_role
 from plugins.members import MemberId
-from plugins.strict_command import alone, role_index, with_role
+from priestess import Asked, AsyncSession, command, finish
+from priestess.commands import FAILED
 
 from ..db_handler import get_accounts
-from ..errors import SignCacheFormatError, says_expired
+from ..errors import NOT_YOURS, SignCacheFormatError, says_expired
 from ..nightly import run_daily_sign, sign_account
-from ..replies import NOT_BOUND, SHORT_NAMES, check_user_character, reason, send_roles
+from ..replies import NEW_ROLE, SHORT_NAMES, check_user_character, not_bound, reason, send_roles
 from ..schemas.sign import SignCacheEntry, SignGame
 from ..services.sign import BEIJING, read_sign_cache, sign_failed
 
 NO_ROLES = "当前没有可签到的{}角色"
+GONE = "森空岛里没有这个角色了"  # 森空岛说的是 NOT_YOURS
 SIGNED = "角色: {} 签到成功，获得了:\n{}"
 NOT_SIGNED = "角色: {} 签到失败：{}"
 NO_RESULT = "未找到签到结果"
@@ -65,7 +61,8 @@ def _awards(game: SignGame, result: dict) -> list[str]:
 
 
 def _why(result: str) -> str:
-    return reason(_FAILED_AT.sub("", result))
+    said = _FAILED_AT.sub("", result)
+    return f"{GONE}；{NEW_ROLE}" if said == NOT_YOURS else reason(said)
 
 
 def _just_signed(game: SignGame, entry: SignCacheEntry) -> str:
@@ -88,27 +85,18 @@ def _was_signed(game: SignGame, entry: SignCacheEntry) -> str:
 
 # ── 自己的 ─────────────────────────────────────────────────────
 
-sign = on_command(
-    "zmd签到", aliases={"终末地签到", "ef签到", "mrfz签到", "方舟签到", "明日方舟签到"},
-    rule=with_role, priority=5, block=True)
-status = on_command(
-    "zmd签到详情", aliases={"终末地签到详情", "ef签到详情", "mrfz签到详情", "方舟签到详情", "明日方舟签到详情"},
-    rule=with_role, priority=5, block=True)
-both_status = on_command("签到详情", rule=alone, priority=5, block=True)
+def _game_of(asked: Asked) -> SignGame:
+    return "arknights" if "方舟" in asked.typed or "mrfz" in asked.typed else "endfield"
 
 
-def _game_of(raw: str) -> SignGame:
-    return "arknights" if "方舟" in raw or "mrfz" in raw else "endfield"
-
-
-@sign.handle()
-async def _(owner_id: MemberId, session: async_scoped_session, raw: str = RawCommand()) -> None:
+@command("zmd签到", "终末地签到", "ef签到", "mrfz签到", "方舟签到", "明日方舟签到", rule=with_role)
+async def sign(asked: Asked, owner_id: MemberId, session: AsyncSession) -> None:
     """签自己这款游戏的全部角色；指令后面写了角色序号也一样，签过的不会再签。"""
-    game = _game_of(raw)
+    game = _game_of(asked)
     account_ids = [account.id for account in await get_accounts(owner_id, session)]
     await session.rollback()
     if not account_ids:
-        await sign.finish(NOT_BOUND, at_sender=True)
+        await finish(await not_bound(owner_id), at_sender=True)
     entries, broken = [], [0]
     for account_id in account_ids:
         entries += await sign_account(account_id, game, broken, "Sign-in command")
@@ -118,7 +106,7 @@ async def _(owner_id: MemberId, session: async_scoped_session, raw: str = RawCom
     lines = [_just_signed(game, entry) for entry in entries]
     if broken[0]:
         lines.append(FAILED)
-    await sign.finish("\n".join(lines), at_sender=True)
+    await finish("\n".join(lines), at_sender=True)
 
 
 def _status_text(game: SignGame, mine: Callable[[SignCacheEntry], bool]) -> str:
@@ -136,11 +124,9 @@ def _status_text(game: SignGame, mine: Callable[[SignCacheEntry], bool]) -> str:
     return "\n".join([counts, *(_was_signed(game, entry) for entry in entries)])
 
 
-@status.handle()
-async def _(
-    owner_id: MemberId, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
-) -> None:
-    game, number = _game_of(raw), role_index(arg)
+@command("zmd签到详情", "终末地签到详情", "ef签到详情", "mrfz签到详情", "方舟签到详情", "明日方舟签到详情", rule=with_role)
+async def status(asked: Asked, owner_id: MemberId, session: AsyncSession) -> None:
+    game, number = _game_of(asked), role_index(asked)
     role_id = None
     if number is not None:
         selected = await check_user_character(owner_id, owner_id, session, app_code=game, role_index=number)
@@ -148,25 +134,21 @@ async def _(
             return
         role_id = selected[1].id
     elif not await get_accounts(owner_id, session):
-        await status.finish(NOT_BOUND, at_sender=True)
+        await finish(await not_bound(owner_id), at_sender=True)
     text = _status_text(game, lambda entry: entry["owner_id"] == owner_id and role_id in (None, entry["character_id"]))
-    await status.finish(text or NO_RESULT, at_sender=True)
+    await finish(text or NO_RESULT, at_sender=True)
 
 
-@both_status.handle()
-async def _(owner_id: MemberId, session: async_scoped_session) -> None:
+@command("签到详情", rule=alone)
+async def both_status(owner_id: MemberId, session: AsyncSession) -> None:
     """自己的两款游戏一起看。"""
     if not await get_accounts(owner_id, session):
-        await both_status.finish(NOT_BOUND, at_sender=True)
+        await finish(await not_bound(owner_id), at_sender=True)
     texts = [_status_text(game, lambda entry: entry["owner_id"] == owner_id) for game in SHORT_NAMES]
-    await both_status.finish("\n\n".join(dict.fromkeys(filter(None, texts))) or NO_RESULT, at_sender=True)
+    await finish("\n\n".join(dict.fromkeys(filter(None, texts))) or NO_RESULT, at_sender=True)
 
 
 # ── 全体 ───────────────────────────────────────────────────────
-
-sign_all = on_command("全体签到", rule=alone, permission=SUPERUSER, priority=5, block=True)
-sign_all_status = on_command("全体签到详情", rule=alone, permission=SUPERUSER, priority=5, block=True)
-
 
 def _game_count(game: SignGame, entries: list[SignCacheEntry]) -> str:
     name, failed = SHORT_NAMES[game], sum(sign_failed(entry["result"]) for entry in entries)
@@ -194,6 +176,8 @@ def _cause(result: str) -> str:
     said = _FAILED_AT.sub("", " ".join(result.split()))
     if says_expired(said):
         return "登录已过期"
+    if said == NOT_YOURS:
+        return GONE
     return re.sub(r"\d{5,}", "…", said)[:40] or "没有说原因"
 
 
@@ -230,11 +214,11 @@ def failures_text() -> str:
     return "\n".join(lines)
 
 
-@sign_all.handle()
-async def _() -> None:
-    await sign_all.finish(round_text(await run_daily_sign(), datetime.now(BEIJING)))
+@command("全体签到", rule=alone, owners_only=True)
+async def sign_all() -> None:
+    await finish(round_text(await run_daily_sign(), datetime.now(BEIJING)))
 
 
-@sign_all_status.handle()
-async def _() -> None:
-    await sign_all_status.finish(failures_text())
+@command("全体签到详情", rule=alone, owners_only=True)
+async def sign_all_status() -> None:
+    await finish(failures_text())

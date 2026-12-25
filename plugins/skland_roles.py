@@ -8,12 +8,14 @@
 
 from __future__ import annotations
 
+from loguru import logger
 from sqlalchemy import Select, false, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
 
 from plugins.skland.db_handler import get_default_character, get_user_characters, set_default_character
 from plugins.skland.model import Character, CharacterDefault, SkUser
 from plugins.skland.services.accounts import GAME_NAMES, managing
+from priestess.database import get_session
 
 
 def default_roles(app_code: str = "endfield"):
@@ -109,3 +111,14 @@ async def ensure_defaults(session, owner_ids: list[int] | None = None) -> int:
             session.add(CharacterDefault(owner_id=owner_id, app_code=app_code, character_id=role_id))
     await session.flush()
     return len(fixed)
+
+
+async def restore_defaults(owner_id: int, who: str) -> None:
+    """默认角色跟着没了的角色或解绑的账号一起没了：马上从剩下的角色里补上，不等明早的体检。
+    该存的、该删的都已经存好，补不了也不能说成失败，只记一条（who 是哪件事）。"""
+    try:
+        async with get_session() as session:
+            await ensure_defaults(session, [owner_id])
+            await session.commit()
+    except Exception as e:
+        logger.warning(f"{who}: default roles not checked ({type(e).__name__})")

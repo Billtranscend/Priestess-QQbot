@@ -8,16 +8,17 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-
-from loguru import logger
-from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, MessageEvent, MessageSegment
-from nonebot.matcher import current_event
+from contextlib import nullcontext
 
 from plugins import shared
 from plugins import skland_ark_gacha as ark_gacha
 from plugins import skland_auto_gacha as auto_gacha
-from plugins.shared import first_bot, write_json
+from plugins.members import marked
+from plugins.shared import write_json
+from priestess import Mention, Message, answer, bot, logger, push, whisper
+from priestess.answers import answering
 from priestess.paths import data_dir
+from priestess.qq.outbox import NotSent
 
 SYNC_BUSY = "正在自动拉取你的抽卡记录，完成后我会{where}通知你，请收到通知后再查看"
 HEYBOX_HINT = "\n" + shared.HEYBOX_HINT
@@ -28,9 +29,8 @@ PENDING_FILE = data_dir("skland_bind_sign") / "pending.json"
 PENDING_TTL = 3 * 3600  # 队列重试约 35 分钟后放弃；比这更旧的都已失效
 
 # 成员绑定时发的那条消息（只在内存里，重启后就没了）。同步结果在后台报告，这时没有“正在回答谁”：
-# 官方机器人在不允许主动发言的群里只能发回复，而回复要挂在被回答成员自己近几分钟的消息上。
-# 报告时把这条消息设为当前事件，桥接就会把通知作为对它的回复发出。
-_asked: dict[int, tuple[object, float]] = {}
+# 在不允许主动发言的群里只能发回复，而回复要挂在被回答成员自己近几分钟的消息上。
+_asked: dict[int, tuple[Message, float]] = {}
 
 
 def _load_pending() -> dict[str, dict]:
@@ -46,17 +46,17 @@ def _save_pending(pending: dict[str, dict]) -> None:
     write_json(PENDING_FILE, pending)
 
 
-def remember_chat(owner_id: int, event: MessageEvent, *, private: bool, kind: str) -> None:
+def remember_chat(owner_id: int, asked: Message, *, private: bool, kind: str) -> None:
     """记下绑定是在哪里进行的，好在那里报告同步结果。private：群里的指令私聊回答的，先私聊报告，发不出去再回到群里。"""
     now = time.time()
     for owner, (_, at) in list(_asked.items()):
         if now - at > PENDING_TTL:
             del _asked[owner]
-    _asked[owner_id] = (event, now)
+    _asked[owner_id] = (asked, now)
     pending = _load_pending()
     pending[str(owner_id)] = {
-        "qq": event.get_user_id(),
-        "group_id": event.group_id if isinstance(event, GroupMessageEvent) else None,
+        "person": asked.sender.id,
+        "group": asked.chat.id if asked.in_group else None,
         "private": private,
         "ts": now,
         "kind": kind,
@@ -96,7 +96,7 @@ def still_syncing(owner_id: int, game: str) -> str:
     entry = _load_pending().get(str(owner_id))
     if entry is None or not _queued(game, owner_id):
         return ""
-    privately = entry.get("private") or not entry.get("group_id")  # 和报告的地方一致
+    privately = entry.get("private") or not entry.get("group")  # 和报告的地方一致
     return SYNC_BUSY.format(where="私聊" if privately else "在这里")
 
 
@@ -109,14 +109,13 @@ def _queued(game: str, owner_id: int, *, retries: bool = False) -> bool:
         return False
 
 
-def _rank_opted_out(qq: str, owner_id: int) -> set[str]:
-    """退出了欧非榜的游戏（GAMES 的键），按号码或按人（o<成员 id>）退出的都算；名单读不了时当作都退出了（不说加入）。"""
+def _rank_opted_out(owner_id: int) -> set[str]:
+    """退出了欧非榜的游戏（GAMES 的键）；名单读不了时当作都退出了（不说加入）。"""
     try:
         from plugins import skland_gacha_rank as rank
 
-        marks = {qq, f"o{owner_id}"}
         boards = {"ef": rank.ENDFIELD, "ark": rank.ARKNIGHTS}
-        return {game for game, board in boards.items() if marks & rank._load_optout(board)}
+        return {game for game, board in boards.items() if owner_id in map(marked, rank._load_optout(board))}
     except Exception:
         return set(GAMES)
 
@@ -175,30 +174,28 @@ async def _on_synced(game: str, owner_id: int, status: str, records: int, final:
         return
     pending.pop(str(owner_id))
     _save_pending(pending)
-    text = _sync_report(entry.get("kind") or "first", results, _rank_opted_out(entry["qq"], owner_id))
+    text = _sync_report(entry.get("kind") or "first", results, _rank_opted_out(owner_id))
     asked = _asked.pop(owner_id, (None, 0.0))[0]
-    bot = first_bot()
-    if text is None or bot is None:
-        return
-    token = current_event.set(asked) if asked is not None else None  # 作为对绑定那条消息的回复发出（见 _asked）
-    try:
-        await _deliver(bot, entry, text)
-    finally:
-        if token is not None:
-            current_event.reset(token)
+    if text is not None:
+        await _deliver(entry, asked, text)
 
 
-async def _deliver(bot: Bot, entry: dict, text: str) -> None:
-    group_id = entry.get("group_id")
-    if not group_id or entry.get("private"):
-        try:
-            await bot.send_private_msg(user_id=int(entry["qq"]), message=text)
-            return
-        except Exception as e:
-            if not group_id:
-                raise
-            logger.info(f"Skland binding: pull report not delivered privately ({type(e).__name__}), sent to the group")
-    await bot.send_group_msg(group_id=int(group_id), message=MessageSegment.at(entry["qq"]) + " " + text)
+async def _deliver(entry: dict, asked: Message | None, text: str) -> None:
+    """asked 是绑定时的那条消息：还答得上就作为对它的回复发出；重启过的没有它，只能主动说。"""
+    person, group = entry["person"], entry.get("group")
+    with answering(asked) if asked is not None else nullcontext():
+        if group is None or entry.get("private"):
+            try:
+                await whisper(person, text)
+                return
+            except NotSent as e:
+                if group is None:
+                    raise
+                logger.info(f"Skland binding: pull report not delivered privately ({e}), sent to the group")
+        if asked is not None:
+            await answer(text, at_sender=True)
+        else:
+            await push(group, [Mention(person, bot.people.name_of(person, group)), " " + text])
 
 
 async def _on_ef_synced(owner_id: int, status: str, records: int, final: bool) -> None:

@@ -22,5 +22,6 @@ inbox: Inbox
 outbox: Outbox
 session: Callable[[], AsyncSession]  # 开一个数据库会话
 gateway: Gateway | None = None  # 和平台连着的那条线；没写是哪个机器人时没有
+online = False  # 那条线通着没有：断着的时候不主动发，等连上了再说
 owners: frozenset[str] = frozenset()  # 我归谁管（openid）
 names: set[str] = set()  # 我的昵称：成员会手打“@昵称 /指令”

@@ -19,10 +19,10 @@ from . import backup
 
 ROOT = Path(__file__).resolve().parents[2]
 BACKUP_DIR = ROOT / "backups" / "skland-health"
-BACKUP_DAYS = 14  # 删除前的备份留这么多天（两个周一），之后每次清理时删掉
+BACKUP_DAYS = 14  # 删除前的备份留这么多天，之后每次清理时删掉；这期间角色又绑回来，抽卡记录自动补回去（returning.py）
 AUTO_GACHA_QUEUE = ROOT / "data" / "skland_auto_gacha" / "queue.sqlite3"  # 终末地
 ARK_GACHA_QUEUE = ROOT / "data" / "skland_auto_gacha" / "ark_queue.sqlite3"  # 明日方舟
-CAP_MIN, CAP_SHARE = 30, 0.05  # 每种原因一次最多删 max(CAP_MIN, 检查数 × CAP_SHARE) 个
+CAP_MIN, CAP_SHARE = 10, 0.01  # 每种原因一次（也就是一天）最多删 max(CAP_MIN, 绑定总数 × CAP_SHARE) 个
 CAPPED = {"invalid_accounts": "accounts", "empty_accounts": "accounts", "left_accounts": "accounts", "invalid_roles": "roles",
           "erased_roles": "roles", "erased_accounts": "accounts", "inactive_accounts": "accounts"}
 

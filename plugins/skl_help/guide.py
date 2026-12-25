@@ -4,7 +4,7 @@
 做成按钮；点开分类就是该分类指令的文字说明，图片本身也是一个按钮。所有内容都从本部署对应的
 help.html 读取（render.page）：指令只在一个地方写。
 
-这里不导入 NoneBot：纯文本处理，测试会单独加载它。
+纯文本处理，测试会单独加载它。
 """
 
 from __future__ import annotations
@@ -149,7 +149,7 @@ def tappable(command: str, does: str) -> bool:
 def words_by_page(text: str, pages: list) -> list[str]:
     """把分类的文字按按钮消息拆开：每条消息只说明它自己的按钮，不会把整段再发一遍。
 
-    pages：quick_buttons.pages_of 排好的各条消息的按钮。不能点的指令（带参数的）跟着它前面那个能点的。
+    pages：buttons.pages_of 排好的各条消息的按钮。不能点的指令（带参数的）跟着它前面那个能点的。
     """
     head, *lines = text.split("\n")
     if len(pages) < 2:

@@ -4,9 +4,8 @@ This repository contains material derived from, or distributed together with, th
 third-party works. Each remains under its own license.
 
 Software that is installed or downloaded at deployment time and is not contained in this repository
-(the Python packages from PyPI listed in `requirements.txt` and `requirements-official.txt`, such as
-nonebot2, and the headless Chromium installed by Playwright) is not covered here; each
-comes with its own license. The acknowledgements table in `README.md` lists the main ones.
+(the Python packages from PyPI listed in `requirements.txt`, and the headless Chromium installed by
+Playwright) is not covered here; each comes with its own license. The acknowledgements table in `README.md` lists the main ones.
 
 ## nonebot-plugin-skland
 

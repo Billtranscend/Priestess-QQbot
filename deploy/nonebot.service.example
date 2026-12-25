@@ -1,4 +1,4 @@
-# 机器人的 systemd 单元。仓库里的这份不要直接改，不然以后 git pull 可能会被拒绝。复制过去，改复制出来的那份：
+# 机器人的 systemd 单元，名字 nonebot 是以前留下的，重启脚本认这个名字。仓库里的这份不要直接改，不然以后 git pull 可能会被拒绝。复制过去，改复制出来的那份：
 #   sudo cp deploy/nonebot.service.example /etc/systemd/system/nonebot.service
 #   sudo nano /etc/systemd/system/nonebot.service
 # 把 User/Group 换成你的，没装在 /opt/priestess-qqbot 的把路径也换掉，然后：
@@ -8,7 +8,7 @@
 # 出图用的浏览器装在 data/browsers 里（第 3 步），机器人自己会去那里找。想放在别处，安装时设好 PLAYWRIGHT_BROWSERS_PATH，
 # 再把下面同样的值去掉注释。手动启动时也要设。
 [Unit]
-Description=Priestess QQbot (NoneBot2)
+Description=Priestess QQbot
 Wants=network-online.target
 After=network-online.target
 

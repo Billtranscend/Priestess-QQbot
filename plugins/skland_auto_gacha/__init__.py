@@ -1,4 +1,4 @@
-"""绑定后以及每天（Asia/Shanghai 时区）在后台更新终末地抽卡记录。
+"""绑定后以及每天北京时间 00:30 起，在后台更新终末地抽卡记录。
 
 队列以成员（plugins/members 的编号，即 `SkUser.owner_id`）为键。一项任务同步该成员绑定的
 每个森空岛账号下的每个终末地角色。登录已过期的成员不重试，之后每周只再试一次，重新扫码即恢复。
@@ -11,23 +11,19 @@ import functools
 import re
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable, Container
+from collections.abc import Awaitable, Callable, Container, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
 from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
-from nonebot import require
-from nonebot.plugin import PluginMetadata
 from sqlalchemy import select, update
-
-require("plugins.skland")
 
 import plugins.skland_activity as activity
 from plugins import skland_exits as exits
 from plugins.shared import begin_write, insert_new, retry_deadlock
 from plugins.skland.api import SklandAPI, SklandLoginAPI
-from plugins.skland.errors import RequestException
+from plugins.skland.errors import RequestException, RoleGone
 from plugins.skland.model import Character, GachaRecord, SkUser
 from plugins.skland.schemas.ef_gacha import EndfieldPoolType
 from plugins.skland_away import paused_owners
@@ -79,10 +75,6 @@ async def new_ef_gacha_records(pool, server_id: str, role_token: str, known: Con
             raise RequestException("获取终末地抽卡记录失败：分页游标未前进")
         seq_id = following
 
-__plugin_meta__ = PluginMetadata(
-    name="Skland auto Endfield gacha sync", description="终末地抽卡记录：绑定后同步一次，之后每天北京时间 00:30 起更新。",
-    usage="无指令，自动生效；/zmd抽卡记录 查看，/zmd抽卡记录更新 手动拉取。", type="application",
-)
 
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / "data/skland_auto_gacha/queue.sqlite3"
@@ -95,6 +87,16 @@ _busy = asyncio.Lock()
 _active: asyncio.Task | None = None
 _stopping = False
 _resume_at = 0.0  # 暂停到这个时刻（time.monotonic）
+
+
+# 别的插件可以在同步一个角色之前先给它补记录（体检清掉又绑回来的，见 plugins/skland_health/returning.py）：
+#   await filler(character_id, (游戏, 服务器, 游戏内的角色 id)) -> 补了几条
+fillers: list = []
+
+
+async def fill(roles: Iterable, app_code: str) -> int:
+    """同步之前先问一遍 fillers，返回一共补了几条。两款游戏都用。"""
+    return sum([await filler(role.id, (app_code, role.channel_master_id, role.role_id)) for role in roles for filler in fillers])
 
 
 async def stored_rows(role_ids: list[int]) -> dict[int, Stored]:
@@ -130,7 +132,7 @@ async def read_pools(read: Callable[[EndfieldPoolType], Awaitable[list]], gap: f
 async def read_role(role, grant: str, known: Stored, full: bool = False, gap: float = POOL_GAP) -> tuple[dict, dict]:
     """读一个角色的记录，返回（没存过的行，要补卡池期次的已存行）。
 
-    每个卡池从最新一页读到第一条已存的为止；full（每周一次）或还没存过官方行时读全部。
+    每个卡池从最新一页读到第一条已存的为止；full（每 FULL_CHECK_DAYS 天一次）或还没存过官方行时读全部。
     """
     role_token = await SklandLoginAPI.get_role_token_by_uid(role.uid, grant)
     until = {} if full else known
@@ -157,9 +159,11 @@ async def sync_role(owner_id: int, role, token: str) -> int | str:
 
     返回新增条数；拉取期间解绑或换了绑定时什么都不写，返回原因。读取失败时抛出错误。
     """
+    filled = await fill([role], "endfield")
     known = (await stored_rows([role.id])).get(role.id, {})
     records, versions = await read_role(role, await SklandLoginAPI.get_grant_code(token, 1), known, gap=0)
-    return await retry_deadlock(functools.partial(_save_role, owner_id, role, token, records, versions))
+    added = await retry_deadlock(functools.partial(_save_role, owner_id, role, token, records, versions))
+    return added if isinstance(added, str) else filled + added
 
 
 async def sync_user(owner_id: int) -> tuple[str, int]:
@@ -178,7 +182,6 @@ async def sync_user(owner_id: int) -> tuple[str, int]:
             .join(Character.account).where(SkUser.owner_id == owner_id, Character.app_code == "endfield")
             .order_by(Character.account_id, Character.id))).all()
     tokens = dict(accounts)
-    stored = await stored_rows([role.id for role in roles])
     full = full_check_turn(owner_id, datetime.now(TZ).date())
     # 一个森空岛账号可能带有第二个终末地绑定，里面没有角色。抽卡记录 API 会拒绝它
     # （"Token is invalid"），不先去掉它，成员真正的角色也会一起判为失败。
@@ -188,7 +191,8 @@ async def sync_user(owner_id: int) -> tuple[str, int]:
     roles = [role for role in roles if tokens.get(role.account_id)]
     if not roles:
         return "no_access_token", 0
-    total, synced, errors, grants = 0, 0, [], {}
+    total, synced, errors, grants = await fill(roles, "endfield"), 0, [], {}
+    stored = await stored_rows([role.id for role in roles])
     for role in roles:
         try:
             token = tokens[role.account_id]
@@ -197,6 +201,9 @@ async def sync_user(owner_id: int) -> tuple[str, int]:
             records, versions = await read_role(role, grants[role.account_id], stored.get(role.id, {}), full)
         except asyncio.CancelledError:
             raise
+        except RoleGone:  # 不算失败：重试也没有用，绑定后的报告也不等它
+            logger.info("auto-efgacha role_gone")
+            continue
         except Exception as exc:
             errors.append(exc)
             logger.warning("auto-efgacha role_failed error_type={} said={}", type(exc).__name__, re.sub(r"\d{5,}", "<id>", str(exc))[:80])  # 号码不进日志
@@ -206,7 +213,9 @@ async def sync_user(owner_id: int) -> tuple[str, int]:
             return added, total
         total += added
         synced += 1
-    if not synced:
+    if not synced and not errors:
+        return "no_endfield_character", 0
+    if not synced and not total:
         raise next((e for e in errors if not login_expired(e)), errors[0])
     return ("partial" if errors else "success"), total
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from loguru import logger
-from nonebot.exception import MatcherException
 
 from ..errors import says_expired
 from ..pace import ExitStopped, gateway_page, paced_by
@@ -52,8 +51,6 @@ async def _sign_role(
 
     try:
         entry = await sign.sign_character(account, character, character.app_code)
-    except MatcherException:
-        raise
     except ExitStopped:
         job.missed.add(character.id)
         return _unsigned_entry(account, character)
@@ -93,8 +90,6 @@ async def sign_games(
                 job.pending.add(entry["character_id"])
         if (account.cred, account.cred_token) != before:
             await accounts.store_refresh(account, before, label)
-    except MatcherException:
-        raise
     except Exception as e:
         job.errors.add(None)
         logger.warning(f"{label}: one account skipped after {type(e).__name__}")

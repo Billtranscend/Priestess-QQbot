@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import partial
 
 from loguru import logger
@@ -18,7 +19,7 @@ from priestess.database import get_session
 
 from ..api import SklandAPI
 from ..db_handler import get_account_characters, get_accounts, get_user_characters
-from ..errors import AccountOperationInProgress
+from ..errors import AccountOperationInProgress, SklandException, says_expired
 from ..model import Character, CharacterDefault, SkUser
 from ..schemas.account import (
     CRED, BindingAccountSnapshot, BindingCardMode, BindingRoleSnapshot, BoundRoleCardAccount, BoundRoleCardItem,
@@ -62,10 +63,14 @@ def stored_role(role: Character) -> BindingRoleSnapshot:
     )
 
 
+def missing_games(stored: Iterable[Character], snapshot: BindingAccountSnapshot) -> set[str]:
+    """已存的角色里，森空岛这次整款没列的游戏。列表里有、只是标着删除或封禁的不算。"""
+    return {role.app_code for role in stored} & GAME_NAMES.keys() - {role.app_code for role in snapshot.roles}
+
+
 def nothing_usable(stored: Iterable[Character], snapshot: BindingAccountSnapshot) -> bool:
-    """森空岛这次多半没给全：一个能用的角色都没列，已存的某款游戏又整个不见了。列表里有、只是标着删除或封禁的不算不见。"""
-    missing = {role.app_code for role in stored} & GAME_NAMES.keys() - {role.app_code for role in snapshot.roles}
-    return bool(missing) and not any(role.is_available for role in snapshot.roles)
+    """森空岛这次多半没给全：一个能用的角色都没列，已存的某款游戏又整个不见了。"""
+    return bool(missing_games(stored, snapshot)) and not any(role.is_available for role in snapshot.roles)
 
 
 def first_default(roles: list[BindingRoleSnapshot]) -> BindingRoleSnapshot | None:
@@ -89,7 +94,7 @@ async def save_roles(account: SkUser, snapshot: BindingAccountSnapshot, session:
     """让这个账号的角色和森空岛的列表一致，返回默认角色因此没了的游戏。由调用方提交。
 
     列表里整款不见了的游戏，已存的角色先留着：可能是玩家注销了那款游戏，也可能只是森空岛这次没给全，
-    而删角色会连抽卡记录一起删。确认真的没了由每周体检来做。
+    而删角色会连抽卡记录一起删。确认真的没了由每天的体检来做。
     """
     had = {role.app_code for role in await get_user_characters(account.owner_id, None, session)}
     defaults = set(await session.scalars(
@@ -129,8 +134,29 @@ async def _bound_apps(state: CredentialState) -> list:
     return await SklandAPI.get_binding(CRED(cred=state.cred, token=state.cred_token))
 
 
-async def sync_account(account_id: int) -> set[str] | None:
-    """重新读这个账号的角色并存下，返回默认角色因此没了的游戏；没更新成为 None。请求期间不占数据库连接。"""
+async def games_left(login: SkUser | CredentialState, role: Character) -> set[str] | None:
+    """这个角色已经不在森空岛的列表里时，列表里还有哪几款游戏的角色；角色还在、或者问不清时是 None。"""
+    try:
+        snapshot = BindingAccountSnapshot.from_apps("", await _bound_apps(login))
+    except SklandException:
+        return None
+    usable = {listed_key(one) for one in snapshot.roles if one.is_available}
+    # 一个能用的角色都没列，多半是森空岛这次没给全
+    return {game for game, _, _ in usable} if usable and stored_key(role) not in usable else None
+
+
+@dataclass
+class Synced:
+    """一个账号的角色更新完，要告诉成员的。"""
+
+    lost: set[str]  # 默认角色因此没了的游戏
+    listed: set[str]  # 森空岛列了能用的角色的游戏
+    missing: set[str]  # 森空岛整款没列、已存的角色先留着的游戏
+    dropped: bool  # 有角色连同记录清掉了
+
+
+async def sync_account(account_id: int, expired: list[int] | None = None) -> Synced | None:
+    """重新读这个账号的角色并存下；没更新成为 None，其中登录过期的记进 expired。请求期间不占数据库连接。"""
     async with get_session() as session:
         account = await session.get(SkUser, account_id)
         if account is None:
@@ -143,25 +169,32 @@ async def sync_account(account_id: int) -> set[str] | None:
         return await retry_deadlock(partial(_save_sync, account_id, snapshot, renewed))
     except Exception as e:  # 一个账号出什么错都只算它没更新：后面可能还有别的账号
         logger.warning(f"Skland roles not updated: {type(e).__name__}")
+        if expired is not None and isinstance(e, SklandException) and says_expired(str(e)):
+            expired.append(account_id)
         return None
 
 
 async def _save_sync(
     account_id: int, snapshot: BindingAccountSnapshot, renewed: CredentialState | None,
-) -> set[str] | None:
+) -> Synced | None:
     async with get_session() as session:
         await begin_write(session)
         if (account := await lock_account(session, account_id)) is None:  # 读列表期间解绑了
             return None
         if renewed is not None:
             account.cred, account.cred_token = renewed.cred, renewed.cred_token
-        if nothing_usable(await get_account_characters(account_id, session), snapshot):
+        stored = await get_account_characters(account_id, session)
+        missing, before = missing_games(stored, snapshot), set(map(stored_key, stored))
+        if nothing_usable(stored, snapshot):
             logger.warning("Skland roles not updated: the list has no usable role and lacks a game this account has")
-            lost = None
+            synced = None
         else:
             lost = await save_roles(account, snapshot, session)
+            after = set(map(stored_key, await get_account_characters(account_id, session)))
+            listed = {role.app_code for role in snapshot.roles if role.is_available}
+            synced = Synced(lost, listed, missing, bool(before - after))
         await session.commit()
-    return lost
+    return synced
 
 
 async def roles_card(

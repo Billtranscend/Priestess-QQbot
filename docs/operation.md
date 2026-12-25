@@ -18,15 +18,14 @@
 ```bash
 cd /opt/priestess-qqbot
 sudo systemctl stop nonebot
-cp -a data/nonebot_plugin_orm/db.sqlite3 ~/db-before-update.sqlite3   # 先备份数据库；用 PostgreSQL 的见下面
+cp -a data ~/data-$(date +%F-%H%M)   # 先备份：数据库也在里面；用 PostgreSQL 的见下面
 git pull
-.venv/bin/pip install -r requirements.txt -r requirements-official.txt -c requirements.lock
+.venv/bin/pip install -r requirements.txt -c requirements.lock
 .venv/bin/python deploy/orm_cli.py upgrade
 sudo systemctl start nonebot
 ```
 
-用 PostgreSQL 的，备份换成 `sudo -u postgres pg_dump priestess > ~/db-before-update.sql`，装依赖的那条命令后面再装一次驱动：
-`.venv/bin/pip install 'psycopg[binary]' -c requirements.lock`。
+用 PostgreSQL 的，再备份一份数据库：`sudo -u postgres pg_dump priestess > ~/db-$(date +%F-%H%M).sql`。旧的几份用不着了就删掉。
 
 自己改过仓库里的文件（比如 `help.html`）时，`git pull` 可能会停下来。先 `git stash` 收起改动，更新完再 `git stash pop` 放回来。
 
@@ -40,26 +39,34 @@ sudo systemctl start nonebot
 `git pull` 之后用 `.venv/bin/python deploy/restart_when_idle.py 1800` 重启。它会避开定时任务的时段，等到没有指令在处理时才重启，免得打断群友。
 23:29 到 0:50 多半等不到，别挑这段时间。后面的数字是最多等多少秒，不写是 180，等不到就不重启。
 这个脚本只认 `nonebot.service` 这个服务名，还要当前用户能免密码执行 `sudo`。
+不能免密码的，或者只是改了 `.env`，直接 `sudo systemctl restart nonebot`，正在处理的指令会断掉。
 
 自己改代码的，先看 [开发说明](development.md)。
 
 ## 从旧版本更新
 
-第一次部署的跳过这一节。`.venv/bin/pip show nonebot-plugin-skland` 有结果的，就是旧版本。
+第一次部署的跳过这一节。更新之前 `requirements.txt` 里写着 `nonebot2` 的，就是旧版本，跑在 NoneBot 上。现在的版本不用它了。
+先看完下面几条再动手：自己写的插件要先移走，`.env` 里数据库的设置要先改好。别的照上面的步骤做，绑定、角色和抽卡记录都留在原来的数据库里。
 
-旧版本装着 nonebot-plugin-skland、nonebot-plugin-htmlrender 这些插件，还开着一个网页服务器，现在都用不到了。
-上面的步骤照做就行，绑定、角色和抽卡记录都留在原来的数据库里：
-
-- 那些插件建的表照样能认，`deploy/orm_cli.py upgrade` 会接上。数据库是 nonebot-plugin-skland 更早的版本留下的，也由这条命令升上来。
-  要是 `data/nonebot_plugin_orm/migrations/` 里缺了旧插件的迁移脚本，命令会停下来，告诉你怎么先升级，里面的数据不会动。
-- 名字像旧插件的文件夹还在用，不要删：`data/nonebot_plugin_skland/`、`cache/nonebot_plugin_skland/` 里是游戏数据、图片和签到结果，
-  `cache/render_image_cache/` 里是图片。
+- 群友用起来没有区别，指令都一样。接着 nonebot-bison 的例外：现在的版本接不了它。还要用它，就停在 `with-bison` 标签那一版：
+  `git pull` 换成 `git fetch --tags && git checkout with-bison`，其余照那一版的说明做。
+- 以前插件建的表照样能认，`deploy/orm_cli.py upgrade` 会接上。命令要是停下来，说数据库的版本太旧，照它写的先升级一次，里面的数据不会动。
+- 以前每个人有一个 90 亿起的编号，每个群有一个 80 亿起的，从 NapCat 版认出来的是原来的 QQ 号和群号。现在直接用平台的 OpenID。
+  `SUPERUSERS`、封禁名单里写着这些号码的照样认，不用改；竞速成绩、封禁名单、谁退出了榜单，启动时自动换成新的记法，都在 `data/` 里。
+- 旧版本认不得新的记法。以后要退回去，就用更新前拷的那一份：停下机器人，`git checkout with-nonebot`，照那一版的部署说明装依赖，
+  把那份 `data/` 放回去，用 PostgreSQL 的连数据库一起，再启动。`SUPERUSERS` 已经换成 OpenID 的，要改回编号，旧版本只认编号。
+- 名字像旧插件的文件夹还在用，不要删：`data/nonebot_plugin_orm/` 是数据库，`data/nonebot_plugin_skland/`、`cache/nonebot_plugin_skland/` 里是游戏数据、图片和签到结果，
+  `cache/render_image_cache/` 里是图片，`data/official_bridge/` 里是见过的人和群、封禁名单。
 - 浏览器不用重装：`data/browsers` 里没有时，会去 `data/nonebot_plugin_htmlrender` 和 `~/.cache/ms-playwright` 找。
-- `.env` 里 `DRIVER`、`HOST`、`PORT`、`ONEBOT_ACCESS_TOKEN`、`LOCALSTORE_USE_CWD`、`HELP_USER_GROUP`、`HELP_BISON`、`OFFICIAL_BRIDGE_ONEBOT_CLIENTS`、`OFFICIAL_BRIDGE_MENTION_MARKUP` 和 `SKLAND__` 开头的设置没有用了，
-  `QQ_BOTS` 里的 `token` 也不用写了，都可以删掉。
-- 明日方舟的数据和图片直接从 GitHub 下载，不再经过 gh-proxy.com，服务器要能访问 `raw.githubusercontent.com` 和 `api.github.com`。
+- `.env` 里只有 [配置](deploy-official.md#配置) 那张表里的项有用，别的都可以删掉。`QQ_BOTS` 里只要 `id` 和 `secret`，`intent` 里除了 `group_members` 都不用写了。
+  数据库只看 `SQLALCHEMY_DATABASE_URL` 和 `SQLALCHEMY_ENGINE_OPTIONS`。写过 `SQLALCHEMY_BINDS`、`SQLALCHEMY_ENGINE_OPTIONS__POOL_SIZE` 这类的，
+  要改成这两项，不然打开的是另一个库。用 `LOCALSTORE_DATA_DIR` 把数据放在别处的，把那里面的东西都搬进 `data/`，现在只认这个文件夹。
+  启动时日志里会点名说哪几项没有用。
+- `NICKNAME` 里的名字，前面带 @ 才算叫机器人，比如 `@小祭司 /skl角色`。只写名字、不带 @ 的不再认。
+- 照 NoneBot 写的自己的插件（`local_plugins/`）不能再用，要改成 [现在的写法](development.md#架构)，更新之前先把它们移走，它们建过的表留在数据库里不碍事。不想改的，停在 `with-nonebot` 标签那一版：
+  `git pull` 换成 `git fetch --tags && git checkout with-nonebot`，其余照那一版的说明做。那一版不再更新。
 - 用不着的旧包留着不影响运行，只有 `h2` 要卸掉，不然每次启动都有一条警告，建网络连接也慢一点：`.venv/bin/pip uninstall h2 hpack hyperframe`。
-  想清干净的话，停下机器人，删掉 `.venv`，照 [部署](deploy-official.md#部署步骤) 第 3 步重新建一个最省事。用 PostgreSQL 的还要再装一次驱动，见 [用 PostgreSQL](deploy-official.md#用-postgresql)。
+  想清干净的话，停下机器人，删掉 `.venv`，照 [部署](deploy-official.md#部署步骤) 第 3 步重新建一个最省事。
 
 从 NapCat 版过来的，要先用 `migration-final` 标签那一版，见 [从 NapCat 版迁移](migrate-to-official.md)。
 
@@ -77,14 +84,13 @@ sudo systemctl start nonebot
 | 01:08 | 收集高难关卡战绩和成员的配装、持有干员，更新竞速榜、出场率和各种统计 | `endfield_guide` |
 | 01:15 | 两款游戏的欧非榜全员重算 | `skland_gacha_rank` |
 | 02:10 | 汇总已绑定账号的明日方舟练度，干员资料卡用它 | `arknights_wiki` |
+| 04:00 | [账号体检](#账号体检)：细查当晚没签上的账号，失效的解绑 | `skland_health` |
 | 04:40 | 补齐缺少的明日方舟技能图标和干员头像 | `skland_resource_resilience` |
 | 04:45 | 删掉已解绑的角色留下的小黑盒数据 | `heybox_import` |
 | 06:10、18:10 | 续期小黑盒登录，用 `/小黑盒登录` 登录过才运行 | `heybox_import` |
 | 09:00 | 更新明日方舟的数据和终末地卡池表 | `skland_resource_resilience`、`skland_ef_pools` |
 | 10:30 | 卫戍榜统计 | `arknights_garrison` |
 | 23:30 | 签到前先把各账号的森空岛 token 刷新好 | `skland/nightly`、`skland_exits` |
-
-每周一 04:00 还会做一次 [账号体检](#账号体检)（`skland_health`）。
 
 **隔一阵查一次**
 
@@ -106,8 +112,8 @@ sudo systemctl start nonebot
   从来没有过数据的，启动后几分钟内先收集一次。
 - **限速和出口 IP**：森空岛的防火墙会数每个 IP 每分钟发来多少请求，超了就拦 3 分钟，所以每晚的任务都按每分钟的请求数限速。
   出口 IP 就是服务器连外网用的 IP，一般只有一个。有几个的，把额外那几个的本机地址写进 `data/skland_health/exits.json`，
-  例如 `["10.0.0.12"]`，连默认的在内最多 3 个。token 刷新、签到、抽卡同步、战绩收集和卫戍榜统计会按账号分到各个出口，
-  出口多一个，总速度多一份。连不上的出口当晚自动跳过。每周体检只走默认出口。
+  例如 `["10.0.0.12"]`，连默认的在内最多 3 个。token 刷新、签到、抽卡同步、战绩收集、账号体检和卫戍榜统计会按账号分到各个出口，
+  出口多一个，总速度多一份。连不上的出口当晚自动跳过。
 - **签到**：一轮签完两款，每个出口同时签 20 个账号。被拦时自动放慢，没签上的最后重签一遍。
   token 是森空岛的临时登录凭证，约 40 分钟失效，所以 23:30 先刷新好，零点那一轮就只剩签到本身。
 - **抽卡同步**：终末地每次只拉新记录，每人每 30 天完整核对一次。新绑定的账号马上排进队列。
@@ -131,25 +137,29 @@ sudo systemctl start nonebot
 
 ## 账号体检
 
-每周一 04:00 自动做，超级用户发 `/森空岛体检` 可以随时看一遍。按下面几条处理：
+每天 04:00 自动做。夜里的签到已经把每个账号过了一遍，所有角色都签上的，登录和角色就都是好的，不用再查。
+所以每天只细查没签上的；另外每个账号一周轮到一次，更新角色、看下面的 14 天规则。
+超级用户发 `/森空岛体检` 可以随时把全部账号看一遍。按下面几条处理：
 
 | 情况 | 怎么处理 | 备份 |
 |---|---|---|
-| 登录已失效 | 解绑。要森空岛明确答复过期才算；只回了说不清的错误的，连续两个周一都这样才算。只说限流、繁忙的，等下周再查 | 有 |
+| 登录已失效 | 解绑。还绑着别的森空岛账号的，过期那个先留 5 天，这几天签到、更新角色和用到它的指令会叫他重新扫码。要森空岛明确答复过期才算；只回了说不清的错误的，满 5 天都这样才算。只说限流、繁忙的，第二天再查 | 有 |
 | 森空岛标着已删除或已封禁的角色 | 连同抽卡记录清除。账号下一个有效的明日方舟、终末地角色都不剩的，整个账号清除 | 没有 |
-| 不在森空岛绑定列表里、签到状态查询又被拒的角色 | 连续两个周一都这样才删；账号的角色都这样，就解绑整个账号。只是列表里没有、签到状态还查得到的，照样保留：森空岛有时返回的列表不全 | 有 |
-| 本人不在机器人任何群里，也不是机器人好友 | 一发现就停掉为他跑的定时任务，周一体检时还是这样就解绑。在那之前他发言、进群或加好友，任务就恢复。超级用户不受影响 | 有 |
+| 不在森空岛绑定列表里、签到状态查询又被拒的角色 | 满 5 天都这样才删，中间好过一次就从头算；账号的角色都这样，就解绑整个账号。只是列表里没有、签到状态还查得到的，照样保留：森空岛有时返回的列表不全 | 有 |
+| 本人不在机器人任何群里，也不是机器人好友 | 一发现就停掉为他跑的定时任务，满 7 天还是这样就解绑。在那之前他发言、进群或加好友，任务就恢复。超级用户不受影响 | 有 |
 | 账号下每个明日方舟、终末地角色都超过 14 天没登录游戏 | 连同全部抽卡记录清除 | 没有 |
 
 - 在不在群是推断的，见部署页的 [平台的限制](deploy-official.md#平台的限制)。只在私聊里用过机器人、后来又删了好友的人，
-  即使还在某个群里也会被当成离开，重新绑定就能再用。哪次查不清，这次谁都不按这一条解绑。
+  即使还在某个群里也会被当成离开，重新绑定就能再用。哪次查不清，或者像是走了的人超过 30 个、也超过绑定人数的 5%，
+  这次谁都不按这一条解绑，加了 `不限` 也一样。
 - 14 天规则看的是游戏里的最后登录时间，用机器人、自动签到都不算；最近 14 天有官方抽卡记录的算登录过。
   读不到登录时间的不清，超级用户名下的账号也不清。
-- 每种原因一次最多删 30 个或这次检查数的 5%，取大的，多出来的留到下次，体检报告里会写。确认没问题，发 `/森空岛体检 清理 不限` 放行。
+- 每种原因一次最多删 10 个或绑定总数的 1%，取大的，多出来的留到下次，体检报告里会写。确认没问题，发 `/森空岛体检 清理 不限` 放行。
   14 天规则不留备份，所以更小心：超过上限时一个都不清，要发 `/森空岛体检 清理 不限` 才放行；登录时间问不清的太多时也一个都不清，加了 `不限` 也不放行。
-- 被解绑的人不会收到通知。
+- 被解绑的人不会收到通知。登录过期解绑的，14 天内再发指令，机器人会说登录过期了、重新扫码抽卡记录会补回来。
 
-要留备份的，每删一个都先把删掉的行追加进备份，留 14 天，恢复的办法见 [备份](#备份)。
+要留备份的，每删一个都先把删掉的行追加进备份，留 14 天。这 14 天里重新扫码绑定，抽卡记录会自动补回来，
+一份备份只补一次；要连绑定一起恢复，见 [备份](#备份)。
 
 ## 数据与隐私
 
@@ -157,17 +167,18 @@ sudo systemctl start nonebot
 
 | 在哪 | 是什么 |
 |---|---|
-| 数据库（SQLite 的在 `data/nonebot_plugin_orm/`） | 森空岛登录凭证、角色、抽卡记录，成员的编号 |
+| 数据库（SQLite 的在 `data/nonebot_plugin_orm/`） | 森空岛登录凭证、角色、抽卡记录，每个成员的 OpenID 和成员编号，从 NapCat 版过来的还有原来的 QQ 号。成员编号从 1 起，不是以前 90 亿起的那种 |
 | `.env.prod` | 机器人的 AppSecret |
-| `data/official_bridge/idmap.sqlite3` | 平台标识和编号的对应，还有昵称、群名、群名片、最后一次发言和退群的时间。机器人离开一个群，这个群的部分就删掉 |
-| `data/endfield_guide/` | 高难关卡的最佳通关和阵容，配装和持有的干员，按编号记 |
+| `data/official_bridge/idmap.sqlite3` | 见过的人和群：OpenID、昵称、群名、群名片、是不是好友、最后一次发言和退群的时间。从 NapCat 版过来的，还有认出来的 QQ 号、群号，和当时存下的群成员名单（`roster` 表，现在不用了）。机器人离开一个群，这个群的部分就删掉 |
+| `data/endfield_guide/` | 高难关卡的最佳通关和阵容，配装和持有的干员，按成员编号记 |
 | `data/arknights_garrison/board.json` | 卫戍榜，有上榜者游戏里的名字 |
-| `data/arknights_garrison/history.sqlite3` | 卫戍协议的对局：策略、盟约层数、Boss、时长。不存阵容和名字，角色只记哈希。换赛季也留着，角色解绑后，下一次 10:30 统计完就删 |
+| `data/arknights_garrison/history.sqlite3` | 卫戍协议的对局：策略、盟约层数、Boss、时长。不存阵容和名字，角色只记哈希。换赛季也留着，角色解绑后，下一次 10:30 统计完就删；账号体检解绑的，和它的备份一起留 14 天 |
 | `data/arknights_wiki/members.sqlite3` | 干员的练度，资料卡上的练度统计用，留 14 天，不存名字 |
 | `data/skland_activity/activity.sqlite3` | 活跃档用的：角色上次在线的时间、每天的理智、成员哪天发过哪款游戏的指令。理智和指令只留 14 天，不存凭证、昵称和游戏 ID |
-| `data/skland_gacha_rank/` | 欧非榜用的：每个人的平均抽数和 UP 数，按编号记 |
-| 上面几个文件夹里的 `optout.json`、`arknights_optout.json` | 谁不参加哪张榜，按编号记 |
-| `data/official_bridge/blocked.json`、`data/shared/blocked_skland.json` | 封禁名单：编号，森空岛账号 |
+| `data/skland_gacha_rank/` | 欧非榜用的：每个人的平均抽数和 UP 数，按成员编号记 |
+| 上面几个文件夹里的 `optout.json`、`arknights_optout.json` | 谁不参加哪张榜，按成员编号记 |
+| `data/skland_auto_gacha/` | 每个人上次同步抽卡记录的时间、成没成、新增了几条，按成员编号记 |
+| `data/official_bridge/blocked.json`、`data/shared/blocked_skland.json` | 封禁名单：OpenID，森空岛账号 |
 | `data/heybox_import/` | 导入时从小黑盒「抽卡分析」读到的数据，有小黑盒 ID 和游戏 UID，以后有新的官方记录时要拿它核对；`login/` 里是专用小黑盒账号的登录状态 |
 | `cache/nonebot_plugin_skland/` 里的两个签到结果 | 上一轮签到每个角色的昵称、UID 和结果 |
 | `backups/skland-health/` | 账号体检删除前的备份，留 14 天。里面有登录凭证 |
@@ -181,15 +192,17 @@ sudo systemctl start nonebot
 - 欧非榜和卫戍榜不分群，其他群的人会看到上榜者游戏里的角色名，群名片只在本群显示。都可以发指令退出，见 [榜单和统计怎么算](commands.md#榜单和统计怎么算)。
 - 配装、组队、持有率、`/卫戍统计` 只出汇总，不出现任何人。
 - 小黑盒导入只在本人发出指令时，读他小黑盒的「抽卡分析」页面。
-- 机器人日志不记聊天内容（`plugins/log_privacy`），但会有成员和群的编号，分享日志前自己处理一下。
-  systemd 日志的保留时间按需要设，比如 `MaxRetentionSec=30day`。
+- 机器人日志不记聊天内容，也不记是谁发的，只记用了哪条指令、花了几秒。例外是 `SUPERUSERS` 空着的时候，
+  私聊它的人的 OpenID 会写进日志，所以部署好就填上。
+- 日志由 systemd 收着。想只留一段时间，在 `/etc/systemd/journald.conf` 的 `[Journal]` 下面写一行 `MaxRetentionSec=30day`，
+  再运行 `sudo systemctl restart systemd-journald`，整台机器的日志都按它。
 
 **怎么删**
 
 - 本人发 `/skl解绑`，凭证、角色和抽卡记录马上删掉，不留备份。
 - 榜单和统计里的，欧非榜 10 分钟内、卫戍榜马上不显示，其余的到第二天上午全部清掉。小黑盒的数据第二天凌晨删。
-- 只剩编号、昵称和「不参加哪张榜」的名单会留着。
-- 解绑不等于离开机器人：还在同一个群里说话，编号和昵称照样记。
+- 只剩成员编号、OpenID、昵称、「不参加哪张榜」的名单和上次同步抽卡记录的时间会留着。哪天发过哪款游戏的指令，满 14 天才删。
+- 解绑不等于离开机器人：还在同一个群里说话，昵称和最后发言的时间照样记。
 
 ## 备份
 
@@ -197,19 +210,21 @@ sudo systemctl start nonebot
 只恢复数据库的话，启动之前把成员编号往后挪，不然新来的人会分到别人用过的编号，连同他的成绩：
 
 ```bash
-# SQLite
+# SQLite。没有 sqlite3 这个命令的，先 sudo apt install -y sqlite3
 sqlite3 data/nonebot_plugin_orm/db.sqlite3 "INSERT INTO nonebot_plugin_user_user (id, name, created_at) SELECT max(id) + 10000, '-', current_timestamp FROM nonebot_plugin_user_user"
 # PostgreSQL
 sudo -u postgres psql -d priestess -c "SELECT setval(pg_get_serial_sequence('nonebot_plugin_user_user', 'id'), max(id) + 10000) FROM nonebot_plugin_user_user"
 ```
 
 仓库里没有自动备份，要自己安排。先停下机器人再拷，或者用数据库自己的备份命令：SQLite 的文件在运行中直接拷可能不完整。
+放回 SQLite 的文件时也先停下机器人，旁边有同名的 `-wal`、`-shm` 就先删掉，不然打开会出错。
 
 最省事的是把 `.env`、`.env.prod` 和整个 `data/` 拷走，`data/browsers` 不用拷。用 PostgreSQL 的，数据库另外导出。
+自己写过插件的，`local_plugins/` 也要拷，它不在仓库里。
 只想拷要紧的，是这些：
 
 - 数据库、`.env` 和 `.env.prod`；
-- `data/official_bridge/`：编号的对应，封禁的编号；
+- `data/official_bridge/`：谁叫什么、在哪个群，封禁了谁；
 - `data/shared/`：封禁的森空岛账号；
 - `data/arknights_garrison/`：卫戍协议的对局，谁退出了卫戍榜；
 - `data/endfield_guide/`、`data/skland_gacha_rank/`：竞速榜的成绩，谁退出了竞速榜和欧非榜。丢了的话，退出过的人会重新上榜；
@@ -240,7 +255,7 @@ sudo -u postgres psql -d priestess -c "SELECT setval(pg_get_serial_sequence('non
 **出图很慢。** 一张图通常要 5 到 20 秒，别重复发同一条指令。
 清晰度和体积在哪里调，见 [开发说明](development.md#图片清晰度与体积)。
 
-**升级了某个依赖之后起不来。** 按 `requirements.txt`、`requirements-official.txt` 加 `-c requirements.lock` 装，不要单独升级。
+**升级了某个依赖之后起不来。** 按 `requirements.txt` 加 `-c requirements.lock` 装，不要单独升级。
 有几个包的内部函数被这里的代码换掉了，版本不对会起不来，或者悄悄失效，见 [开发说明](development.md#固定的依赖版本)。
 
 **图里的中文显示成方块。** 装上 `fonts-wqy-zenhei`，然后重启。

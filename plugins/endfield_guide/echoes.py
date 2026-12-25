@@ -24,7 +24,6 @@ from urllib.parse import urlencode
 
 import httpx
 from loguru import logger
-from nonebot.exception import MatcherException
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,7 +33,7 @@ import plugins.skland_activity as activity
 from plugins import members_file
 from plugins import skland_exits as exits
 from plugins.endfield_wiki.data import TIERS, split_stage_name
-from plugins.members import marked, to_list
+from plugins.members import marked, off_list, on_list
 from plugins.members.model import Bind
 from plugins.shared import tell_superusers, write_json
 from plugins.skland.model import Character, CharacterDefault, SkUser
@@ -302,11 +301,11 @@ class EchoStore:
             self._frozen_index, self._frozen_stamp = index, stamp
         return deepcopy(self._frozen_index.get(owner, {}))
 
-    def set_optout(self, owner: int, marks: set[str], out: bool) -> None:
-        """退出或重新加入统计；marks 是他在名单上的全部标记（plugins.members.marks_of）。"""
+    def set_optout(self, owner: int, out: bool) -> None:
+        """退出或重新加入统计。"""
+        change = on_list if out else off_list
         with self._publish:
-            listed = self._marks()
-            write_json(self.optout_file, sorted(listed | to_list(marks) if out else listed - marks))
+            write_json(self.optout_file, sorted(change(self._marks(), owner)))
         if out:
             self.forget({owner})
 
@@ -477,8 +476,6 @@ class EchoStore:
                 records.update(self._frozen_for(owner))
                 snapshot = {"ts": time.time(), "character_id": char.id, "records": records}
                 break
-            except MatcherException:
-                raise
             except Exception as e:
                 if isinstance(e, RecordError) or attempt:
                     _count_failure(stats, "", e)
@@ -514,8 +511,6 @@ class EchoStore:
             rosters = await self._other_rosters(pairs[1:], (build_members.get(owner) or {}).get("rosters") or {}, stats)
             rosters[str(char.id)] = role_roster(detail)
             return {"ts": time.time(), "chars": extract(detail), "rosters": rosters}
-        except MatcherException:
-            raise
         except Exception as e:
             _count_failure(stats, what, e)
             return e
@@ -557,8 +552,6 @@ class EchoStore:
             try:
                 rosters[key] = role_roster(await _card_detail(user, char))
                 stats["other_roles"] += 1
-            except MatcherException:
-                raise
             except Exception as e:
                 _count_failure(stats, "other_roles", e)
                 if key in previous:
@@ -606,8 +599,6 @@ async def _skip(
     """活跃档：这一晚不读这个人时返回原因（idle：上次读过之后没在线过；not_due：还没轮到），照读时为 None。定不了时照读。"""
     try:
         verdict = await activity.stored_verdict(session, "endfield", owner, last_read, roles=roles, numbers=numbers)
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"War Echoes: activity tier unknown, read anyway ({type(e).__name__})")
         return None
@@ -640,14 +631,10 @@ async def _commit(session: AsyncSession, stats: Counter) -> bool:
     try:
         await session.commit()
         return True
-    except MatcherException:
-        raise
     except Exception as e:
         stats["commit_locked" if isinstance(e, OperationalError) else f"commit_{type(e).__name__}"] += 1
     try:
         await session.rollback()
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"War Echoes rollback failed: {type(e).__name__}")
     return False

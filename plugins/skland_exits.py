@@ -15,7 +15,6 @@ from typing import Any
 
 import httpx
 from loguru import logger
-from nonebot.exception import MatcherException
 
 from priestess.app import on_stop
 
@@ -137,8 +136,6 @@ _stopping = False
 async def _close(client: httpx.AsyncClient) -> None:
     try:
         await client.aclose()
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Skland exits: client close failed ({type(e).__name__})")
 

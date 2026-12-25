@@ -6,7 +6,6 @@ from collections import Counter
 
 from sqlalchemy import func, select
 
-from plugins import old_numbers
 from plugins.members.model import OPENID, Bind
 from plugins.shared import block_skland
 from plugins.skland.model import Character, GachaRecord, SkUser
@@ -26,7 +25,7 @@ def ban_targets(asked: Asked) -> set[str]:
     """@ 到的，和写出号码的；写的不是号码时，是昵称或群名片正好是这几个字的。"""
     people, words = {person.id for person in asked.mentions}, asked.text.split()
     if words and all(word.isdigit() for word in words):
-        return people | {found for word in words if (found := old_numbers.person(word))}
+        return people | {found for word in words if (found := bot.people.person_of(word))}
     return people | bot.people.named(asked.text)
 
 
@@ -66,7 +65,7 @@ async def ban_people(people: list[str]) -> Counter:
     async with get_session() as session:
         owners = select(Bind.bind_id).where(Bind.platform == OPENID, Bind.platform_id.in_(people))
         skland = {s for s in (await session.scalars(select(SkUser.skland_user_id).where(SkUser.owner_id.in_(owners)))).all() if s}
-    blocked.block(str(old_numbers.of_person(person)) for person in people)
+    blocked.block(people)
     block_skland(skland)
     done = await erase_blocked()
     done["people"], done["skland"] = len(people), len(skland)

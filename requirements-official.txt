@@ -1,3 +1,0 @@
-# 官方机器人要的依赖，和 requirements.txt 一起装。
-nonebot2[websockets]==2.5.0
-websockets==17.0.1

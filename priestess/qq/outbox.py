@@ -66,7 +66,7 @@ class NotSent(Exception):
 
     unclear：没等到回答，可能已经到了，再发会重复；again：肯定没到，过一会儿再发也许就行；都不是：平台说不行。
     too_fast：再发之前要等久一点，平台说发得太快了；no_room：是我们自己没有名额了，平台没有说什么。
-    picture：是图没交上去，这一条还一个字都没发，去掉图可以马上再发。
+    picture：图没交上去，或者回答时带图的这一条平台不收：还一个字都没发，去掉图可以马上再发。
     """
 
     def __init__(self, cause: PlatformError, sent: Sent, picture: bool = False) -> None:
@@ -222,7 +222,11 @@ class Outbox:
                     draft.body["message_reference"], quote = {"message_id": quote}, ""
                 sent.posted.append(await self._with_picture(draft, on, sent))
         except PlatformError as e:
-            raise NotSent(e, sent) from e
+            # 图交上去了，带着它的这一条平台说不收：在回答谁的话，去掉图还说得出。推送的不算，调用方会带着图再来；
+            # 平台自己坏了的也不算，说不准收没收下，这时再说别的多半也不行
+            answering = on.ticket is not None or bool(on.person)
+            words_go = not (isinstance(e, Unclear) or e.code in FINAL or _too_fast(e) or _broke(e.code))
+            raise NotSent(e, sent, picture=bool(picture and answering and words_go and not sent.posted)) from e
         finally:
             self._give_back(on)
             self.sending[to] -= picture
@@ -286,9 +290,14 @@ class Outbox:
         raise AssertionError("the last try returns or raises")
 
     async def _post(self, draft: _Draft, to: Chat, attached: dict[str, Any]) -> Posted:
-        refused = False
+        body, refused = draft.body | attached, False
         try:
-            return await self.platform.post(to, draft.body | attached)
+            try:
+                return await self.platform.post(to, body)
+            except NotReached:
+                if "msg_seq" not in attached:  # 主动发的由调用方再来
+                    raise
+                return await self.platform.post(to, body)  # 回答连都没连上，一定没到：原样再来一次
         except Refused as e:
             refused = e.code == NO_UNPROMPTED
             raise

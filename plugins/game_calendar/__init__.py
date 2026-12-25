@@ -29,42 +29,24 @@ from html import escape
 from typing import Callable
 
 import httpx
-from loguru import logger
-from nonebot import on_command, on_regex, require
-from nonebot.adapters import Message
-from nonebot.adapters.onebot.v11 import MessageSegment
-from nonebot.exception import MatcherException
-from nonebot.params import CommandArg, RegexDict
-from nonebot.permission import SUPERUSER
-from nonebot.plugin import PluginMetadata
 
-require("plugins.skland")
-require("plugins.endfield_wiki")
-require("plugins.skland_ef_theme")
-require("plugins.skland_resource_resilience")
-
-from plugins import answers, ef_theme, group_notice
-from plugins.skland_ef_theme.gacha import weapon_banner
+from plugins import ef_theme
 from plugins import endfield_wiki as wiki
+from plugins import group_notice
 from plugins.endfield_wiki import data as wiki_data
-from plugins.quick_buttons import send_buttons
-from plugins.shared import first_bot, write_json
+from plugins.shared import write_json
 from plugins.skland.config import GACHA_DATA_PATH
+from plugins.skland_ef_theme.gacha import weapon_banner
 from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data
 from plugins.skland_resource_resilience import renew_data
-from priestess.app import on_start, scheduler
+from priestess import Asked, Message, Work, answer, bot, command, finish, logger, on_message, send_buttons
+from priestess.app import in_background, on_start, scheduler
+from priestess.commands import COMMAND_ORDER
 from priestess.paths import data_dir
 
 from . import arknights, themes
 from .schemas.arknights import Snapshot as ArkSnapshot
 from .services import ark_merge, ark_sources, merge, sources
-
-__plugin_meta__ = PluginMetadata(
-    name="Game calendar",
-    description="终末地与明日方舟的活动日历，活动开启时在各群发送通知图。",
-    usage="/zmd活动  /mrfz活动  /活动",
-    type="application",
-)
 
 CN = timezone(timedelta(hours=8))  # 北京时间
 WIDTH = 1000
@@ -74,6 +56,8 @@ ARKNIGHTS_NOTICES_FILE = data_dir("game_calendar") / "arknights_notices.json"
 ARKNIGHTS_SOURCE = "ArknightsGameResource 游戏解包"
 ENDFIELD_FILE = data_dir("game_calendar") / "endfield_sources.json"
 ENDFIELD_REFRESH_MINUTES = 30
+NOT_READY = "活动数据还没有同步好，请稍后再试"
+NOT_DRAWN = "活动日历生成失败，请稍后再试"
 IN_PROGRESS = "进行中"
 THROUGH = "至 {end:%m/%d %H:%M}"
 NO_UPCOMING_THROUGH = "{end:%m/%d %H:%M} 前暂无已公布的新活动"
@@ -115,10 +99,6 @@ COMMAND = re.compile(
     rf"^/\s*(?:(?P<endfield>{'|'.join(ENDFIELD_WORDS)})|(?P<arknights>{'|'.join(ARKNIGHTS_WORDS)})|(?P<both>{'|'.join(BOTH_WORDS)}))?\s*的?(?:活动日历|活动列表|活动|日历)\s*$",
     re.IGNORECASE,
 )
-
-calendar_cmd = on_regex(COMMAND.pattern, flags=re.IGNORECASE, priority=5, block=True)
-preview_cmd = on_command("活动通知预览", permission=SUPERUSER, priority=5, block=True)
-
 
 # ── 数据 ────────────────────────────────────────────────────────────────
 
@@ -447,8 +427,6 @@ async def _banner(url: str) -> str:
                 break
             except (httpx.HTTPError, TimeoutError):
                 continue
-            except MatcherException:
-                raise
             except Exception as e:  # 网址写坏、磁盘写不进：只少这一张横幅，日历和开放通知照常发
                 logger.warning(f"Activity banner not stored: {type(e).__name__}")
                 return ""
@@ -494,8 +472,6 @@ async def _endfield_pool_url(pool_id: str, render: bool = False) -> str:
         write_json(POOL_ART_FILE, cache, ensure_ascii=False)
     except OSError as e:  # 已经问到了，只是记不下来：这次照用，下次再问
         logger.warning(f"Pool banner address not stored: {type(e).__name__}")
-    except MatcherException:
-        raise
     except Exception as e:  # 不记下来：下次再问
         logger.info(f"Pool banner address unavailable: {type(e).__name__}")
         return ""
@@ -532,8 +508,6 @@ async def _weapon_banner(pool_id: str, cutout: str) -> str:
                 timeout=httpx.Timeout(30, connect=8), follow_redirects=True,
                 headers={"User-Agent": arknights.USER_AGENT}) as client:
             return (await weapon_banner(client, pool_id, cutout)).as_uri()
-    except MatcherException:
-        raise
     except Exception:
         logger.info("Weapon pool banner unavailable; the row is drawn without it")
         return ""
@@ -610,16 +584,6 @@ def _quiet(now: datetime) -> bool:
     return QUIET_HOURS is not None and QUIET_HOURS[0] <= now.hour < QUIET_HOURS[1]
 
 
-async def _broadcast(image: bytes, done: list[int] | None = None, saved: Callable[[], None] = lambda: None,
-                     sent_to: list[int] | None = None) -> dict[str, int]:
-    """把图发到每个群，不 @全体成员；返回各种结果各几个，done、saved 和 sent_to 见 plugins/group_notice.py。"""
-    bot = first_bot()
-    if bot is None:
-        return {}
-    groups = [group["group_id"] for group in await bot.get_group_list()]
-    return dict(await group_notice.to_groups(groups, MessageSegment.image(image), [] if done is None else done, saved, sent_to))
-
-
 _check_lock = asyncio.Lock()
 _resting: dict[str, datetime] = {}  # 游戏 → 上一轮有群没发成，到这时再补
 
@@ -644,7 +608,7 @@ async def _check_game(game: Game, state: dict[str, dict], now: datetime) -> None
         announced |= stale
         state["announced"][game.key] = sorted(announced)
         _save_state(state)
-    if not fresh or _quiet(now) or now < _resting.get(game.key, now) or first_bot() is None:
+    if not fresh or _quiet(now) or now < _resting.get(game.key, now) or not bot.online:
         return
     if record and record.get("sent"):  # 重启前已经送达了一些群：只发那一轮的活动，已经发过的群跳过
         fresh = [a for a in fresh if a["keys"] & set(record["keys"])]
@@ -657,7 +621,7 @@ async def _check_game(game: Game, state: dict[str, dict], now: datetime) -> None
     started = time.time()
     image = await notice_picture(game, fresh, now)
     logger.info(f"Activity notice started for {len(fresh)} {game.key} activities, {len(record['done'])} groups already done")
-    stats = await _broadcast(image, record["done"], lambda: _save_progress(state), record["sent"])
+    stats = await group_notice.to_groups(image, record["done"], lambda: _save_progress(state), record["sent"])
     late = now - datetime.fromisoformat(record.setdefault("since", now.isoformat())) >= GIVE_UP
     # 群列表是空的不算发过；有肯定没发成的（断线、平台出错），过一会只给它们补
     if any(stats.values()) and (not stats.get(group_notice.FAILED) or late and record["sent"]):
@@ -666,7 +630,7 @@ async def _check_game(game: Game, state: dict[str, dict], now: datetime) -> None
         _save_state(state)
     else:
         _resting[game.key] = now + REST
-    logger.info(f"Activity notice for {len(fresh)} {game.key} activities sent in {time.time() - started:.0f}s: {stats}")
+    logger.info(f"Activity notice for {len(fresh)} {game.key} activities sent in {time.time() - started:.0f}s: {dict(stats)}")
 
 
 @scheduler.scheduled_job("cron", second=5, timezone="Asia/Shanghai", id="game_calendar_notice")
@@ -699,21 +663,14 @@ async def _refresh_arknights() -> None:
 async def _refresh_arknights_notices() -> None:
     try:
         await ark_sources.refresh(ARKNIGHTS_NOTICES_FILE, datetime.now(CN))
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Arknights calendar notices: {type(e).__name__}")
-
-
-_background: set[asyncio.Task] = set()
 
 
 @scheduler.scheduled_job("interval", minutes=ENDFIELD_REFRESH_MINUTES, id="game_calendar_endfield")
 async def _refresh_endfield() -> None:
     try:
         await sources.refresh(ENDFIELD_FILE, _raw_endfield, datetime.now(CN))
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Endfield calendar refresh: {type(e).__name__}")
 
@@ -726,14 +683,10 @@ async def _startup_refresh() -> None:
 
 @on_start
 async def _first_refresh() -> None:
-    task = asyncio.get_running_loop().create_task(_startup_refresh())
-    _background.add(task)
-    task.add_done_callback(_background.discard)
+    in_background(_startup_refresh(), "Game calendar: the first refresh")
 
 
 # ── 指令 ────────────────────────────────────────────────────────────────
-
-
 
 
 def calendar_choice() -> tuple[str, list[list[tuple[str, str]]]]:
@@ -748,40 +701,46 @@ async def _drop(tasks: list[asyncio.Task]) -> None:
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
-@calendar_cmd.handle()
-async def _(words: dict = RegexDict()) -> None:
+@on_message(COMMAND_ORDER)
+def calendar(message: Message) -> Work | None:
+    """游戏的叫法有十几种，大小写、中间空不空格都行，一条条列成指令太多：和指令一起问，自己认。"""
+    alone = not message.mentions and not message.files
+    return show_calendar(found.groupdict()) if alone and (found := COMMAND.match(message.text)) else None
+
+
+async def show_calendar(words: dict[str, str | None]) -> None:
     named = [game for game in GAMES if words.get(game.key)]
     # 没指明游戏：先用按钮问看哪个。日历本身就是最终回答，下面不再挂按钮。
     # 无文字兜底：按钮发不出时不用先问，下面直接发两款游戏的日历
     if not named and not words.get("both") and await send_buttons(*calendar_choice()):
-        await calendar_cmd.finish()
+        return
     asked = named or list(GAMES)
     ready = [game for game in asked if (data := game.load())["activities"]
              or (game.key == "endfield" and any(p.get("extra") for p in data.get("pools", [])))]
     if not ready:
-        await calendar_cmd.finish("活动数据还没有同步好，请稍后再试")
+        await finish(NOT_READY)
     now = datetime.now(CN)
     drawing = [asyncio.create_task(calendar_picture(game, now)) for game in ready]  # 几张图一起画，按 ready 的顺序发
     try:
         for task in drawing:
-            await answers.send(await task)
-    except MatcherException:
-        raise
-    except Exception as e:
-        logger.warning(f"Game calendar render failed: {type(e).__name__}")
-        await calendar_cmd.finish("活动日历生成失败，请稍后再试")
+            try:
+                picture = await task
+            except Exception as e:
+                logger.warning(f"Game calendar render failed: {type(e).__name__}")
+                await finish(NOT_DRAWN)
+            await answer(picture)
     finally:
         await _drop(drawing)
 
 
-@preview_cmd.handle()
-async def _(arg: Message = CommandArg()) -> None:
-    game = ARKNIGHTS if any(word in arg.extract_plain_text().lower() for word in ARKNIGHTS_WORDS) else ENDFIELD
+@command("活动通知预览", owners_only=True)
+async def preview_notice(asked: Asked) -> None:
+    game = ARKNIGHTS if any(word in asked.text.lower() for word in ARKNIGHTS_WORDS) else ENDFIELD
     now = datetime.now(CN)
     items = merge.notices(game.load()["activities"])
     coming = [a for a in items if a["start"] > now]
     sample = [a for a in coming if a["start"] == coming[0]["start"]] if coming else open_now(items, now)[-1:]
     if not sample:
-        await preview_cmd.finish("没有可预览的活动")
+        await finish("没有可预览的活动")
     moment = max(now, sample[0]["start"])  # 显示成开放那一刻的样子
-    await answers.send(await notice_picture(game, sample, moment))
+    await answer(await notice_picture(game, sample, moment))

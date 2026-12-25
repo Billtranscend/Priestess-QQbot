@@ -16,8 +16,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from loguru import logger
-from nonebot.compat import type_validate_python
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from ..errors import RequestException, SklandUnreachable
 from ..pace import before_attempt, in_lanes, paced_by
@@ -64,10 +63,13 @@ def data_of(payload: dict[str, Any], failed: str, *needed: str, at: str = "data"
     return data
 
 
+_reader = functools.cache(TypeAdapter)  # 一种回答一个，建好了留着用
+
+
 def parsed[T](model: type[T], data: Any, failed: str) -> T:
     """按模型读数据；缺了字段的回答和读不了的一样处理。"""
     try:
-        return type_validate_python(model, data)
+        return _reader(model).validate_python(data)
     except ValidationError:
         raise RequestException(f"{failed}：{BAD_ANSWER}") from None
 

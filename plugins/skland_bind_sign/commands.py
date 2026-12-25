@@ -8,38 +8,32 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
-import sys
 import time
 from typing import Literal
 
-from loguru import logger
-from nonebot import on_command, on_message
-from nonebot.adapters.onebot.v11 import Bot, Message, MessageEvent, MessageSegment
-from nonebot_plugin_orm import async_scoped_session
+from plugins import skland_roles
+from plugins import skland_ark_gacha as ark_gacha
+from plugins import skland_auto_gacha as auto_gacha
+from plugins.command_words import alone
+from plugins.members import MemberId
+from plugins.shared import blocked_skland
+from plugins.skland.api import SklandLoginAPI
 from plugins.skland.db_handler import get_account_characters, get_accounts
 from plugins.skland.errors import (
     AccountOperationInProgress, BindingStateChangedError, RequestException, SklandException,
 )
 from plugins.skland.model import SkUser
+from plugins.skland.replies import BUSY, DROPPED, drawn, not_bound, reason
 from plugins.skland.schemas.account import BANNED, DELETED, BindingAccountSnapshot, BoundRoleCardAccount, BoundRolesCard
-
-from plugins import answers
-from plugins import skland_ark_gacha as ark_gacha
-from plugins import skland_auto_gacha as auto_gacha
-from plugins import skland_roles
-from plugins.members import MemberId
-from plugins.shared import blocked_skland
-from plugins.skland.api import SklandLoginAPI
-from plugins.skland.replies import BUSY, NOT_BOUND, drawn, reason
 from plugins.skland.services import login_check
 from plugins.skland.services.accounts import managing, nothing_usable, roles_card
 from plugins.skland.services.binding import Login, login_by_scan, rows_of, save_login, unbind
-from plugins.strict_command import alone
-from priestess import blocked
+from priestess import Asked, AsyncSession, Mention, Message, Work, answer, ask, blocked, bot, command, finish, logger, on_message
 from priestess.database import get_session
+from priestess.qq.content import Content
+from priestess.qq.outbox import NotSent
 
 from . import reports
-from .asking import ask
 from .chat import Chat
 from .followups import after_binding
 from .qrcode_card import fetch_user_avatar, render_qrcode_card
@@ -72,7 +66,8 @@ BOUND = {
            "发 /skl切换终末地角色 序号 或 /skl切换方舟角色 序号 更换默认角色",
     "renew": "绑定成功\n登录凭证已更新，之前保存的抽卡记录都还在",
 }
-RENEWED_DROPPED = "绑定成功\n登录凭证已更新。已删除或封禁的角色和它们的记录已清除，其余抽卡记录都还在"
+RENEWED_DROPPED = f"绑定成功\n登录凭证已更新。{DROPPED}"
+ONE_MORE = "\n你绑定的另一个森空岛账号登录还是过期的。请再发 /skl绑定，换那个账号扫码"  # App 里一次只登一个账号，容易扫成没过期的那个
 SYNC_NOTICE = "\n正在拉取你的终末地和明日方舟抽卡记录，完成后会在这里通知你；收到通知前请先不要查看或更新抽卡记录"
 
 CHOOSE_ACCOUNT = "请回复账号序号，或回复「全部」「取消」（60 秒）"
@@ -87,11 +82,7 @@ UNBINDING_NOT_DRAWN = "角色列表渲染失败，未做任何更改"
 UNBOUND = "解绑成功"
 ALL_UNBOUND = "解绑成功，已清除全部绑定数据"
 
-bind_command = on_command("skl绑定", aliases={"森空岛绑定", "skd绑定", "skl扫码", "森空岛扫码", "skd扫码", "扫码绑定"},
-                          rule=alone, priority=5, block=True)
-add_command = on_command("skl添加账号", aliases={"森空岛添加账号", "skd添加账号"}, rule=alone, priority=5, block=True)
-unbind_command = on_command("skl解绑", aliases={"森空岛解绑", "skd解绑"}, rule=alone, priority=5, block=True)
-
+AVATAR = "https://q.qlogo.cn/qqapp/{}/{}/640"  # 机器人的 AppID，成员的 openid
 
 # ── 用凭据绑定：已关闭 ────────────────────────────────────────────
 
@@ -99,15 +90,12 @@ unbind_command = on_command("skl解绑", aliases={"森空岛解绑", "skd解绑"
 TOKEN_COMMAND = re.compile(r"^\s*/\s*(?:(?:森空岛|skl|skd)\s*token\s*绑定|(?:skland|sk)\s+(?:-b|--bind|bind)(?=\s|$))", re.I)
 
 
-async def _is_token_command(event: MessageEvent) -> bool:
-    return TOKEN_COMMAND.match(event.get_plaintext()) is not None
+@on_message(0)
+def token_binding(message: Message) -> Work | None:
+    return _ignored() if TOKEN_COMMAND.match(message.text) else None
 
 
-token_binding = on_message(rule=_is_token_command, priority=0, block=True)
-
-
-@token_binding.handle()
-async def _() -> None:
+async def _ignored() -> None:
     logger.info("Skland binding by token is closed; the message was ignored")
 
 
@@ -135,41 +123,41 @@ async def _login_alive(user: SkUser) -> bool:
         return True
 
 
-async def _needs_renewal(owner_id: int) -> bool:
-    """成员的哪个账号要重新扫码。"""
-    due = False
+async def _need_renewal(owner_id: int) -> set[str | None]:
+    """成员的哪些账号要重新扫码（森空岛的用户 id）。"""
+    due = set()
     async with get_session() as session:
         for account in await get_accounts(owner_id, session):
             if not await _login_alive(account) or await _gacha_login_expired(account):
-                due = True
+                due.add(account.skland_user_id)
         await session.commit()  # 保存续期后的凭证
     return due
 
 
-@bind_command.handle()
-async def _(bot: Bot, event: MessageEvent, owner_id: MemberId, session: async_scoped_session) -> None:
+@command("skl绑定", "森空岛绑定", "skd绑定", "skl扫码", "森空岛扫码", "skd扫码", "扫码绑定", rule=alone)
+async def bind(asked: Asked, owner_id: MemberId, session: AsyncSession) -> None:
     """第一个账号，或者登录过期了：扫码之后直接保存，不用确认。登录都还有效时不发二维码。"""
     bound = bool(await get_accounts(owner_id, session))
-    if bound and not await _needs_renewal(owner_id):
-        await bind_command.finish(ALREADY_BOUND, at_sender=True)
-    await _bind(bot, event, owner_id, session, adding=False)
+    due = await _need_renewal(owner_id)
+    if bound and not due:
+        await finish(ALREADY_BOUND, at_sender=True)
+    await _bind(Chat(asked.message, owner_id, adding=False, due=due), session)
 
 
-@add_command.handle()
-async def _(bot: Bot, event: MessageEvent, owner_id: MemberId, session: async_scoped_session) -> None:
+@command("skl添加账号", "森空岛添加账号", "skd添加账号", rule=alone)
+async def add(asked: Asked, owner_id: MemberId, session: AsyncSession) -> None:
     """再加一个账号：保存之前角色列表必须先确认。还没绑定过的引导到 /skl绑定，免得搞混。"""
     if not await get_accounts(owner_id, session):
-        await add_command.finish(BIND_FIRST, at_sender=True)
-    await _bind(bot, event, owner_id, session, adding=True)
+        await finish(await not_bound(owner_id, BIND_FIRST), at_sender=True)
+    await _bind(Chat(asked.message, owner_id, adding=True), session)
 
 
 # ── 扫码 ───────────────────────────────────────────────────────
 
-async def _bind(bot: Bot, event: MessageEvent, owner_id: int, session: async_scoped_session, *, adding: bool) -> None:
+async def _bind(chat: Chat, session: AsyncSession) -> None:
     await session.rollback()  # 等扫码和回复期间不占数据库连接
-    chat = Chat(bot, event, owner_id, adding=adding)
     try:
-        with managing(owner_id):
+        with managing(chat.owner_id):
             if (scan_code := await _scanned(chat)) is None:
                 await chat.say(SCAN_LATE)
                 return
@@ -184,20 +172,13 @@ async def _bind(bot: Bot, event: MessageEvent, owner_id: int, session: async_sco
 async def _scanned(chat: Chat) -> str | None:
     """发二维码，等到扫了为止；扫了或者过期了就撤回。没等到是 None。"""
     scan_id = await SklandLoginAPI.get_scan()
-    picture = await fetch_user_avatar(_avatar_url(chat))
+    picture = await fetch_user_avatar(AVATAR.format(bot.platform.app_id, chat.person))
     image = await asyncio.to_thread(render_qrcode_card, f"hypergryph://scan_login?scanId={scan_id}", picture)
-    message_id = await chat.send_qr(image)
+    sent = await chat.send_qr(image)
     try:
         return await _wait_for_scan(scan_id)
     finally:
-        await chat.recall(message_id)
-
-
-def _avatar_url(chat: Chat) -> str:
-    """他的头像在哪里：平台按 OpenID 给的那张；不是经桥接来的人按 QQ 号取。"""
-    bridge, qq = sys.modules.get("plugins.official_bridge"), chat.event.user_id
-    official = bridge.avatar_url(chat.bot, qq) if bridge is not None else None
-    return official or f"http://q1.qlogo.cn/g?b=qq&nk={qq}&s=640"
+        await chat.recall(sent)
 
 
 async def _wait_for_scan(scan_id: str) -> str | None:
@@ -246,15 +227,15 @@ async def _judge(
 def _is_blocked(login: Login) -> bool:
     try:
         return login.skland_user_id in blocked_skland()
-    except Exception as e:  # 名单坏了不能拦下所有人的绑定；封禁的号还有桥接那份名单挡着
+    except Exception as e:  # 名单坏了不能拦下所有人的绑定；封禁的人还有自己那份名单挡着
         logger.error(f"Skland binding: blocked Skland accounts unreadable ({type(e).__name__}); not checked")
         return False
 
 
 async def _refuse_blocked(chat: Chat) -> None:
-    """被封的森空岛账号：不保存，回一句，再把发指令的这个号也封上（之后机器人不再理他）。"""
+    """被封的森空岛账号：不保存，回一句，再把发指令的这个人也封上（之后机器人不再理他）。"""
     with contextlib.suppress(OSError, ValueError, TypeError):  # 名单读不了、写不了：封不上他，该说的照说
-        blocked.block([str(chat.event.user_id)])
+        blocked.block([chat.person])
     logger.info("Skland binding: a blocked Skland account was refused")
     with contextlib.suppress(Exception):
         await chat.say(BLOCKED_ACCOUNT)
@@ -276,7 +257,7 @@ async def _confirmed(chat: Chat, snapshot: BindingAccountSnapshot) -> bool:
     if (image := await drawn(card)) is None:
         await chat.say(ADDING_NOT_DRAWN)
         return False
-    said = await ask(_with_card(chat.event, image, CONFIRM_ADDING), lambda said: said in ("确认", "取消"),
+    said = await ask(_with_card(chat.asked, image, CONFIRM_ADDING), lambda said: said in ("确认", "取消"),
                      seconds=60, late=CONFIRM_LATE, again=CONFIRM_ONLY, used_up=CONFIRM_USED_UP)
     if said == "取消":
         await chat.say(ADDING_CANCELLED)
@@ -284,7 +265,7 @@ async def _confirmed(chat: Chat, snapshot: BindingAccountSnapshot) -> bool:
 
 
 async def _save(chat: Chat, login: Login, snapshot: BindingAccountSnapshot, kind: Kind) -> None:
-    owner_id, event = chat.owner_id, chat.event
+    owner_id = chat.owner_id
     _arm_report(chat, kind)  # 在排同步之前记下，才不会错过结果
     try:
         dropped = await save_login(owner_id, login, snapshot)
@@ -296,33 +277,23 @@ async def _save(chat: Chat, login: Login, snapshot: BindingAccountSnapshot, kind
             return
         raise
     if dropped:
-        await _restore_defaults(owner_id)
+        await skland_roles.restore_defaults(owner_id, "Skland binding")
     games = [game for game, queue in (("ef", auto_gacha), ("ark", ark_gacha)) if _queued(queue, owner_id)]
     try:
         reports.expect(owner_id, games)
     except OSError as e:
         logger.warning(f"Skland binding: sync notice not armed ({type(e).__name__})")
     if kind != "renew":
-        after_binding(owner_id, event.get_user_id())
-    await chat.say((RENEWED_DROPPED if dropped else BOUND[kind]) + (SYNC_NOTICE if games else ""))
+        after_binding(owner_id)
+    more = ONE_MORE if chat.due - {login.skland_user_id} else ""
+    await chat.say((RENEWED_DROPPED if dropped else BOUND[kind]) + more + (SYNC_NOTICE if games else ""))
 
 
 def _arm_report(chat: Chat, kind: Kind) -> None:
     try:
-        reports.remember_chat(chat.owner_id, chat.event, private=chat.private, kind=kind)
+        reports.remember_chat(chat.owner_id, chat.asked, private=chat.private, kind=kind)
     except OSError as e:
         logger.warning(f"Skland binding: sync notice not armed ({type(e).__name__})")
-
-
-async def _restore_defaults(owner_id: int) -> None:
-    """默认角色跟着被封禁、删除的角色或解绑的账号一起没了：马上从剩下的角色里补上，不等周一体检。
-    该存的、该删的都已经存好，补不了也不能说成失败。"""
-    try:
-        async with get_session() as session:
-            await skland_roles.ensure_defaults(session, [owner_id])
-            await session.commit()
-    except Exception as e:
-        logger.warning(f"Skland binding: default roles not checked ({type(e).__name__})")
 
 
 def _queued(queue, owner_id: int) -> bool:
@@ -341,9 +312,10 @@ async def _card(owner_id: int, **options) -> BoundRolesCard:
         return await roles_card(owner_id, session, **options)
 
 
-def _with_card(event: MessageEvent, image: bytes, text: str) -> Message:
-    message = Message() if event.message_type == "private" else MessageSegment.at(event.user_id) + "\n"
-    return message + MessageSegment.image(image) + f"\n{text}"
+def _with_card(asked: Message, image: bytes, text: str) -> Content:
+    """卡片，下面是 text；群里先 @ 他，另起一行。"""
+    named = [Mention(asked.sender.id, asked.sender.card or asked.sender.name), "\n"] if asked.in_group else []
+    return [*named, image, f"\n{text}"]
 
 
 def _chosen(text: str, accounts: list[BoundRoleCardAccount]) -> set[int]:
@@ -354,45 +326,50 @@ def _chosen(text: str, accounts: list[BoundRoleCardAccount]) -> set[int]:
     return {account.account_id for account in accounts if account.index == number}
 
 
-@unbind_command.handle()
-async def _(event: MessageEvent, owner_id: MemberId, session: async_scoped_session) -> None:
+@command("skl解绑", "森空岛解绑", "skd解绑", rule=alone)
+async def unbind_accounts(asked: Asked, owner_id: MemberId, session: AsyncSession) -> None:
     await session.rollback()  # 等回复期间不占数据库连接
     try:
         with managing(owner_id):
-            await _unbind(event, owner_id)
+            await _unbind(asked.message, owner_id)
     except AccountOperationInProgress:
-        await unbind_command.finish(BUSY, at_sender=True)
+        await finish(BUSY, at_sender=True)
 
 
-async def _unbind(event: MessageEvent, owner_id: int) -> None:
+async def _unbind(asked: Message, owner_id: int) -> None:
     card = await _card(owner_id, mode="unbind_selection")
     if not card.accounts:
-        await unbind_command.finish(NOT_BOUND, at_sender=True)
+        await finish(await not_bound(owner_id), at_sender=True)
     if (image := await drawn(card)) is None:
-        await unbind_command.finish(UNBINDING_NOT_DRAWN, at_sender=True)
-    said = await ask(_with_card(event, image, CHOOSE_ACCOUNT),
+        await finish(UNBINDING_NOT_DRAWN, at_sender=True)
+    said = await ask(_with_card(asked, image, CHOOSE_ACCOUNT),
                      lambda said: said == "取消" or bool(_chosen(said, card.accounts)),
                      seconds=60, late=CHOICE_LATE, again=NO_SUCH_ACCOUNT, used_up=CHOICE_USED_UP)
     if said is None:
         return
     if said == "取消":
-        await unbind_command.finish(UNBINDING_CANCELLED, at_sender=True)
+        await finish(UNBINDING_CANCELLED, at_sender=True)
 
     chosen = _chosen(said, card.accounts)
     if (image := await drawn(await _card(owner_id, mode="unbind_confirmation", unbinding=chosen))) is None:
-        await unbind_command.finish(UNBINDING_NOT_DRAWN, at_sender=True)
+        await finish(UNBINDING_NOT_DRAWN, at_sender=True)
     warning = CONFIRM_UNBINDING_ALL if said == "全部" else CONFIRM_UNBINDING
-    said = await ask(_with_card(event, image, warning), lambda _: True, seconds=30, late=UNBINDING_LATE)
+    said = await ask(_with_card(asked, image, warning), lambda _: True, seconds=30, late=UNBINDING_LATE)
     if said is None:
         return
     if said != "确认":
-        await unbind_command.finish(UNBINDING_CANCELLED, at_sender=True)
+        await finish(UNBINDING_CANCELLED, at_sender=True)
 
     await unbind(owner_id, chosen)
-    await _restore_defaults(owner_id)
+    await skland_roles.restore_defaults(owner_id, "Skland binding")
     left = await _card(owner_id)
     if not left.accounts:
-        await unbind_command.finish(ALL_UNBOUND, at_sender=True)
+        await finish(ALL_UNBOUND, at_sender=True)
     if (image := await drawn(left)) is None:
-        await unbind_command.finish(UNBOUND, at_sender=True)
-    await answers.send(_with_card(event, image, UNBOUND), reply_to=True)
+        await finish(UNBOUND, at_sender=True)
+    try:
+        await answer(_with_card(asked, image, UNBOUND), reply_to=True)
+    except NotSent as e:
+        if not e.picture:
+            raise
+        await finish(UNBOUND, at_sender=True)  # 已经解绑了，只是图平台没收

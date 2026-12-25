@@ -1,7 +1,7 @@
 """有人刚加机器人好友时的欢迎语、机器人被加进群时说的话，以及欢迎语里推荐的抽卡记录指令。
 
 加好友的人会收到一条消息：一行欢迎语，下面是 SUGGESTED 里可点击的推荐指令
-（见 plugins/quick_buttons.py）。推荐指令点下去发送的就是显示的文字，而抽卡记录分成两个指令，
+（见 priestess/buttons.py 的 send_hints）。推荐指令点下去发送的就是显示的文字，而抽卡记录分成两个指令，
 每款游戏一个；所以这里单独给它一个指令 /抽卡记录，由它询问要看哪款游戏。
 
 机器人被加进群时，会说一次自己能做什么，以及群主可以打开哪两项设置让功能完整
@@ -9,27 +9,15 @@
 也发不了提醒。这段话作为对“被加进群”事件的回复发出——群里允许这样回复，即使还没允许机器人
 主动发言；之后不再重复，也不会发到机器人已经在的群。
 
-打招呼的处理只为这两种通知运行。/抽卡记录 按钮发不出时用文字列出两个指令。
+/抽卡记录 按钮发不出时用文字列出两个指令。
 """
 
 from __future__ import annotations
 
-from loguru import logger
-from nonebot import on_command, on_notice
-from nonebot.adapters import Bot, Event
-from nonebot.adapters.onebot.v11.event import FriendAddNoticeEvent, GroupIncreaseNoticeEvent
-from nonebot.plugin import PluginMetadata
-from nonebot.rule import Rule
-
-from plugins.quick_buttons import send_buttons, send_hints
-from plugins.strict_command import strict
-
-__plugin_meta__ = PluginMetadata(
-    name="Friend welcome",
-    description="有人添加机器人时发一句欢迎语，下面带几个可以直接点的指令；机器人被加进群时说明一次群主可以开的两项设置；/抽卡记录 询问看哪一款游戏。",
-    usage="/抽卡记录",
-    type="application",
-)
+from priestess import answer, command, logger, on_event, send_buttons
+from priestess.buttons import send_hints
+from priestess.qq.events import Befriended, Invited
+from priestess.qq.outbox import NotSent
 
 GACHA_COMMAND = "抽卡记录"
 SUGGESTED = ["/skl绑定", f"/{GACHA_COMMAND}", "/帮助"]
@@ -50,37 +38,27 @@ GROUP_WELCOME = (
 GROUP_SUGGESTED = [("查看帮助", "/帮助"), ("绑定账号", "/skl绑定")]
 
 
-def _greeting_due(event: Event) -> bool:
-    """有人加了好友，或者机器人自己被加进群。"""
-    return isinstance(event, FriendAddNoticeEvent) or (isinstance(event, GroupIncreaseNoticeEvent) and event.user_id == event.self_id)
-
-
-greet = on_notice(rule=Rule(_greeting_due), priority=20, block=False)
-gacha = on_command(GACHA_COMMAND, rule=strict, priority=5, block=True)
-
-
-@greet.handle()
-async def greet_newcomer(event: FriendAddNoticeEvent) -> None:
+@on_event(Befriended)
+async def greet_newcomer(_: Befriended) -> None:
     await send_hints(WELCOME, SUGGESTED)
 
 
-@greet.handle()
-async def greet_group(bot: Bot, event: GroupIncreaseNoticeEvent) -> None:
+@on_event(Invited)
+async def greet_group(_: Invited) -> None:
     said = "\n".join(GROUP_WELCOME).format(pushes="、".join([*PUSHES, *own_pushes]))
     # 无文字兜底：按钮被拒时下面自己发同样的文字，而且发不出就算了（进群时说的话不是回答指令）
     if await send_buttons(said, [GROUP_SUGGESTED]):
         return
     try:
-        await bot.call_api("send_group_msg", group_id=event.group_id, message=said)
-    except Exception as e:  # 群里不允许机器人发言，事件也没法回复：什么都不说
-        logger.info(f"Group welcome not sent ({type(e).__name__})")
+        await answer(said)
+    except NotSent as e:  # 群里不允许机器人发言，事件也没法回复：什么都不说
+        logger.info(f"Group welcome not sent ({e})")
 
 
 def games_in_words() -> str:
     return "看哪一款的抽卡记录？\n" + "\n".join(f"{game}：{command}" for game, command in GACHA_GAMES)
 
 
-@gacha.handle()
+@command(GACHA_COMMAND)
 async def offer_games() -> None:
     await send_buttons("**抽卡记录** 看哪一款？", [GACHA_GAMES], fallback=games_in_words())
-    await gacha.finish()

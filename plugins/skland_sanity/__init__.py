@@ -5,31 +5,21 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from nonebot import require
-from nonebot.plugin import PluginMetadata
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-require("plugins.skland")
 
 from plugins.members import owner_id_of
 from plugins.skland.api import BAD_ANSWER, SklandAPI
-from plugins.skland.db_handler import keep_tokens
-from plugins.skland.errors import RequestException, SklandException
+from plugins.skland.db_handler import get_accounts, keep_tokens
+from plugins.skland.errors import RequestException, SklandException, role_refused
 from plugins.skland.model import Character, SkUser
-from plugins.skland.replies import NOT_BOUND, reason
+from plugins.skland.replies import ROLE_CHANGED, not_bound, reason
 from plugins.skland.schemas.account import CRED
+from plugins.skland.services.accounts import games_left
 from plugins.skland.services.auth import refresh_credentials
 from plugins.skland_roles import default_role
 from priestess import Asked, command, finish
 from priestess.database import get_session
 
-__plugin_meta__ = PluginMetadata(
-    name="Sanity",
-    description="明日方舟和终末地当前的理智，以及多久后回满。",
-    usage="/理智",
-    type="application",
-)
 
 @dataclass
 class Sanity:
@@ -74,12 +64,13 @@ async def _fetch(session: AsyncSession, owner_id: int, game: str) -> Sanity | No
     return await GAMES[game][1](*selected) if selected is not None else None
 
 
-async def _bound(session: AsyncSession, person: str) -> int | None:
-    """这个人的成员编号；一个森空岛账号都没绑的是 None。"""
-    owner_id = await owner_id_of(session, person)
-    if owner_id is None or (await session.scalars(select(SkUser.id).where(SkUser.owner_id == owner_id).limit(1))).first() is None:
-        return None
-    return owner_id
+async def _why(session: AsyncSession, owner_id: int, game: str, e: SklandException) -> str | None:
+    """这款游戏为什么没查到；森空岛里已经没有它的角色时是 None：和没绑过一样，不说。"""
+    selected = await default_role(session, owner_id, game)
+    left = await games_left(*selected) if selected is not None and role_refused(e) else None
+    if left is None:
+        return reason(str(e))
+    return ROLE_CHANGED.format(GAMES[game][0]) if game in left else None
 
 
 def _remaining(seconds: float) -> str:
@@ -91,14 +82,15 @@ def _remaining(seconds: float) -> str:
 async def sanity(asked: Asked) -> None:
     lines = []
     async with get_session(autoflush=False) as session:  # 刷新的 token 留到最后才提交：查下一个游戏时不占着写锁
-        user = await _bound(session, asked.sender.id)
-        if user is None:
-            await finish(NOT_BOUND, at_sender=True)
+        owner_id = await owner_id_of(session, asked.sender.id)
+        if owner_id is None or not await get_accounts(owner_id, session):
+            await finish(await not_bound(owner_id), at_sender=True)
         for game, (label, _) in GAMES.items():
             try:
-                state = await _fetch(session, user, game)
+                state = await _fetch(session, owner_id, game)
             except SklandException as e:
-                lines.append(f"{label}：查询失败（{reason(str(e))}）")
+                if (why := await _why(session, owner_id, game, e)) is not None:
+                    lines.append(f"{label}：查询失败（{why}）")
                 continue
             if state is None:
                 continue

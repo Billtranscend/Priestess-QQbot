@@ -1,16 +1,13 @@
 """几个插件共用的小工具（普通模块，不是插件）。
 
 - write_json：原子地写 JSON 文件；
-- first_bot：定时任务里取一个可用的 OneBot V11 机器人；
 - tell_superusers：私聊告诉每个超级用户一件事；
-- bot_left_group：通知是“机器人自己不在这个群了”（被移出，或群已解散），各插件据此清掉该群的数据；
-- unprompted_refused：主动发到群里的消息被拒，因为这个群没开「机器人主动在群聊内发言」；
 - heybox_hint / heybox_hints_left：抽卡记录页面上提醒成员可以从小黑盒补全更早的记录；
 - begin_write / dialect_insert：主库是 SQLite 还是 PostgreSQL 时各用各的写法；
 - SSL_CONTEXT / share_default_ssl：所有 httpx 客户端共用一份证书配置；
 - find_browsers：画图用的 Chromium 装在哪里；
 - insert_new：把一个角色还没有的抽卡记录一次批量插入（两款游戏的同步共用）。
-- blocked_skland：封禁的森空岛账号（不能再绑定，启动时清掉还绑着的）；封禁的用户编号在 plugins/official_bridge。
+- blocked_skland：封禁的森空岛账号（不能再绑定，启动时清掉还绑着的）；封禁的人在 priestess/blocked.py。
 """
 
 from __future__ import annotations
@@ -28,13 +25,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from nonebot.adapters import Event
-from nonebot.adapters.onebot.v11 import Message
-from nonebot.exception import AdapterException
+from loguru import logger
 from sqlalchemy import select, text
 from sqlalchemy.dialects import postgresql, sqlite
 
-from priestess.qq.api import PlatformError
+from priestess import bot, whisper
+from priestess.qq.content import Content
 from priestess.qq.outbox import NotSent
 
 SSL_CONTEXT = httpx.create_ssl_context()  # 所有 httpx 客户端共用（verify=SSL_CONTEXT）：每个客户端现建一份证书配置要在主线程卡约 25 毫秒
@@ -65,11 +61,10 @@ def _ssl_skip_reason() -> str:
 
 
 def share_default_ssl() -> bool:
-    """让不传 verify 的 httpx 客户端（下载游戏数据的、NoneBot 的 httpx 驱动等）也用 SSL_CONTEXT，证书包和校验方式不变。
+    """让不传 verify 的 httpx 客户端（下载游戏数据的那些）也用 SSL_CONTEXT，证书包和校验方式不变。
 
     换的是 httpx 的私有函数，只认核对过的版本和签名；装了 h2 时也不换：http2 客户端会把共用配置的 ALPN 改成含 h2。
     """
-    from loguru import logger
 
     if reason := _ssl_skip_reason():
         logger.warning(f"{reason}; httpx shared SSL context patch skipped")
@@ -92,11 +87,6 @@ def find_browsers() -> None:
     folder = next((folder for folder in BROWSER_FOLDERS if any(folder.glob("chromium*"))), None)
     if folder is not None:
         os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(folder))
-
-
-def bot_left_group(event: Event) -> bool:
-    """群成员减少的通知里，离开的是机器人自己。"""
-    return getattr(event, "notice_type", None) == "group_decrease" and str(getattr(event, "user_id", "")) == str(getattr(event, "self_id", None))
 
 
 async def begin_write(session) -> None:
@@ -148,71 +138,6 @@ async def insert_new(session, character_id: int, rows: Iterable[dict]) -> int:
     return len(result.all())
 
 
-UNPROMPTED_REFUSED = 40_034_105  # 官方平台：群里没开「机器人主动在群聊内发言」，重试也一样
-TOO_FAST = 40_034_100  # 官方平台：主动消息发送超过频控限制
-PLATFORM_BROKE = range(50_000_000, 60_000_000)  # 官方平台：服务端内部错误，可以重试
-NOT_CONNECTED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
-
-
-def unprompted_refused(e: Exception) -> bool:
-    """主动发到群里的消息被拒，因为这个群没开「机器人主动在群聊内发言」：那个群什么也没收到。
-
-    桥接回的是 OneBot 的 ActionFailed，错误码在 info 里（它没有 retcode 属性）。
-    """
-    return _retcode(e) == UNPROMPTED_REFUSED
-
-
-def _retcode(e: Exception) -> int | None:
-    return (getattr(e, "info", None) or {}).get("retcode")
-
-
-def reason(e: Exception) -> str:
-    """写进日志的原因：平台的错误码；没有时（桥接这时给 1）是最里面那个异常的名字，比如哪一种超时。"""
-    if answered(e):
-        return f"{_retcode(e)}"
-    while isinstance(e, (AdapterException, NotSent, PlatformError)) and e.__cause__ is not None:
-        e = e.__cause__
-    return type(e).__name__
-
-
-def too_fast(e: Exception) -> bool:
-    """平台说主动消息发得太快了。"""
-    return _retcode(e) == TOO_FAST or getattr(e.__cause__, "status_code", None) == 429
-
-
-def no_room(e: Exception) -> bool:
-    """这一分钟的名额被别处用完了，没有去问平台：不算试过一次。"""
-    return getattr(e if isinstance(e, NotSent) else e.__cause__, "no_room", False)
-
-
-def _never_connected(e: BaseException | None) -> bool:
-    """连接都没建起来，什么也没发出去。外面包了几层不一定（换令牌时没连上的少一层），所以一层层找。"""
-    while e is not None and not isinstance(e, NOT_CONNECTED):
-        e = e.__cause__
-    return e is not None
-
-
-def not_taken(e: Exception) -> bool:
-    """平台明确没有收下这条消息，可以再发：说太快了、它自己出错、根本没连上。
-
-    等回答时超时、断线的不算：可能已经发出去了，再发会重复。
-    """
-    if isinstance(cause := e if isinstance(e, NotSent) else e.__cause__, NotSent):
-        return cause.again
-    # 没有错误码的当作 0：None 不是整数，range 会拿一千万个数挨个去比，整个机器人停住三分之一秒
-    return too_fast(e) or (_retcode(e) or 0) in PLATFORM_BROKE or _never_connected(e)
-
-
-def nothing_sent(e: Exception) -> bool:
-    """图没交上去：桥接说得出这时消息还一个字都没发。"""
-    return getattr(e, "nothing_sent", False) or getattr(e.__cause__, "nothing_sent", False)
-
-
-def answered(e: Exception) -> bool:
-    """平台回答了，说不行。没等到回答时桥接给的错误码是 1：消息可能已经到了，再发会重复。"""
-    return (_retcode(e) or 1) > 1
-
-
 def write_json(path: Path, value: Any, **options: Any) -> None:
     """把 value 写成 JSON：先写同目录下的临时文件（权限 600），再整个替换，读的一方不会读到写了一半的文件。
 
@@ -235,30 +160,18 @@ def prepare_text(path: Path, chunks: Iterable[str]) -> Path:
     return tmp
 
 
-def first_bot():
-    """当前连着的第一个 OneBot V11 机器人（就是桥接的官方机器人），没有时为 None。"""
-    from nonebot import get_bots
-    from nonebot.adapters.onebot.v11 import Bot
-
-    return next((bot for bot in get_bots().values() if isinstance(bot, Bot)), None)
-
-
-async def tell_superusers(text: str | Message, who: str) -> bool:
+async def tell_superusers(content: Content, who: str) -> bool:
     """私聊发给每个超级用户，绝不发到群里；who 是写日志时的插件名。至少发到了一个人时返回 True。"""
-    from loguru import logger
-    from nonebot import get_driver
-
-    bot = first_bot()
-    if bot is None:
-        logger.warning(f"{who}: no bot online, superusers not told")
+    if not bot.online:
+        logger.warning(f"{who}: not connected, superusers not told")
         return False
     told = False
-    for user_id in get_driver().config.superusers:
+    for person in bot.owners:
         try:
-            await bot.send_private_msg(user_id=int(user_id), message=text)
+            await whisper(person, content)
             told = True
-        except Exception as e:
-            logger.warning(f"{who}: a superuser could not be told ({type(e).__name__})")
+        except Exception as e:  # 一个人那里出错，不耽误告诉别人
+            logger.warning(f"{who}: a superuser could not be told ({e if isinstance(e, NotSent) else type(e).__name__})")
     return told
 
 

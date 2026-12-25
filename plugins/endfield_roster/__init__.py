@@ -14,46 +14,26 @@ import asyncio
 import re
 from dataclasses import replace
 
-from loguru import logger
-from nonebot import get_driver, on_command, require
-from nonebot.adapters import Message
-from nonebot.adapters.onebot.v11 import MessageEvent
-from nonebot.exception import MatcherException
-from nonebot.params import CommandArg
-from nonebot.plugin import PluginMetadata
-from nonebot.rule import Rule
-from nonebot.typing import T_State
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-require("plugins.skland")
-require("plugins.endfield_wiki")
-require("nonebot_plugin_orm")
-
-from nonebot_plugin_orm import async_scoped_session
-
-from plugins import answers, ef_theme
+from plugins import ef_theme
+from plugins.command_words import CODE_EXPIRED, MENTION_NOT_SEEN, glues, typed_mention
 from plugins.endfield_wiki import ZMD_NOT_READY
 from plugins.members import MemberId, member_id
 from plugins.open_box import NO_OPERATORS, SEPARATORS, UNOWNED, Box, CardRequest, page_of
 from plugins.skland.api import SklandAPI
 from plugins.skland.db_handler import keep_tokens
 from plugins.skland.model import Character, SkUser
-from plugins.skland.replies import check_user_character, rescan_text
+from plugins.skland.replies import check_user_character, refused
 from plugins.skland.schemas.account import CRED
 from plugins.skland.schemas.ef_card import EndfieldCard, Operator
 from plugins.skland.services.auth import refresh_credentials
-from plugins.strict_command import CODE_EXPIRED, MENTION_NOT_SEEN, command_with_mention, typed_mention
+from priestess import Asked, AsyncSession, answer, command, finish, logger
+from priestess.qq.outbox import NotSent
 
 from . import missing, page
 from .query import PROFESSIONS, OperatorQuery, list_operators, read_query, skill_levels
-
-__plugin_meta__ = PluginMetadata(
-    name="Endfield roster",
-    description="终末地角色卡：账号概况、据点和干员练度",
-    usage="/zmd开盒 [@用户] [筛选词…] [第N页] [角色序号]",
-    type="application",
-)
 
 BOX = Box(
     code="endfield_operators", command="/zmd开盒", filters=(*PROFESSIONS, "6星", UNOWNED), log_name="Endfield operator",
@@ -66,20 +46,6 @@ UID_NOT_FOUND = "没找到这个游戏 UID：只能查绑定了我的终末地�
 CARD_FAILED = "角色卡生成失败，请稍后再试"
 
 
-async def _card_arguments(event: MessageEvent, state: T_State) -> bool:
-    """与 strict_command 相同，但不带空格的 "/zmd开盒-r 2" 也算。（"/zmd开盒all" 不算。）"""
-    return command_with_mention(event, state, ("-r", "--role"))
-
-
-roster = on_command(
-    "zmd开盒",
-    aliases={"ef开盒", "终末地开盒", "zmd卡片", "ef卡片", "终末地卡片", "zmd查询", "ef查询", "终末地查询"},
-    rule=Rule(_card_arguments),
-    priority=5,
-    block=True,
-)
-
-
 @refresh_credentials
 async def _fetch_card(user: SkUser, char: Character) -> EndfieldCard:
     return await SklandAPI.endfield_card(
@@ -88,7 +54,7 @@ async def _fetch_card(user: SkUser, char: Character) -> EndfieldCard:
     )
 
 
-async def _by_game_uid(session: async_scoped_session, uid: str) -> tuple[SkUser, Character] | None:
+async def _by_game_uid(session: AsyncSession, uid: str) -> tuple[SkUser, Character] | None:
     """游戏内可查的号码是 role_id，uid 是森空岛的绑定编号。"""
     statement = (
         select(SkUser, Character)
@@ -101,38 +67,36 @@ async def _by_game_uid(session: async_scoped_session, uid: str) -> tuple[SkUser,
     return (row[0], row[1]) if row is not None else None
 
 
-def _uid_asked(event: MessageEvent, request: CardRequest) -> str:
+def _uid_asked(asked: Asked, request: CardRequest) -> str:
     """超级用户私聊时，指令后面第一个词可以是要查的游戏 UID。"""
-    first = request.words[0] if request.words and request.platform_id is None else ""
-    allowed = event.message_type == "private" and event.get_user_id() in get_driver().config.superusers
-    return first if allowed and GAME_UID.fullmatch(first) else ""
+    first = request.words[0] if request.words and request.person is None else ""
+    return first if asked.by_owner and not asked.in_group and GAME_UID.fullmatch(first) else ""
 
 
-async def _role_with_uid(session: async_scoped_session, uid: str) -> tuple[SkUser, Character]:
+async def _role_with_uid(session: AsyncSession, uid: str) -> tuple[SkUser, Character]:
     logger.info("Endfield roster: lookup by game UID")
     try:
         selected = await _by_game_uid(session, uid)
     except SQLAlchemyError as e:
         logger.warning(f"Endfield roster: game UID lookup failed ({type(e).__name__})")
-        await roster.finish(CARD_FAILED)
+        await finish(CARD_FAILED)
     if selected is None:
-        await roster.finish(UID_NOT_FOUND)
+        await finish(UID_NOT_FOUND)
     return selected
 
 
-async def _load_card(session: async_scoped_session, user: SkUser, character: Character, own: bool) -> EndfieldCard:
+async def _load_card(session: AsyncSession, user: SkUser, character: Character, own: bool) -> EndfieldCard:
+    await session.close()  # 问森空岛的时候不占着数据库连接；两个对象已经读出来的照样能用
     try:
         return await _fetch_card(user, character)
-    except MatcherException:
-        raise
     except Exception as e:
-        # 查别人的卡时过期的是对方的登录：叫发指令的人去扫码没有用，说要对方扫
-        if rescan := rescan_text(e, own=own):
-            logger.info(f"Endfield roster: login expired ({type(e).__name__})")
-            await roster.finish(rescan)
+        if text := await refused(e, user, character, own=own):
+            logger.info(f"Endfield roster: login expired or role gone ({type(e).__name__})")
+            await finish(text)
         logger.warning(f"Endfield roster: card failed ({type(e).__name__})")  # 异常详情里可能有游戏 UID
-        await roster.finish(CARD_FAILED)
+        await finish(CARD_FAILED)
     finally:
+        session.add(user)  # 途中续期的 token 改在它上面
         await keep_tokens(session, "Endfield roster")
 
 
@@ -156,15 +120,15 @@ async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bo
     try:
         query = read_query(request.words, card.chars)
     except ValueError as e:
-        await answers.finish(str(e), at_sender=True)
+        await finish(str(e), at_sender=True)
     if not missing.ready():
         if query.unowned:
-            await answers.finish(ZMD_NOT_READY, at_sender=True)
+            await finish(ZMD_NOT_READY, at_sender=True)
         box = replace(box, filters=tuple(word for word in box.filters if word != UNOWNED))
     found = await _find(card, query)
     if not found and request.words:
         message = NO_OPERATORS.format(len(card.chars), query.summary)
-        await answers.finish(message, at_sender=own, reply_to=not own)
+        await finish(message, at_sender=own, reply_to=not own)
     shown, number, total = page_of(found, request.page, page.PER_PAGE)
     levels = [level for char in card.chars for _, level in skill_levels(char)]
     logger.info(f"Endfield roster: {len(card.chars)} operators, "
@@ -176,32 +140,33 @@ async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bo
             html = await _list_html(card, query, shown, count=len(found), number=number, total=total)
         image = await ef_theme.render_page(html, page.WIDTH, height=1, quality=page.QUALITY)
         # 标明是谁的卡：查自己的就 @ 本人；查别人的就引用指令，能看出是谁查了谁。
-        await answers.send(image, at_sender=own, reply_to=not own)
-    except MatcherException:
-        raise
+        await answer(image, at_sender=own, reply_to=not own)
     except Exception as e:
+        if isinstance(e, NotSent) and not e.picture:  # 话没送到不算没画成：再说一句也送不到
+            raise
         logger.warning(f"Endfield roster: page failed ({type(e).__name__})")
-        await roster.finish(CARD_FAILED)
+        await finish(CARD_FAILED)
     if found:
         await box.offer(request, number, total, own)
 
 
-@roster.handle()
-async def _(
-    event: MessageEvent, owner: MemberId, session: async_scoped_session, arg: Message = CommandArg()
-) -> None:
-    request = BOX.request(event.message, arg)
+@command(
+    "zmd开盒", "ef开盒", "终末地开盒", "zmd卡片", "ef卡片", "终末地卡片", "zmd查询", "ef查询", "终末地查询",
+    rule=glues("-r", "--role", mention=True),
+)
+async def show_card(asked: Asked, owner: MemberId, session: AsyncSession) -> None:
+    request = BOX.request(asked)
     if request is None:
-        await answers.finish(CODE_EXPIRED, at_sender=True)
-    if request.platform_id is None and typed_mention(arg):
-        await roster.finish(MENTION_NOT_SEEN)
+        await finish(CODE_EXPIRED, at_sender=True)
+    if request.person is None and typed_mention(asked):
+        await finish(MENTION_NOT_SEEN)
     box, own = BOX, False
-    if uid := _uid_asked(event, request):
+    if uid := _uid_asked(asked, request):
         user, character = await _role_with_uid(session, uid)
         # 翻页的按钮也要带着这个 UID
         box, request = replace(BOX, command=f"{BOX.command} {uid}"), replace(request, words=request.words[1:])
     else:
-        target = await member_id(request.platform_id) if request.platform_id else owner
+        target = await member_id(request.person) if request.person else owner
         own = target == owner
         # 群友的默认角色，或按 /skl角色 里的序号指定自己的另一个角色
         selected = await check_user_character(target, owner, session, app_code="endfield", role_index=request.role)

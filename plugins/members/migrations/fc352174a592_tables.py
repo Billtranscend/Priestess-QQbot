@@ -6,8 +6,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import sqlalchemy as sa
 from alembic import op
 from alembic.util import CommandError
@@ -21,10 +19,7 @@ nonebot.require('nonebot_plugin_skland'); from nonebot_plugin_orm.__main__ impor
 NO_WAY_BACK = "成员的表没有更早的样子可以退回：退这一步就是忘掉谁是谁，绑过的账号都找不到主人，这里不做。"
 
 revision = "fc352174a592"
-# 旧包的脚本在旁边时（数据目录里存着它跑过的，或者换回了旧包），接在它们最后一个的后面：不然那一个就成了另一个终点，
-# 机器人不肯启动。同样的事见 plugins/skland/migrations 里的那一个
-_BESIDE = Path(__file__).parents[1] / "nonebot_plugin_user"
-down_revision = next((old for old in reversed(PACKAGE_REVISIONS) if any(_BESIDE.glob(f"{old}_*.py"))), None)
+down_revision = None
 branch_labels = ("members",)
 depends_on = None
 
@@ -32,14 +27,11 @@ depends_on = None
 def upgrade(name: str = "") -> None:
     if name:
         return
-    if down_revision == PACKAGE_REVISIONS[-1]:  # 旧脚本已经建好了表，只差这一列
-        op.add_column("nonebot_plugin_user_user", sa.Column("email", sa.String(length=255), nullable=True))
-        return
     db = op.get_bind()
     if sa.inspect(db).has_table("nonebot_plugin_user_user"):
         if db.scalar(sa.text("SELECT count(*) FROM nonebot_plugin_user_user")):
             raise CommandError(TOO_OLD)
-        # 一个成员都没有：旧脚本在空库里刚建的，换成新的
+        # 旧包建的表，一个成员都没有：换成新的
         for table in ("nonebot_plugin_user_bind", "nonebot_plugin_user_user"):
             op.drop_table(table, if_exists=True)
     op.create_table(

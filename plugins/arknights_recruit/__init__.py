@@ -2,8 +2,4 @@
 
 from __future__ import annotations
 
-from nonebot import require
-
-require("plugins.skland")
-
 from . import commands

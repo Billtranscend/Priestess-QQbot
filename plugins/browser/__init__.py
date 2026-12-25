@@ -21,10 +21,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
-from nonebot.exception import MatcherException
-from playwright.async_api import Browser, CDPSession, Page, PlaywrightContextManager, ViewportSize, async_playwright
+from playwright.async_api import Browser, CDPSession
 from playwright.async_api import Error as PageError
+from playwright.async_api import Page, PlaywrightContextManager
 from playwright.async_api import TimeoutError as PageTimeout
+from playwright.async_api import ViewportSize, async_playwright
 
 from plugins.shared import find_browsers
 from priestess.app import on_start, on_stop
@@ -183,8 +184,6 @@ async def _guard() -> AsyncIterator[None]:
         watcher = asyncio.create_task(watch())
         try:
             yield
-        except MatcherException:
-            raise
         except Exception:
             await _replace_dead()
             raise
@@ -416,7 +415,7 @@ async def _draw(
 
     try:
         return await once(reuse=not outside)
-    except (TimeoutError, PageTimeout, MatcherException):
+    except (TimeoutError, PageTimeout):
         raise
     except Exception as e:
         logger.warning(f"Render browser: a picture was lost, drawing it again: {_said(e)}")

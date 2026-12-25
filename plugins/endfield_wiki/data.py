@@ -30,7 +30,6 @@ from urllib.parse import quote
 
 import httpx
 from loguru import logger
-from nonebot.exception import MatcherException
 from pydantic import BaseModel, Field
 
 from plugins.shared import write_json
@@ -1326,8 +1325,6 @@ def build_essence(load: Callable[[str], Any], text: Callable[[Any], str], *, wea
             raise ValueError("Missing gem term name")
         points = _build_essence_points(tables, load("ItemTable"), text)
         return {"terms": terms, "points": points, "weapons": _build_essence_weapons(tables, weapons)}
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Endfield wiki essence unavailable: {type(e).__name__}")
         return {}

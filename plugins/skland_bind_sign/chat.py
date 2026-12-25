@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Set
 
-from loguru import logger
-from nonebot.adapters.onebot.v11 import ActionFailed, Bot, GroupMessageEvent, Message, MessageEvent, MessageSegment
+from priestess import Message, answer, bot, logger, whisper
+from priestess.qq.api import PlatformError
+from priestess.qq.content import Content
+from priestess.qq.outbox import NotSent, Sent
 
 from . import reports
 
@@ -19,61 +22,49 @@ class Chat:
     角色列表和「确认」留在群里。不是好友，或者私聊发不出去，就都发在群里，二维码下面加一句加好友的提示。
     """
 
-    def __init__(self, bot: Bot, event: MessageEvent, owner_id: int, *, adding: bool) -> None:
-        self.bot, self.event, self.owner_id, self.adding = bot, event, owner_id, adding
+    def __init__(self, asked: Message, owner_id: int, *, adding: bool, due: Set[str | None] = frozenset()) -> None:
+        self.asked, self.owner_id, self.adding = asked, owner_id, adding
+        self.due = due  # 发二维码之前查出来要重新扫码的账号（森空岛的用户 id）
+        self.person = asked.sender.id
         self.private = False  # 群里发的指令，接下来的回答走私聊
 
-    async def send_qr(self, image: bytes) -> int | None:
-        """发二维码，返回撤回时要用的消息 id。"""
-        message = MessageSegment.text(SCAN) + MessageSegment.image(image)
-        if isinstance(self.event, GroupMessageEvent):
-            if await self._is_friend() is not False and (sent := await self._privately(message)) is not None:
+    async def send_qr(self, image: bytes) -> Sent:
+        """发二维码；返回的留着撤回。"""
+        parts = [SCAN, image]
+        if self.asked.in_group:  # 不是好友的话私聊注定发不出去，不用试
+            if bot.people.is_friend(self.person) and (sent := await self._privately(parts)) is not None:
                 self.private = not self.adding
                 await self._point_to_private()
-                return sent.get("message_id")
-            message += QR_ADD_FRIEND
-        sent = await self.bot.send(self.event, message, at_sender=True, reply_message=True)
-        return sent.get("message_id")
+                return sent
+            parts.append(QR_ADD_FRIEND)
+        return await answer(parts, at_sender=True, reply_to=True)
 
     async def say(self, text: str) -> None:
-        message = Message(MessageSegment.text(text))
-        if self.private and await self._privately(message) is not None:
+        if self.private and await self._privately(text) is not None:
             return
         if self.private:
             self.private = False
             with contextlib.suppress(OSError):
                 reports.report_in_group(self.owner_id)
-        await self.bot.send(self.event, message, at_sender=True)
+        await answer(text, at_sender=True)
 
-    async def recall(self, message_id: int | None) -> None:
+    async def recall(self, sent: Sent) -> None:
         """撤回二维码。撤不了也接着绑定：平台只让撤约两分钟内的消息，而那时二维码已经扫过或者过期了。"""
-        if message_id is None:
-            return
         try:
-            await self.bot.delete_msg(message_id=message_id)
-        except Exception as e:
-            logger.warning(f"Skland binding: the QR code was not recalled ({type(e).__name__})")
+            await bot.outbox.recall(sent)
+        except PlatformError as e:
+            logger.warning(f"Skland binding: the QR code was not recalled ({e})")
 
-    async def _is_friend(self) -> bool | None:
-        """好友名单里有没有他：没有的话私聊注定发不出去，不用试。取不到名单时是 None，照样先试私聊。"""
-        try:
-            friends = await self.bot.get_friend_list()
-        except Exception as e:
-            logger.warning(f"Skland binding: friend list unavailable ({type(e).__name__}); trying privately")
-            return None
-        return any(str(friend.get("user_id")) == str(self.event.user_id) for friend in friends)
-
-    async def _privately(self, message: Message) -> dict | None:
+    async def _privately(self, content: Content) -> Sent | None:
         """私聊发给本人，发不出去是 None。"""
         try:
-            return await self.bot.send_private_msg(user_id=self.event.user_id, message=message) or {}
-        except Exception as e:
-            why = e.info.get("retcode") if isinstance(e, ActionFailed) else type(e).__name__
-            logger.info(f"Skland binding: private reply not delivered ({why}); answered in the group")
+            return await whisper(self.person, content)
+        except NotSent as e:
+            logger.info(f"Skland binding: private reply not delivered ({e}); answered in the group")
             return None
 
     async def _point_to_private(self) -> None:
         try:
-            await self.bot.send(self.event, QR_IN_PRIVATE, at_sender=True)
-        except Exception as e:
-            logger.warning(f"Skland binding: the group was not told the QR code went privately ({type(e).__name__})")
+            await answer(QR_IN_PRIVATE, at_sender=True)
+        except NotSent as e:
+            logger.warning(f"Skland binding: the group was not told the QR code went privately ({e})")

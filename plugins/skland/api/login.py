@@ -11,20 +11,22 @@ import httpx
 
 from plugins import skland_exits as exits
 
-from ..errors import LoginException, RequestException
+from ..errors import LoginException, RequestException, RoleGone
 from ..schemas.account import CRED
 from .sending import HEADERS, V1, data_of, read_answer, retried
 
 APP_CODE = "4ca99fa6b56cc2ba"
 WEB_APP_CODE = "be36d44aa36bfb5b"
 ACCOUNT_URL = "https://as.hypergryph.com"
+NO_SUCH_ROLE = 109  # 账号服务的 status：该角色不存在
 
 
 def _checked(response: httpx.Response, failed: str) -> dict[str, Any]:
     """鹰角账号的几个服务用 status 和 msg 说明成败，森空岛用 code 和 message。"""
     payload = read_answer(response, failed)
-    if payload.get("status", payload.get("code")):
-        raise RequestException(f"{failed}：{payload.get('msg') or payload.get('message')}")
+    if status := payload.get("status", payload.get("code")):
+        kind = RoleGone if status == NO_SUCH_ROLE else RequestException
+        raise kind(f"{failed}：{payload.get('msg') or payload.get('message')}")
     return payload
 
 

@@ -3,7 +3,7 @@
 - 两款游戏 00:30 的同步，每日那一项先调 gate：读这个成员每个角色的状态（明日方舟 player/info，终末地名片），
   记下来，再定这一晚读不读他的抽卡记录。绑定后、手动更新等别的同步不经过这里，照旧立刻读。
 - 01:08 的竞速和配装（plugins/endfield_guide/echoes.py）调 stored_verdict：用 00:30 读到的终末地状态。
-- 指令（B）由这里的 run_preprocessor 记下。
+- 指令（B）在办之前由这里的 _remember 记下，记在发的人的 openid 下面；早先的记在号码下面，两样都认。
 - 一晚读不到状态的人超过 max(BRAKE_MIN, BRAKE_SHARE)，这一晚剩下的都照读（读不到状态的本来就照读）。刹车记在内存里，重启后从头数。
 - 两款游戏的同步同时读到同一个森空岛账号时排队（_accounts），另一个同步刚刷新掉的 cred_token 换成刷新后的（_tokens）。
 上次读的时间：抽卡同步看同步队列最后一次成功的时间，竞速看保存的成绩里这个人的时间。
@@ -18,9 +18,6 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from loguru import logger
-from nonebot.adapters import Event
-from nonebot.matcher import Matcher
-from nonebot.message import run_preprocessor
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from plugins.members.model import Bind
 from plugins.skland.model import Character, SkUser
 from plugins.skland_roles import member_roles
+from priestess import Message, answers, commands
 from priestess.database import get_session
 from priestess.paths import data_dir
 
@@ -104,7 +102,7 @@ def boosted(game: str, now: float) -> bool:
 
 
 async def _numbers(session, owner: int) -> list[str]:
-    """他在绑定表里的每一行，哪个平台的都算：指令按发的时候认出他的那个号记。"""
+    """他在绑定表里的每一行，openid 和号码都算。"""
     return [str(n) for n in await session.scalars(select(Bind.platform_id).where(Bind.bind_id == owner))]
 
 
@@ -176,15 +174,15 @@ async def stored_verdict(
     return tiers.verdict(member, boosted(game, now), last_read, now)
 
 
-@run_preprocessor
-async def _remember_command(matcher: Matcher, event: Event) -> None:
-    """B：记下谁哪天发过哪款游戏的指令。出错只记一行，绝不挡住指令。"""
+def _remember(module: str, about: Message) -> None:
+    """B：记下谁哪天发过哪款游戏的指令。module 是办这条指令的模块。出错只记一行，绝不挡住指令。"""
     try:
-        if event.get_type() != "message":
-            return
-        game = tiers.command_game(matcher.plugin_name or "", event.get_plaintext())
+        game = tiers.command_game(module.split(".")[1], about.said)
         if game is not None:
-            STORE.command(str(event.get_user_id()), game, time.time())
+            STORE.command(about.sender.id, game, time.time())
     except Exception as e:
         logger.warning(f"activity tiers: command not remembered ({type(e).__name__})")
+
+
+commands.before.append(_remember)
 

@@ -7,24 +7,20 @@ import sys
 from collections import Counter
 from contextvars import Context
 
-from loguru import logger
 from plugins.skland.db_handler import get_accounts
-
 from plugins.skland.nightly import sign_account
 from plugins.skland.services.sign import sign_failed
+from priestess import logger
+from priestess.app import in_background
 from priestess.database import get_session
 
-_tasks: set[asyncio.Task] = set()
 
-
-def after_binding(owner_id: int, qq: str) -> None:
+def after_binding(owner_id: int) -> None:
     """首次绑定和新加的账号才需要：每晚的签到只有午夜之前绑定的账号，全员的卫戍榜每天 10:30 才更新。"""
-    task = asyncio.get_running_loop().create_task(_sign_and_rank(owner_id, qq))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    in_background(_sign_and_rank(owner_id), "Skland binding: what follows it")
 
 
-async def _sign_and_rank(owner_id: int, qq: str) -> None:
+async def _sign_and_rank(owner_id: int) -> None:
     try:
         logger.info(f"Skland sign-in after binding done: {await sign_once(owner_id)}")
     except Exception as e:
@@ -34,7 +30,7 @@ async def _sign_and_rank(owner_id: int, qq: str) -> None:
         return
     try:
         # 在空的上下文里运行：卫戍榜更新是独立的后台任务，不沿用绑定那条指令的上下文
-        said = await asyncio.get_running_loop().create_task(garrison.refresh_one(qq), context=Context())
+        said = await asyncio.get_running_loop().create_task(garrison.refresh_one(owner_id), context=Context())
         updated = said.startswith("卫戍榜成绩已更新")
         logger.info(f"Stronghold board after binding: {'updated' if updated else 'nothing to show'}")
     except Exception as e:

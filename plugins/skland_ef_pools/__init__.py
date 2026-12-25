@@ -22,24 +22,12 @@ from pathlib import Path
 
 import httpx
 from loguru import logger
-from nonebot import require
-from nonebot.plugin import PluginMetadata
-
-require("plugins.skland")
-require("plugins.endfield_wiki")
 
 from plugins import endfield_wiki
 from plugins.shared import write_json
 from plugins.skland.errors import RequestException
 from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data
 from priestess.app import scheduler
-
-__plugin_meta__ = PluginMetadata(
-    name="Skland Endfield pools",
-    description="终末地卡池表由 AKEData 解包数据生成，新卡池在数据解包后即可识别。",
-    usage="无指令，自动生效。",
-    type="application",
-)
 
 ART_FIELDS = ("up6_image", "rotate_image")
 BANNER = "up6_banner"  # 武器自身的图（透明底），不是横幅

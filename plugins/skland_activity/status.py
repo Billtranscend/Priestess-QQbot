@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from urllib.parse import urlencode
 
 from loguru import logger
-from nonebot.exception import MatcherException
 
 from plugins import skland_exits as exits
 from plugins.skland.api import SklandLoginAPI, signed_headers
@@ -120,8 +119,6 @@ async def read(user: SkUser, char: Character, now: float) -> Status | None:
         for reader in ARK_READERS:
             try:
                 await reader(char, data)
-            except MatcherException:
-                raise
             except Exception as e:
                 logger.warning(f"Skland activity reader failed: {type(e).__name__}")
     return result

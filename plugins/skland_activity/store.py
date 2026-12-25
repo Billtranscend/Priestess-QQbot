@@ -2,7 +2,7 @@
 
 - roles：每个角色第一次、最近一次读到状态的时间和最后在线时间（角色按 skland_characters 的 id）；
 - sanity：角色哪天最后在线时理智不到一半（这一天按最后在线的时间算，不按读的时间）；
-- commands：哪个号哪天发过哪款游戏的指令。
+- commands：谁哪天发过哪款游戏的指令（number 一列写他的 openid，早先的是号码）。
 理智和指令只留 KEEP_DAYS 天；不再绑定的角色每天删一次。不存令牌、昵称和游戏 id。
 """
 
@@ -55,12 +55,12 @@ class Store:
                 db.execute("INSERT INTO sanity VALUES (?, ?, ?) ON CONFLICT (role, day) DO UPDATE SET spent = max(spent, excluded.spent)",
                            (role, day_of(status.last_online).isoformat(), int(status.spent)))
 
-    def command(self, number: str, game: str, now: float) -> None:
+    def command(self, person: str, game: str, now: float) -> None:
         with self._connect() as db:
-            db.execute("INSERT OR IGNORE INTO commands VALUES (?, ?, ?)", (number, game, day_of(now).isoformat()))
+            db.execute("INSERT OR IGNORE INTO commands VALUES (?, ?, ?)", (person, game, day_of(now).isoformat()))
 
     def member(self, game: str, roles: list[int], numbers: list[str], now: float, fresh: dict[int, Status | None] | None = None) -> Member:
-        """一个成员（roles 是他这款游戏的角色，numbers 是他绑的号）定档用的数据。
+        """一个成员（roles 是他这款游戏的角色，numbers 是他的 openid 和号码）定档用的数据。
 
         fresh 是这一晚刚读到的状态（每个角色一项，没读到为 None）；不给时用存着的、FRESH 以内读到的。
         有角色这一晚没有状态时 last_online 为 None：当作在线过。"""

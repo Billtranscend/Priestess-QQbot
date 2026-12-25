@@ -1,4 +1,4 @@
-"""持久化的、不含凭据的任务队列。不导入 NoneBot。"""
+"""持久化的、不含凭据的任务队列。"""
 from __future__ import annotations
 
 import os

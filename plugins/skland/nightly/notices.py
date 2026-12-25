@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 
 from loguru import logger
-from nonebot.exception import MatcherException
 
 from plugins.shared import tell_superusers, write_json
 
@@ -32,8 +31,6 @@ async def tell_notice(message: str, kind: str) -> None:
     try:
         # 离线或平台拒收时 tell_superusers 自己记 WARNING。
         await tell_superusers(message, "Nightly sign-in")
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Nightly sign-in: {kind} notice not sent ({type(e).__name__})")
 

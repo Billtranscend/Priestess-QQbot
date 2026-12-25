@@ -10,10 +10,12 @@ import re
 from priestess import answers
 from priestess.qq.content import Card, escaped
 
-from .replies import NOT_BOUND
+from .replies import LOGIN_ENDED, NOT_BOUND
 
 BIND_BY_BUTTON = NOT_BOUND + "\n点击下面的按钮进行扫码绑定"
 BIND_BY_WORDS = NOT_BOUND + "，请先发送 /skl绑定 扫码绑定"  # 按钮发不出时，得说出下一步发什么
+AGAIN_BY_WORDS = LOGIN_ENDED.replace("重新扫码绑定", "发送 /skl绑定 重新扫码绑定")
+BINDING = {NOT_BOUND: (BIND_BY_BUTTON, BIND_BY_WORDS), LOGIN_ENDED: (LOGIN_ENDED, AGAIN_BY_WORDS)}
 COMMANDS = ("/skl绑定", "/skl添加账号", "/skl角色更新", "/zmd抽卡记录更新", "/mrfz抽卡记录更新")  # 不用再写任何内容的指令
 NOT_NOW = ("不要", "别", "如果", "私聊", "对方")  # 指令前面有这些词：不是叫他现在在这里发（“收到通知前请先不要发”）
 
@@ -34,8 +36,9 @@ def next_steps(text: str) -> list[str]:
 
 def _with_buttons(words: str) -> tuple[Card, str] | None:
     """带按钮的一段，和按钮发不出时换用的文字；没有叫他接着发什么时是 None。"""
-    if words == NOT_BOUND:
-        return Card(BIND_BY_BUTTON, [[("/skl绑定", "/skl绑定")]]), BIND_BY_WORDS
+    if words in BINDING:
+        shown, spoken = BINDING[words]
+        return Card(shown, [[("/skl绑定", "/skl绑定")]]), spoken
     steps = next_steps(words)
     return (Card(escaped(words), [[(step, step) for step in steps]]), words) if steps else None
 

@@ -6,8 +6,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import sqlalchemy as sa
 from alembic import op
 from alembic.util import CommandError
@@ -23,26 +21,19 @@ nonebot.require('nonebot_plugin_skland'); from nonebot_plugin_orm.__main__ impor
 NO_WAY_BACK = "森空岛的表没有更早的样子可以退回：退这一步就是删掉所有成员的账号、角色和抽卡记录，这里不做。"
 
 revision = "c8d95f314a62"
-# 跑过的迁移脚本都存在数据目录里。nonebot-plugin-orm 把它们和各插件自带的一起复制到临时文件夹里读，每个插件一个子文件夹。
-# 旧包的脚本在旁边时（从旧包换过来的部署；或者换回旧包，数据目录里留着这一个），这里接在它们最后一个的后面（同号的不算）：
-# 不然那一个就成了另一个终点，机器人以为数据库还没升级到它，不肯启动。
-_BESIDE = Path(__file__).parents[1] / "nonebot_plugin_skland"
-down_revision = next((old for old in reversed(PACKAGE_REVISIONS) if any(_BESIDE.glob(f"{old}_*.py"))), None)
-branch_labels = ("skland",)  # orm_cli.py revision --branch-label skland 靠它把新迁移接在这一个后面，没有它就另起一个开头
+down_revision = None
+branch_labels = ("skland",)
 depends_on = None
 
 
 def upgrade(name: str = "") -> None:
     if name:
         return
-    if down_revision == PACKAGE_REVISIONS[-1]:  # 旧脚本已经建好了表，只差这一列
-        op.add_column("skland_gacha_record", sa.Column("pool_version", sa.Integer(), nullable=True))
-        return
     db = op.get_bind()
     if sa.inspect(db).has_table("skland_user"):
         if db.scalar(sa.text("SELECT count(*) FROM skland_user")):
             raise CommandError(TOO_OLD)
-        # 一个账号都没有：旧脚本在空库里刚建的，换成新的
+        # 旧包建的表，一个账号都没有：换成新的
         for table in ("skland_gacha_record", "skland_character_default", "skland_characters", "skland_user"):
             op.drop_table(table, if_exists=True)
     op.create_table(

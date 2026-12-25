@@ -8,7 +8,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from typing import NoReturn
@@ -60,6 +61,16 @@ async def finish(content: Content | None = None, *, at_sender: bool = False, rep
     if content is not None:
         await answer(content, at_sender=at_sender, reply_to=reply_to)
     raise Finished
+
+
+@contextmanager
+def answering(about: Message) -> Iterator[None]:
+    """这里面说的话都算回答 about：事情在后台做完了，再回去告诉他。"""
+    token = current.set(about)
+    try:
+        yield
+    finally:
+        current.reset(token)
 
 
 async def push(group: str, content: Content, *, wait: bool = True) -> Sent:

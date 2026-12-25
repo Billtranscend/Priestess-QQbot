@@ -51,7 +51,7 @@ def alone(asked: Asked) -> bool:
 
 def with_role(asked: Asked) -> bool:
     text = only_text(asked)
-    return text is not None and not asked.glued and ROLE_OPTION.fullmatch(text) is not None
+    return text is not None and ROLE_OPTION.fullmatch(text) is not None
 
 
 def only_text(asked: Asked) -> str | None:

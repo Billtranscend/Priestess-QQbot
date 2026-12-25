@@ -7,7 +7,6 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from loguru import logger
-from nonebot.exception import MatcherException
 
 from ..api import SklandLoginAPI
 from ..pace import BLOCK_SECONDS, ExitStopped, paced_by
@@ -82,8 +81,6 @@ async def warm_tokens() -> Counter[str]:
                 except ExitStopped:
                     stats["left"] += 1
                     break
-                except MatcherException:
-                    raise
                 except Exception:
                     saved = False
                 if saved is not None:
@@ -97,8 +94,6 @@ async def warm_tokens() -> Counter[str]:
             f"{stats['left']} left for the sign round, {blocks} block(s), {loop.time() - started:.0f} s"
             f"{workers.exit_suffix(sizes)}"
         )
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Token warm-up: stopped ({type(e).__name__})")
     return stats

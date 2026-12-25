@@ -10,30 +10,23 @@ import time
 from collections.abc import Callable, Iterable
 from html import escape
 
-from loguru import logger
-from nonebot import on_command
-from nonebot.adapters import Event, Message
-from nonebot.exception import MatcherException
-from nonebot.params import CommandArg, RawCommand
-from nonebot.rule import Rule
-from nonebot.typing import T_State
-from nonebot_plugin_orm import async_scoped_session
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from plugins import answers, ark_theme, ef_theme
+from plugins import ark_theme, ef_theme
+from plugins.command_words import (
+    AT_TO_VIEW, MENTION_NOT_SEEN, ROLE_OPTION, TYPED_NUMBER, about_member, glues, only_text, typed_mention,
+)
 from plugins.members import MemberId, member_id
-from plugins.quick_buttons import Rows, rows_of, send_buttons
 from plugins.skland.api import SklandAPI
 from plugins.skland.errors import SklandException
 from plugins.skland.model import Character, SkUser
-from plugins.skland.replies import check_user_character, request_failed, rescan_text
+from plugins.skland.replies import check_user_character, refused, request_failed
 from plugins.skland.schemas.account import CRED
 from plugins.skland.schemas.rogue import TOPICS, Char, Record, RogueData
 from plugins.skland.services.auth import refresh_credentials
-from plugins.strict_command import (
-    AT_TO_VIEW, MENTION_NOT_SEEN, ROLE_OPTION, about_member, command_ends_cleanly, command_with_mention, typed_mention,
-    typed_number,
-)
+from priestess import Asked, AsyncSession, answer, command, finish, logger, send_buttons
+from priestess.buttons import Rows, rows_of
+from priestess.qq.outbox import NotSent
 
 from .tiles import AVATAR_TIMEOUT, PAGE_CSS, TILE_CSS, WIDTH, _avatar, _img, _res, fill_avatars, foot, portrait
 
@@ -301,46 +294,42 @@ async def _fetch(user: SkUser, character: Character, topic_id: str) -> RogueData
     return await SklandAPI.get_rogue(cred, str(character.uid), topic_id)
 
 
-async def _load(
-    owner: int, asker: int, session: async_scoped_session, role: int | None, topic_id: str,
-) -> RogueData | None:
+async def _load(owner: int, asker: int, session: AsyncSession, role: int | None, topic_id: str) -> RogueData:
+    """这个角色的战绩；取不到就说原因，到此为止。"""
     selected = await check_user_character(owner, asker, session, app_code="arknights", role_index=role)
-    if selected is None:
-        return None
-    if not selected[0].skland_user_id:
-        await session.rollback()
-        await answers.send(NOT_SYNCED, at_sender=True)
-        return None
-
+    await session.close()  # 问森空岛的时候不占着数据库连接；两个对象已经读出来的照样能用
+    if selected is None:  # 原因已经发出
+        await finish()
+    user, character = selected
+    if not user.skland_user_id:
+        await finish(NOT_SYNCED, at_sender=True)
+    data, why = None, ""
     try:
-        data = await _fetch(*selected, topic_id)
-    except SklandException as error:
-        await session.commit()
-        await answers.send(rescan_text(error, own=owner == asker) or request_failed(error), at_sender=True)
-        return None
+        data = await _fetch(user, character, topic_id)
+    except SklandException as e:
+        why = await refused(e, user, character, own=owner == asker) or request_failed(e)
+    session.add(user)  # 途中续期的 token 改在它上面
     await session.commit()
+    if why:
+        await finish(why, at_sender=True)
     return data
 
 
-async def _send_page(draw: Callable[[], str], char_ids: set[str], own: bool) -> bool:
+async def _send_page(draw: Callable[[], str], char_ids: set[str], own: bool) -> None:
     try:
         # 一整页共用等待上限，避免缺图多时逐批等待。
         await asyncio.wait_for(fill_avatars(char_ids), timeout=AVATAR_TIMEOUT)
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Arknights rogue avatars unavailable: {type(e).__name__}")
 
     try:
         image = await ef_theme.render_page(draw(), WIDTH, height=1, scale=1.25, quality=55)
-        await answers.send(image, at_sender=own, reply_to=not own)
-    except MatcherException:
-        raise
+        await answer(image, at_sender=own, reply_to=not own)
     except Exception as e:
+        if isinstance(e, NotSent) and not e.picture:  # 话没送到不算没画成：再说一句也送不到
+            raise
         logger.warning(f"Arknights rogue page failed: {type(e).__name__}")
-        await answers.send(ROGUE_FAILED, at_sender=own, reply_to=not own)
-        return False
-    return True
+        await finish(ROGUE_FAILED, at_sender=own, reply_to=not own)
 
 
 def rogue_buttons(shown: str, records: int, role: int | None) -> tuple[str, Rows]:
@@ -352,44 +341,36 @@ def rogue_buttons(shown: str, records: int, role: int | None) -> tuple[str, Rows
 
 
 async def show_overview(
-    owner: int, session: async_scoped_session, topic_id: str, at: str | None, role: int | None,
+    owner: int, session: AsyncSession, topic_id: str, person: str | None, role: int | None,
 ) -> None:
-    target_id = await member_id(at) if at else owner
+    target_id = await member_id(person) if person else owner
     own = target_id == owner
     data = await _load(target_id, owner, session, role, topic_id)
-    if not data:
-        return
-
     topic_id, name = _topic(data, topic_id)
     history = data.history
     ids = {char.id for char in history.chars}
     ids.update(
         char.id for record in history.favourRecords + history.records[:RECENT_SHOWN] for char in record.lastChars
     )
-    sent = await _send_page(lambda: overview_html(data, topic_id, name, own), ids, own)
-    if sent and own:
+    await _send_page(lambda: overview_html(data, topic_id, name, own), ids, own)
+    if own:
         _remember(owner, topic_id, role)
         # 无文字兜底：图上已有结果，图后再跟一条文字会刷屏。
         await send_buttons(*rogue_buttons(TOPIC_NAMES.get(topic_id, ""), len(history.records), role))
 
 
 async def show_detail(
-    owner: int, session: async_scoped_session, number: int, theme: str | None, role: int | None, favored: bool,
+    owner: int, session: AsyncSession, number: int, theme: str | None, role: int | None, favored: bool,
 ) -> None:
     """只看发指令的人自己的；没写主题、角色时沿用刚看过的总览。"""
     topic_id, last_role = _last_view(owner)
     if theme:
         topic_id = TOPICS[theme]
     data = await _load(owner, owner, session, last_role if role is None else role, topic_id)
-    if not data:
-        return
-
     records = data.history.favourRecords if favored else data.history.records
     if not 1 <= number <= len(records):
         label = FAVORED if favored else RECENT
-        message = OUT_OF_RANGE.format(label, len(records)) if records else NO_RECORDS.format(label)
-        await answers.send(message, at_sender=True)
-        return
+        await finish(OUT_OF_RANGE.format(label, len(records)) if records else NO_RECORDS.format(label), at_sender=True)
 
     record = records[number - 1]
     topic_id, name = _topic(data, topic_id)
@@ -399,46 +380,29 @@ async def show_detail(
 
 # ── 指令 ────────────────────────────────────────────────────────
 
-
-async def _overview_asked(event: Event, state: T_State) -> bool:
-    return command_with_mention(event, state)
-
-
-async def _detail_asked(event: Event, state: T_State) -> bool:
-    """编号可以紧贴着指令写。"""
-    return command_ends_cleanly(event, state, digits=True)
-
-
-_first, *_others = THEMES
-overview = on_command(_first, aliases=set(_others), rule=Rule(_overview_asked), priority=5, block=True)
-detail = on_command("战绩详情", aliases={"收藏战绩详情"}, rule=Rule(_detail_asked), priority=5, block=True)
 _DETAIL = re.compile(rf"(\d+)(?:\s+({'|'.join(THEMES.values())})(?=\s|$))?\s*{ROLE_OPTION.pattern}")
 
 
-@overview.handle()
-async def _(
-    owner: MemberId, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
-) -> None:
-    member = about_member(arg)
-    text = arg.extract_plain_text().strip()
-    own = ROLE_OPTION.fullmatch(text)
+@command("树海肉鸽", "界园肉鸽", "萨卡兹肉鸽", "萨米肉鸽", "水月肉鸽", "傀影肉鸽", rule=glues(mention=True))
+async def theme_overview(asked: Asked, owner: MemberId, session: AsyncSession) -> None:
+    """一个主题一条指令（THEMES）；@ 了群友就看他的。"""
+    member, own = about_member(asked), ROLE_OPTION.fullmatch(asked.text)
     if member is None and own is None:
-        said = (AT_TO_VIEW if typed_number(arg) else MENTION_NOT_SEEN if typed_mention(arg)
-                else NOT_UNDERSTOOD.format(text[:20]))
-        await answers.finish(said, reply_to=True)
-    at, role = member or (None, int(own[1]) if own[1] else None)
-    await show_overview(owner, session, TOPICS[THEMES[raw.lstrip("/")]], at, role)
+        number = TYPED_NUMBER.fullmatch(only_text(asked) or "")
+        said = (AT_TO_VIEW if number else MENTION_NOT_SEEN if typed_mention(asked)
+                else NOT_UNDERSTOOD.format(asked.text[:20]))
+        await finish(said, reply_to=True)
+    person, role = member or (None, int(own[1]) if own[1] else None)
+    await show_overview(owner, session, TOPICS[THEMES[asked.typed]], person, role)
 
 
-@detail.handle()
-async def _(
-    owner: MemberId, session: async_scoped_session, raw: str = RawCommand(), arg: Message = CommandArg(),
-) -> None:
-    text = arg.extract_plain_text().strip()
-    asked = _DETAIL.match(text)
-    if asked is None:
-        await answers.finish(ROGUE_HINT, reply_to=True)
-    if rest := text[asked.end():].strip():
-        await answers.finish(NOT_UNDERSTOOD.format(rest[:20]), reply_to=True)
-    number, theme, role = asked.groups()
-    await show_detail(owner, session, int(number), theme, int(role) if role else None, favored="收藏" in raw)
+@command("战绩详情", "收藏战绩详情", rule=glues(digits=True))
+async def single_run(asked: Asked, owner: MemberId, session: AsyncSession) -> None:
+    """编号可以紧贴着指令写；只看自己的。"""
+    wanted = _DETAIL.match(asked.text)
+    if wanted is None:
+        await finish(ROGUE_HINT, reply_to=True)
+    if rest := asked.text[wanted.end():].strip():
+        await finish(NOT_UNDERSTOOD.format(rest[:20]), reply_to=True)
+    number, theme, role = wanted.groups()
+    await show_detail(owner, session, int(number), theme, int(role) if role else None, asked.typed.startswith("收藏"))

@@ -34,13 +34,7 @@ class Resolver:
         try:
             # 用到时再取：不依赖插件的加载顺序
             from plugins.endfield_wiki.lookup import FUZZY_CUTOFF, normalize, to_pinyin
-        except Exception as error:
-            # 终末地包缺失或加载失败时仍能按名字和外号查询。
-            if not isinstance(error, ImportError):
-                from nonebot.exception import MatcherException
-
-                if isinstance(error, MatcherException):
-                    raise
+        except Exception:  # 终末地包缺失或加载失败时仍能按名字和外号查询。
             self.normalize = str.casefold
             self.pinyin = lambda _: set()
             self.cutoff = 0.8

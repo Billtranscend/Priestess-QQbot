@@ -26,7 +26,7 @@ RETRY_WINDOW 秒内有效）。成员在这期间用 /skl添加账号 绑上了�
 /导入小黑盒，导入到这期间新绑的角色时也一样切换。
 
 其余手动导入补回的记录不在默认角色上时不切换：回复里提醒一句，下面再跟一个切换到那个角色的按钮（`_role_note`）。
-按钮是菜单，由 plugins/quick_buttons.py 撤回。
+按钮是菜单，由 priestess/buttons.py 撤回。
 """
 
 from __future__ import annotations
@@ -47,51 +47,29 @@ from pathlib import Path
 from weakref import WeakValueDictionary
 
 import httpx
-from loguru import logger
-from nonebot import on_command, require
-from nonebot.adapters import Message
-from nonebot.adapters.onebot.v11 import GroupMessageEvent, MessageEvent, MessageSegment, PrivateMessageEvent
-from nonebot.exception import MatcherException
-from nonebot.matcher import current_event
-from nonebot.params import CommandArg
-from nonebot.permission import SUPERUSER
-from nonebot.plugin import PluginMetadata
-
-require("nonebot_plugin_orm")
-require("plugins.browser")
-require("plugins.skland")
-require("plugins.skland_auto_gacha")
-require("plugins.skland_ark_gacha")
-
-from nonebot_plugin_orm import async_scoped_session
 from sqlalchemy import delete, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from plugins import answers
 from plugins import skland_ark_gacha as ark_gacha
 from plugins import skland_auto_gacha as auto_gacha
 from plugins.ark_tables import gacha_table_data
 from plugins.browser import new_page
 from plugins.members import MemberId
-from plugins.quick_buttons import Rows, send_buttons
-from plugins.shared import first_bot, tell_superusers, write_json
+from plugins.shared import tell_superusers, write_json
 from plugins.skland.model import Character, CharacterDefault, GachaRecord, SkUser
+from plugins.skland.replies import not_bound
 from plugins.skland_pools import ef_gacha_pool_data
 from plugins.skland_roles import default_role, other_roles, switch_default
-from plugins.strict_command import strict
-from priestess.app import scheduler
+from priestess import Asked, Message, answer, command, finish, logger, send_buttons, whisper
+from priestess.answers import answering
+from priestess.app import in_background, scheduler
+from priestess.buttons import Rows
 from priestess.database import get_session
 from priestess.paths import data_dir
+from priestess.qq.outbox import NotSent
 
 from .ark_plan import UNRECORDED, GamePool, PoolIndex, build_ark_plan
 from .plan import Official, Plan, build_plan
-
-__plugin_meta__ = PluginMetadata(
-    name="Heybox gacha import",
-    description="从小黑盒「抽卡分析」补回官方接口已无法拉取的终末地、明日方舟抽卡记录。",
-    usage="/导入小黑盒 小黑盒ID",
-    type="application",
-)
 
 TOOL_URL = "https://www.xiaoheihe.cn/game/endfield/card_statistic?user_id={heybox_id}"
 OVERVIEW_PATH = "/game/endfield/player/overview"
@@ -112,8 +90,6 @@ CN = timezone(timedelta(hours=8))
 ID_RUN = re.compile(r"(?<![0-9])[0-9]{4,12}(?![0-9])")
 LINK_ID = re.compile(r"user_?id=([0-9]{4,12})(?![0-9])", re.I)
 
-# 不用 strict：指令名够长，不会误触发；"/导入小黑盒ID12345678"、"/导入小黑盒：12345678" 也要回答
-import_cmd = on_command("导入小黑盒", priority=5, block=True)
 _lock = asyncio.Lock()  # 方舟网页与扫码、续期共用登录文件。
 _overview_lock = asyncio.Lock()  # 公开概览独立排队，限制同时打开的网页数。
 _write_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
@@ -168,6 +144,16 @@ RETRY_HINT = (  # 指令单独成句，发送时（plugins/skland/next_steps.py�
     "如果小黑盒绑定的{games}号在你的另一个森空岛账号上，可以把那个账号也绑上来。"
     "发送 /skl添加账号 绑定，一小时内绑好的话，我会自动用这个小黑盒 ID 再导入一次{games}。"
 )
+USAGE = (
+    f"用法：{COMMAND} 小黑盒ID，例如 {COMMAND} 12345678\n"
+    f"{WHERE_ID}。一次导入终末地和明日方舟两款游戏，小黑盒里没有哪款游戏的数据就跳过哪款。"
+    "导入前请先在小黑盒的「抽卡分析」里点一次更新。\n"
+    "只能导入与你已绑定的游戏 UID 相同的小黑盒账号。"
+)
+GAME_UID_GIVEN = f"你填的是自己的游戏 UID。{WHERE_ID}，请换成小黑盒 ID 再试"
+TOO_MANY = "现在导入的人多，排队超过 {} 分钟了，请过一会儿再试"
+NOTHING_READ = ("这个小黑盒 ID 下没有读到任何游戏的抽卡数据。请确认填的是小黑盒 App 个人主页里的 ID 数字（不是游戏 UID），"
+                "并且已经在小黑盒的「抽卡分析」里登录游戏账号、点过更新")
 
 
 def _uid(character: Character) -> str:
@@ -565,7 +551,6 @@ async def reconcile(character_id: int) -> str:
 
 
 _due: set[int] = set()
-_reconciling: set[asyncio.Task] = set()
 
 
 async def _reconcile_later(character_id: int, delay: float) -> None:
@@ -587,9 +572,7 @@ def _schedule_reconcile(character_id: int, delay: float) -> None:
     if character_id in _due:
         return
     _due.add(character_id)
-    task = asyncio.get_running_loop().create_task(_reconcile_later(character_id, delay))
-    _reconciling.add(task)
-    task.add_done_callback(_reconciling.discard)
+    in_background(_reconcile_later(character_id, delay), "Heybox import: rebuilding after new official rows")
 
 
 async def _after_official_sync(owner_id: int, status: str, records: int, final: bool, app_code: str = "endfield") -> None:
@@ -704,8 +687,6 @@ async def _fetch_game(app_code: str, user_id: int, heybox_id: str) -> GameImport
         result = await (fetch_overview if app_code == "endfield" else _ark_analysis)(heybox_id)
     except HeyboxLoginExpired:
         return GameImport("failed", LOGIN_LOST)
-    except MatcherException:
-        raise
     except Exception as e:
         # 小黑盒 id 会出现在 Playwright 的调用日志里（所以只记第一行），网络出错时第一行的网址里也有
         said = re.sub(r"\d{5,}", "<id>", next(iter(str(e).splitlines()), ""))
@@ -734,8 +715,6 @@ async def _import_game(app_code: str, user_id: int, heybox_id: str, result: dict
                 # 提交后 ORM 对象过期，快照和回复只用普通值。
                 key, role_id, role_name = _snapshot_key(character), character.id, _role_name(character)
                 plan = await run_import(session, character, result)
-        except MatcherException:
-            raise
         except Exception as e:
             logger.opt(exception=True).error(f"Heybox import ({app_code}) failed while building or writing rows: {type(e).__name__}: {e}")
             return GameImport("failed", WRITE_FAILED)
@@ -759,14 +738,14 @@ async def _import_game(app_code: str, user_id: int, heybox_id: str, result: dict
 async def _import_games(user_id: int, heybox_id: str, apps: list[str]) -> dict[str, GameImport]:
     """两款游戏共用一次排队额度，全部取完再写，避免第二款排队超时却已导入第一款。"""
     remaining: float = QUEUE_WAIT
-    answers: dict[str, GameImport | dict] = {}
+    read: dict[str, GameImport | dict] = {}
     for app in apps:
         async with _queued(app, remaining) as remaining:
-            answers[app] = await _fetch_game(app, user_id, heybox_id)
+            read[app] = await _fetch_game(app, user_id, heybox_id)
 
     return {
-        app: answer if isinstance(answer, GameImport) else await _import_game(app, user_id, heybox_id, answer)
-        for app, answer in answers.items()
+        app: result if isinstance(result, GameImport) else await _import_game(app, user_id, heybox_id, result)
+        for app, result in read.items()
     }
 
 
@@ -780,44 +759,38 @@ def heybox_id_in(text: str) -> str:
     return runs[0] if len(runs) == 1 else ""
 
 
-async def _import(matcher, user_id: int, session, arg: Message) -> None:
-    """/导入小黑盒：同一个小黑盒 ID 依次导入终末地和明日方舟，一条回复写两款游戏的结果。"""
-    asked_at = time.time()  # 官方机器人能回复这条消息的时间从它收到时算起
-    text = arg.extract_plain_text().strip()
-    heybox_id = heybox_id_in(text)
+@command("导入小黑盒", rule=lambda asked: True)  # 名字够长，不会误触发："/导入小黑盒ID12345678"、"/导入小黑盒：12345678" 也要回答
+async def import_pulls(asked: Asked, user_id: MemberId, session: AsyncSession) -> None:
+    """同一个小黑盒 ID 依次导入终末地和明日方舟，一条回复写两款游戏的结果。"""
+    heybox_id = heybox_id_in(asked.text)
     if not heybox_id:
-        logger.info(f"Heybox import refused: usage ({'no text' if not text else 'no single id in the text'})")  # 只记类别，不记成员填的内容
-        await matcher.finish(
-            f"用法：{COMMAND} 小黑盒ID，例如 {COMMAND} 12345678\n"
-            f"{WHERE_ID}。一次导入终末地和明日方舟两款游戏，小黑盒里没有哪款游戏的数据就跳过哪款。"
-            "导入前请先在小黑盒的「抽卡分析」里点一次更新。\n"
-            "只能导入与你已绑定的游戏 UID 相同的小黑盒账号。"
-        )
+        logger.info(f"Heybox import refused: usage ({'no text' if not asked.text else 'no single id in the text'})")  # 只记类别，不记成员填的内容
+        await finish(USAGE)
     games = await _games(user_id, session)
     await session.rollback()  # 排队前归还数据库连接
     if games is None:
         logger.info("Heybox import refused: not bound")
-        await matcher.finish(NOT_BOUND, at_sender=True)
+        await finish(await not_bound(user_id, NOT_BOUND), at_sender=True)
     if not any(games.values()):
         logger.info("Heybox import refused: no role in either game")
-        await matcher.finish(NO_ROLE, at_sender=True)
+        await finish(NO_ROLE, at_sender=True)
     if any(heybox_id in uids.values() for uids in games.values()):
         logger.info("Heybox import refused: the game UID was given")
-        await matcher.finish(f"你填的是自己的游戏 UID。{WHERE_ID}，请换成小黑盒 ID 再试", at_sender=True)
+        await finish(GAME_UID_GIVEN, at_sender=True)
     if user_id in _running:
         logger.info("Heybox import refused: this member's import is still running")
-        await matcher.finish(STILL_RUNNING, at_sender=True)
+        await finish(STILL_RUNNING, at_sender=True)
     _running.add(user_id)
     try:
         apps = [app for app, roles in games.items() if roles]
         names = "和".join(GAMES[app] for app in apps)
         waiting = any(_page_lock(app).locked() for app in apps)
-        await answers.send(RECEIVED.format(games=names) + (QUEUED if waiting else ""), at_sender=True)
+        await answer(RECEIVED.format(games=names) + (QUEUED if waiting else ""), at_sender=True)
         try:
             imported = await _import_games(user_id, heybox_id, apps)
         except ImportBusy:
             logger.info(f"Heybox import refused: waited {QUEUE_WAIT} s for other imports")
-            await matcher.finish(f"现在导入的人多，排队超过 {QUEUE_WAIT // 60} 分钟了，请过一会儿再试", at_sender=True)
+            await finish(TOO_MANY.format(QUEUE_WAIT // 60), at_sender=True)
         results = {
             app: imported[app] if app in imported else GameImport("no_role", NO_ROLE_SKIP.format(game=game))
             for app, game in GAMES.items()
@@ -827,25 +800,25 @@ async def _import(matcher, user_id: int, session, arg: Message) -> None:
             notes = {app: await _role_note(notes_session, user_id, app, result) for app, result in results.items()}
     finally:
         _running.discard(user_id)
-    _remember(user_id, heybox_id, results, games, asked_at)
-    outcomes = {app_code: result.outcome for app_code, result in results.items()}
-    lines = [f"【{GAMES[app_code]}】{result.text}{notes[app_code][0]}" for app_code, result in results.items()]
-    if all(outcome in ("no_data", "no_role") for outcome in outcomes.values()):  # 有角色的游戏一个都没读到：多半填错了 ID
-        lines.append("这个小黑盒 ID 下没有读到任何游戏的抽卡数据。请确认填的是小黑盒 App 个人主页里的 ID 数字（不是游戏 UID），并且已经在小黑盒的「抽卡分析」里登录游戏账号、点过更新")
-    if mismatched := [app_code for app_code, outcome in outcomes.items() if outcome == "mismatch"]:
-        lines.append(RETRY_HINT.format(games="和".join(GAMES[app_code] for app_code in mismatched)))
-    text = "\n\n".join(lines)
-    if mismatched and all(outcome in ("mismatch", "no_data", "no_role", "failed") for outcome in outcomes.values()):  # 一款也没导入
-        text = f"{IMPORT_FAILED}\n{text}"
-    await answers.send(text, at_sender=True)
-    if offers := {app_code: offer for app_code, (_, offer) in notes.items() if offer is not None}:
+    _remember(user_id, heybox_id, results, games, asked.message)
+    await answer(_told(results, {app: note for app, (note, _) in notes.items()}), at_sender=True)
+    if offers := {app: offer for app, (_, offer) in notes.items() if offer is not None}:
         # 无文字兜底：回复里已经写了想切换发什么
         await send_buttons(SWITCH_CARD, _switch_rows(offers))
 
 
-@import_cmd.handle()
-async def _(event: MessageEvent, user_id: MemberId, session: async_scoped_session, arg: Message = CommandArg()) -> None:
-    await _import(import_cmd, user_id, session, arg)
+def _told(results: dict[str, GameImport], notes: dict[str, str]) -> str:
+    """两款游戏的结果写成一条回复；notes 接在各游戏那段后面。"""
+    outcomes = {app: result.outcome for app, result in results.items()}
+    lines = [f"【{GAMES[app]}】{result.text}{notes[app]}" for app, result in results.items()]
+    if all(outcome in ("no_data", "no_role") for outcome in outcomes.values()):  # 有角色的游戏一个都没读到：多半填错了 ID
+        lines.append(NOTHING_READ)
+    if mismatched := [app for app, outcome in outcomes.items() if outcome == "mismatch"]:
+        lines.append(RETRY_HINT.format(games="和".join(GAMES[app] for app in mismatched)))
+    text = "\n\n".join(lines)
+    if mismatched and all(outcome in ("mismatch", "no_data", "no_role", "failed") for outcome in outcomes.values()):  # 一款也没导入
+        text = f"{IMPORT_FAILED}\n{text}"
+    return text
 
 
 # ── 导入到的不是默认角色 ───────────────────────────────────────────────
@@ -916,6 +889,7 @@ STILL_MISMATCH = "你刚绑定的账号里也没有小黑盒绑定的那个{game
 RETRIED = "你刚绑定的账号对上了小黑盒，我已自动重新导入：\n【{game}】{text}"
 RETRY_FAILED = "我自动重新导入{game}时没成功：{text}"
 RETRY_BUSY = f"自动重新导入{{game}}时排队超时，请稍后再发一次 {COMMAND}"
+RETRYING = "Heybox import: the second try after a new binding"
 
 
 @dataclass
@@ -924,12 +898,11 @@ class Mismatch:
 
     heybox_id: str
     games: dict[str, tuple[str, frozenset[int]]]  # 游戏 -> (小黑盒账号绑定的游戏 UID, 当时成员这款游戏的角色 id)
-    event: MessageEvent  # 成员发的那条指令：自动再导入的结果作为对它的回复
+    asked: Message  # 成员发的那条指令：自动再导入的结果作为对它的回复
     at: float
 
 
 _mismatches: dict[int, Mismatch] = {}  # 成员 id -> 最近一次；只在内存里
-_retries: set[asyncio.Task] = set()
 _retry_turns: dict[int, asyncio.Lock] = {}  # 成员 id -> 他的自动再导入轮流用的锁
 _retry_users: Counter[int] = Counter()  # 在用或在等这把锁的自动再导入个数，为 0 时删掉锁
 
@@ -948,15 +921,15 @@ async def _retry_turn(owner_id: int):
             del _retry_users[owner_id], _retry_turns[owner_id]
 
 
-def _remember(owner_id: int, heybox_id: str, results: dict[str, GameImport], roles: dict[str, dict[int, str]], at: float) -> None:
-    """记下这次哪些游戏 UID 对不上（替换之前的记录），at 是收到指令的时间；导入成功的游戏不用再等。"""
+def _remember(owner_id: int, heybox_id: str, results: dict[str, GameImport], roles: dict[str, dict[int, str]],
+              asked: Message) -> None:
+    """记下这次哪些游戏 UID 对不上（替换之前的记录）；导入成功的游戏不用再等。能回复这条指令的时间从收到它时算起。"""
     for app_code, result in results.items():
         if result.outcome in ("imported", "nothing"):
             _forget_game(owner_id, app_code)
     games = {app_code: (result.heybox_uid, frozenset(roles[app_code])) for app_code, result in results.items() if result.outcome == "mismatch"}
-    event = current_event.get(None)
-    if games and isinstance(event, MessageEvent):
-        _mismatches[owner_id] = Mismatch(heybox_id, games, event, at)
+    if games:
+        _mismatches[owner_id] = Mismatch(heybox_id, games, asked, asked.ticket.arrived)
 
 
 def _waiting(owner_id: int, app_code: str) -> Mismatch | None:
@@ -982,12 +955,10 @@ async def _retry_if_bound(owner_id: int, app_code: str, entry: Mismatch, roles: 
     """成员绑上了小黑盒的角色就再导入，绑了别的角色就告诉他一次。"""
     heybox_uid, known = entry.games[app_code]
     if heybox_uid in roles.values():
-        task = asyncio.get_running_loop().create_task(_retry(owner_id, app_code, entry))
-        _retries.add(task)
-        task.add_done_callback(_retries.discard)
+        in_background(_retry(owner_id, app_code, entry), RETRYING)
     elif roles.keys() - known:
         _forget_game(owner_id, app_code, entry)
-        await _answer(entry.event, STILL_MISMATCH.format(game=GAMES[app_code]))
+        await _report(entry.asked, STILL_MISMATCH.format(game=GAMES[app_code]))
 
 
 async def _retry(owner_id: int, app_code: str, entry: Mismatch) -> None:
@@ -1000,15 +971,13 @@ async def _retry(owner_id: int, app_code: str, entry: Mismatch) -> None:
         try:
             logger.info(f"Heybox import ({app_code}): retrying after a new binding")
             text = await _retried(owner_id, app_code, entry.heybox_id)
-        except MatcherException:
-            raise
         except Exception as e:
             logger.opt(exception=True).error(f"Heybox import ({app_code}) retry failed: {type(e).__name__}")
             text = RETRY_FAILED.format(game=GAMES[app_code], text=f"程序出错，问题已记录，请稍后再发一次 {COMMAND}")  # 不知道出错前写没写入
         finally:
             _running.discard(owner_id)
             _forget_game(owner_id, app_code, entry)
-    await _answer(entry.event, text)
+    await _report(entry.asked, text)
 
 
 async def _retried(owner_id: int, app_code: str, heybox_id: str) -> str:
@@ -1024,25 +993,19 @@ async def _retried(owner_id: int, app_code: str, heybox_id: str) -> str:
         return RETRIED.format(game=game, text=result.text) + await _switched(session, owner_id, app_code, result)
 
 
-async def _answer(event: MessageEvent, text: str) -> None:
-    """在成员发指令的地方回复他，同 skland_bind_sign 报告同步结果：把那条消息设为当前事件，桥接就作为回复发出。
-    群里发不出去（例如这个群不让机器人主动发言）时改为私聊。"""
-    bot = first_bot()
-    if bot is None:
-        return
-    token = current_event.set(event)
+async def _report(asked: Message, text: str) -> None:
+    """在成员发指令的地方告诉他，算作对那条指令的回答：不让我主动发言的群里也说得出。群里发不出去时改为私聊。"""
     try:
-        if isinstance(event, GroupMessageEvent):
+        with answering(asked):
             try:
-                await bot.send_group_msg(group_id=event.group_id, message=MessageSegment.at(event.get_user_id()) + " " + text)
-                return
-            except Exception as e:
-                logger.info(f"Heybox import: retry reply not delivered in the group ({type(e).__name__}); trying privately")
-        await bot.send_private_msg(user_id=int(event.get_user_id()), message=text)
-    except Exception as e:
-        logger.warning(f"Heybox import: retry reply not delivered ({type(e).__name__})")
-    finally:
-        current_event.reset(token)
+                await answer(text, at_sender=True)
+            except NotSent as e:
+                if not asked.in_group:
+                    raise
+                logger.info(f"Heybox import: retry reply not delivered in the group ({e}); trying privately")
+                await whisper(asked.sender.id, text)
+    except NotSent as e:
+        logger.warning(f"Heybox import: retry reply not delivered ({e})")
 
 
 # ── 明日方舟：机器人用一个登录了的小黑盒账号去读 ─────────────────────────
@@ -1090,7 +1053,12 @@ QR_DRAWN = (  # 二维码画好之前是空白的：数一数深色像素
     " for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && d[i] < 100) n++; return n; } catch (e) { return 9999; } }"
 )
 
-login_cmd = on_command("小黑盒登录", rule=strict, permission=SUPERUSER, priority=5, block=True)
+LOGIN_PRIVATELY = "请私聊机器人发送 /小黑盒登录：登录二维码不能发在群里"
+LOGIN_BUSY = "有人正在导入，请稍后再发"
+LOGIN_NO_PAGE = "小黑盒的登录页面没有加载出来，请稍后再发 /小黑盒登录"
+LOGIN_SCAN = "请用机器人专用的小黑盒账号，在小黑盒 App 里扫码并确认登录（约 2 分钟内有效）"
+LOGIN_NOT_SCANNED = "没有等到扫码，二维码已失效。需要时再发 /小黑盒登录"
+LOGIN_DONE = "小黑盒登录成功（凭证 {:%m-%d %H:%M} 到期）。机器人每天早晚自动续期，一般不用再扫码；续不上时会私聊提醒你"
 _notice_lock = asyncio.Lock()  # 续期释放导入锁后也会发提醒，等发送结果时不能再发一次
 
 
@@ -1221,8 +1189,6 @@ async def password_login() -> bool:
             logger.warning("Heybox password login failed: not accepted")
             return False
         await asyncio.to_thread(_save_login, state)
-    except MatcherException:
-        raise
     except Exception as e:  # 只记类型：Playwright 的报错里会带上填进去的内容
         logger.warning(f"Heybox password login failed: {type(e).__name__}")
         if time.time() >= _password_after:  # 还没提交就出错（登录页没加载出来）：不让每次导入都再开一遍登录页
@@ -1330,8 +1296,6 @@ async def _check_tool_login() -> None:
             asked = await _tool_asks_login()
             if asked and await password_login():
                 asked = await _tool_asks_login()
-    except MatcherException:
-        raise
     except Exception as e:
         logger.info(f"Heybox login check skipped: {type(e).__name__}")
         return
@@ -1359,8 +1323,6 @@ async def _renew_daily() -> None:
             else:
                 await _tell_login_lost()
             return
-        except MatcherException:
-            raise
         except Exception as e:  # 小黑盒的网页没加载出来之类：过一会儿再试
             logger.warning(f"Heybox login renewal attempt {attempt + 1} failed: {type(e).__name__}")
             continue
@@ -1388,12 +1350,12 @@ async def _login_qr(page) -> bytes:
     return await page.screenshot(clip={"x": box["x"] - 24, "y": box["y"] - 24, "width": box["width"] + 48, "height": box["height"] + 48})
 
 
-@login_cmd.handle()
-async def _(event: MessageEvent) -> None:
-    if not isinstance(event, PrivateMessageEvent):
-        await login_cmd.finish("请私聊机器人发送 /小黑盒登录：登录二维码不能发在群里")
+@command("小黑盒登录", owners_only=True)
+async def log_in(asked: Asked) -> None:
+    if asked.in_group:
+        await finish(LOGIN_PRIVATELY)
     if _lock.locked():
-        await login_cmd.finish("有人正在导入，请稍后再发")
+        await finish(LOGIN_BUSY)
     state: dict = {}
     async with (
         _lock,
@@ -1406,9 +1368,9 @@ async def _(event: MessageEvent) -> None:
             picture = await _login_qr(page)
         except Exception as e:
             logger.warning(f"Heybox login: no QR code ({type(e).__name__})")
-            await login_cmd.finish("小黑盒的登录页面没有加载出来，请稍后再发 /小黑盒登录")
-        await answers.send(picture)
-        await answers.send("请用机器人专用的小黑盒账号，在小黑盒 App 里扫码并确认登录（约 2 分钟内有效）")
+            await finish(LOGIN_NO_PAGE)
+        await answer(picture)
+        await answer(LOGIN_SCAN)
         deadline = time.monotonic() + LOGIN_WAIT
         while time.monotonic() < deadline and not _login_expires(state):
             await asyncio.sleep(2)
@@ -1418,10 +1380,9 @@ async def _(event: MessageEvent) -> None:
             state = await page.context.storage_state()
             await asyncio.to_thread(_save_login, state)
     if not _login_expires(state):
-        await login_cmd.finish("没有等到扫码，二维码已失效。需要时再发 /小黑盒登录")
+        await finish(LOGIN_NOT_SCANNED)
     global _notice_after
     _notice_after = 0.0
     _save_login_limits()
     logger.info("Heybox login saved")
-    until = datetime.fromtimestamp(_login_expires(state), CN)
-    await login_cmd.finish(f"小黑盒登录成功（凭证 {until:%m-%d %H:%M} 到期）。机器人每天早晚自动续期，一般不用再扫码；续不上时会私聊提醒你")
+    await finish(LOGIN_DONE.format(datetime.fromtimestamp(_login_expires(state), CN)))

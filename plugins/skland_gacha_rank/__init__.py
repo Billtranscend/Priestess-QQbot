@@ -18,44 +18,29 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
-
-from loguru import logger
-from nonebot import on_command, require
-from nonebot.adapters import Message
-from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, MessageEvent
-from nonebot.exception import MatcherException
-from nonebot.params import CommandArg
-from nonebot.plugin import PluginMetadata
-
-require("plugins.skland")
 
 from sqlalchemy import select
 
-from plugins import answers, ef_theme
-from plugins.members import marks_of, member_id, member_numbers, owner_id_of, to_list
-from plugins.quick_buttons import send_buttons
+from plugins import ef_theme
+from plugins.members import marked, member_id, members_by_openid, names_here, off_list, on_list, owner_id_of
 from plugins.shared import write_json
 from plugins.skland.model import Character, CharacterDefault
-from plugins.strict_command import strict
-from priestess.app import on_start, scheduler
+from priestess import Asked, command, finish, logger, send_buttons
+from priestess.app import in_background, on_start, scheduler
 from priestess.database import get_session
 from priestess.paths import data_dir
 
 from . import arknights, endfield
 from .pictures import render_board, render_overview
-from .ranking import Game, NotReady, entries_of
-
-__plugin_meta__ = PluginMetadata(
-    name="Gacha leaderboard",
-    description="终末地和明日方舟欧非榜：终末地的限定池和武器池、明日方舟的限定寻访各按欧气排名（由平均每个 UP 的抽数和 UP 数算出），绑定了森空岛、没有退出且 UP 不少于 4 个的人上榜。",
-    usage="/zmd欧非榜 | /角色欧非榜 | /武器欧非榜 | /mrfz欧非榜 | /mrfz限定欧非榜 | /欧非榜 | 欧非榜指令后加 退出 / 加入",
-    type="application",
-)
+from .ranking import Board, Game, NotReady, entries_of
 
 COLD_START_DELAY = 90  # 启动后多少秒做第一次计算（此时还没有保存的数字）
 CHOICE = "你要看哪个游戏的榜？"
-OPT = ("退出", "加入")
+LEAVE, COME_BACK = "退出", "加入"
+LEFT = "已退出{}欧非榜，不会再出现在榜单上"
+BACK = "已重新加入{}欧非榜"
+NOT_LOADED = "卡池数据还在加载，请过一会儿再试"
+NOT_DRAWN = "欧非榜生成失败，请稍后再试"
 
 ENDFIELD = Game(
     app_code="endfield",
@@ -95,28 +80,17 @@ ARKNIGHTS = Game(
 )
 GAMES = (ENDFIELD, ARKNIGHTS)
 
-ef_rank = on_command("zmd欧非榜", aliases={"ef欧非榜", "终末地欧非榜"}, rule=strict, priority=5, block=True)
-char_rank = on_command(
-    "zmd角色欧非榜", aliases={"ef角色欧非榜", "终末地角色欧非榜", "角色欧非榜"}, rule=strict, priority=5, block=True
-)
-weapon_rank = on_command(
-    "zmd武器欧非榜", aliases={"ef武器欧非榜", "终末地武器欧非榜", "武器欧非榜"}, rule=strict, priority=5, block=True
-)
-ark_rank = on_command("mrfz欧非榜", aliases={"方舟欧非榜", "明日方舟欧非榜"}, rule=strict, priority=5, block=True)
-ark_limited_rank = on_command("mrfz限定欧非榜", aliases={"方舟限定欧非榜", "明日方舟限定欧非榜"}, rule=strict, priority=5, block=True)
-either_rank = on_command("欧非榜", rule=strict, priority=5, block=True)
-
 
 def _load_optout(game: Game = ENDFIELD) -> set[str]:
     """退出了这款游戏欧非榜的号码和人；不指明游戏时是终末地的（skland_bind_sign 绑定后的报告这样问）。"""
     # 文件不存在说明没人选择退出；文件读不了时，绝不能悄悄把人重新列上榜。
     if not game.optout.exists():
         return set()
-    return set(json.loads(game.optout.read_text("utf-8")))
+    return {str(one) for one in json.loads(game.optout.read_text("utf-8"))}
 
 
-def _save_optout(game: Game, qqs: set[str]) -> None:
-    write_json(game.optout, sorted(qqs))
+def _save_optout(game: Game, marks: set[str]) -> None:
+    write_json(game.optout, sorted(marks))
 
 
 @scheduler.scheduled_job("cron", hour=1, minute=15, timezone="Asia/Shanghai", id="skland_gacha_rank_recount", misfire_grace_time=3600)
@@ -142,88 +116,64 @@ async def _first_count(game: Game) -> None:
         logger.warning(f"{game.log}: the first count failed, the next command tries again: {type(e).__name__}: {e}")
 
 
-_tasks: set[asyncio.Task] = set()
-
-
 @on_start
 async def _count_where_nothing_is_kept() -> None:
     for game in GAMES:
         if not game.kept:  # 这个版本第一次启动：在有人查询之前先把耗时的计算做完
-            task = asyncio.create_task(_first_count(game))
-            _tasks.add(task)
-            task.add_done_callback(_tasks.discard)
+            in_background(_first_count(game), f"{game.log}: the first count")
 
 
 # ---------------------------------------------------------------- 谁上榜，用什么名字
 
 
-async def _cards(bot: Bot, event: MessageEvent) -> dict[str, str]:
-    """号码 -> 群成员在本群的名字；私聊里、或拿不到成员列表时为空。"""
-    if not isinstance(event, GroupMessageEvent):
-        return {}
-    try:
-        members = await bot.get_group_member_list(group_id=event.group_id)
-    except Exception as e:  # 榜单仍然值得显示：只是没人会被标为本群
-        logger.info(f"Gacha leaderboard: no member list for this group ({type(e).__name__}); nobody is marked 本群")
-        return {}
-    return {str(m["user_id"]): str(m.get("card") or m.get("nickname") or "").strip() for m in members}
-
-
-async def _collect(game: Game, bot: Bot, event: MessageEvent) -> list:
+async def _collect(game: Game, asked: Asked) -> tuple[list, int | None]:
+    """这款游戏要排名的人，和发指令的是哪个成员。"""
     async with get_session() as session:
-        asker = await owner_id_of(session, str(event.user_id))
+        asker = await owner_id_of(session, asked.sender.id)
     stats = await game.stats(asker)
     if not stats:
-        return []
+        return [], asker
     async with get_session() as session:
-        ids = await member_numbers(session)
-        roles = (
-            await session.execute(
-                select(CharacterDefault.owner_id, Character.nickname)
-                .join(Character, Character.id == CharacterDefault.character_id)
-                .where(CharacterDefault.app_code == game.app_code)
-            )
-        ).all()
-    return entries_of(stats, ids, {owner: game.role_name(name or "") for owner, name in roles}, await _cards(bot, event), _load_optout(game), game.entry)
+        members = await members_by_openid(session)
+        roles = await session.execute(
+            select(CharacterDefault.owner_id, Character.nickname)
+            .join(Character, Character.id == CharacterDefault.character_id)
+            .where(CharacterDefault.app_code == game.app_code)
+        )
+        roles = {owner: game.role_name(name or "") for owner, name in roles}
+    left = {marked(one) for one in _load_optout(game)}
+    return entries_of(stats, {*members.values()}, names_here(asked, members), roles, left, game.entry), asker
 
 
 # ---------------------------------------------------------------- 指令
 
 
-async def _send(matcher, game: Game, bot: Bot, event: MessageEvent, render: Callable[[list, str], str | None], empty: str) -> None:
+async def _show(game: Game, asked: Asked, board: Board | None = None) -> None:
+    """总览；写了 board 就是那一个榜的全部。"""
+    image = None
     try:
-        try:
-            entries = await _collect(game, bot, event)
-        except NotReady:
-            await matcher.finish("卡池数据还在加载，请过一会儿再试")
-        html = render(entries, str(event.user_id))
-        if html is None:
-            await matcher.finish(empty)
-        image = await ef_theme.render_page(html, game.look.width, height=600, scale=game.look.scale, quality=game.look.quality)
-        await answers.send(image)
-    except MatcherException:
-        raise
-    except Exception as e:  # 出图或发送出错：至少告诉他没成功，不能一声不响
+        entries, asker = await _collect(game, asked)
+        html = render_board(game, board, entries, asker) if board else render_overview(game, entries, asker)
+        if html is not None:
+            look = game.look
+            image = await ef_theme.render_page(html, look.width, height=600, scale=look.scale, quality=look.quality)
+    except NotReady:
+        await finish(NOT_LOADED)
+    except Exception as e:  # 至少告诉他没成功，不能一声不响
         logger.warning(f"{game.log} failed: {type(e).__name__}")
-        await matcher.finish("欧非榜生成失败，请稍后再试")
+        await finish(NOT_DRAWN)
+    await finish(image or (board or game.boards[0]).empty)
 
 
-async def _opt(matcher, event: MessageEvent, action: str, games: tuple[Game, ...]) -> None:
-    """退出或重新加入这几款游戏的欧非榜。"""
-    marks = await marks_of(await member_id(event.user_id))
+async def _opt(asked: Asked, *games: Game) -> None:
+    """后面写着 退出 / 加入 时，退出或重新加入这几款游戏的欧非榜。"""
+    if asked.text not in (LEAVE, COME_BACK):
+        return
+    owner, change = await member_id(asked.sender.id), on_list if asked.text == LEAVE else off_list
     for game in games:
-        optout = _load_optout(game)
-        _save_optout(game, optout | to_list(marks) if action == "退出" else optout - marks)
+        _save_optout(game, change(_load_optout(game), owner))
     which = "和".join(game.name for game in games) + ("的" if len(games) > 1 else "")
-    await matcher.finish(f"已退出{which}欧非榜，不会再出现在榜单上" if action == "退出" else f"已重新加入{which}欧非榜")
-
-
-async def _overview(matcher, game: Game, bot: Bot, event: MessageEvent, arg: Message) -> None:
-    """总览，或者后面跟着 退出 / 加入 时只对这款游戏退出、加入。"""
-    action = arg.extract_plain_text().strip()
-    if action in OPT:
-        await _opt(matcher, event, action, (game,))
-    await _send(matcher, game, bot, event, lambda entries, qq: render_overview(game, entries, qq), game.boards[0].empty)
+    await finish((LEFT if asked.text == LEAVE else BACK).format(which))
 
 
 def games_in_words() -> str:
@@ -231,31 +181,34 @@ def games_in_words() -> str:
     return CHOICE + "\n" + "\n".join(f"{game.name}：{game.command}" for game in GAMES)
 
 
-@either_rank.handle()
-async def ask_game(event: MessageEvent, arg: Message = CommandArg()) -> None:
-    action = arg.extract_plain_text().strip()
-    if action in OPT:
-        await _opt(either_rank, event, action, GAMES)
+@command("欧非榜")
+async def ask_game(asked: Asked) -> None:
+    await _opt(asked, *GAMES)
     await send_buttons(CHOICE, [[(game.name, game.command) for game in GAMES]], fallback=games_in_words())
-    await either_rank.finish()
 
 
-@ef_rank.handle()
-async def ef_overview(bot: Bot, event: MessageEvent, arg: Message = CommandArg()) -> None:
-    await _overview(ef_rank, ENDFIELD, bot, event, arg)
+@command("zmd欧非榜", "ef欧非榜", "终末地欧非榜")
+async def ef_overview(asked: Asked) -> None:
+    await _opt(asked, ENDFIELD)
+    await _show(ENDFIELD, asked)
 
 
-@ark_rank.handle()
-async def ark_overview(bot: Bot, event: MessageEvent, arg: Message = CommandArg()) -> None:
-    await _overview(ark_rank, ARKNIGHTS, bot, event, arg)
+@command("mrfz欧非榜", "方舟欧非榜", "明日方舟欧非榜")
+async def ark_overview(asked: Asked) -> None:
+    await _opt(asked, ARKNIGHTS)
+    await _show(ARKNIGHTS, asked)
 
 
-def _board_handler(matcher, game: Game, board) -> None:
-    @matcher.handle()
-    async def _(bot: Bot, event: MessageEvent) -> None:
-        await _send(matcher, game, bot, event, lambda entries, qq: render_board(game, board, entries, qq), board.empty)
+@command("zmd角色欧非榜", "ef角色欧非榜", "终末地角色欧非榜", "角色欧非榜")
+async def characters(asked: Asked) -> None:
+    await _show(ENDFIELD, asked, endfield.CHARACTERS)
 
 
-_board_handler(char_rank, ENDFIELD, endfield.CHARACTERS)
-_board_handler(weapon_rank, ENDFIELD, endfield.WEAPONS)
-_board_handler(ark_limited_rank, ARKNIGHTS, arknights.LIMITED)
+@command("zmd武器欧非榜", "ef武器欧非榜", "终末地武器欧非榜", "武器欧非榜")
+async def weapons(asked: Asked) -> None:
+    await _show(ENDFIELD, asked, endfield.WEAPONS)
+
+
+@command("mrfz限定欧非榜", "方舟限定欧非榜", "明日方舟限定欧非榜")
+async def limited(asked: Asked) -> None:
+    await _show(ARKNIGHTS, asked, arknights.LIMITED)

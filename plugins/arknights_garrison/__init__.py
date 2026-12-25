@@ -27,59 +27,38 @@ import json
 import re
 import time
 from collections import Counter, deque
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from dataclasses import asdict
 from pathlib import Path
 
-from loguru import logger
-from nonebot import get_driver, on_command, require
-from nonebot.adapters import Message
-from nonebot.adapters.onebot.v11 import ActionFailed, Bot, GroupMessageEvent, MessageEvent
-from nonebot.exception import MatcherException
-from nonebot.params import CommandArg
-from nonebot.plugin import PluginMetadata
-from nonebot.rule import Rule
-from nonebot.typing import T_State
-
-from plugins import answers, ef_theme
-from plugins.quick_buttons import Rows, page_row, rows_fit, rows_of, send_buttons
-from plugins.strict_command import MENTION_NOT_SEEN, command_with_mention, strict, typed_mention
-
-require("plugins.skland")
-require("nonebot_plugin_orm")
-require("plugins.arknights_roster")
-
-from nonebot_plugin_orm import async_scoped_session
 from sqlalchemy import select
 
+from plugins import ef_theme
 from plugins import skland_exits as exits
 from plugins.arknights_roster.tiles import AVATAR_TIMEOUT, _avatar, fill_avatars
-from plugins.members import MemberId, mark, marks_of, member_id, member_numbers, to_list
+from plugins.command_words import MENTION_NOT_SEEN, glues, typed_mention
+from plugins.members import MemberId, marked, member_id, members_by_openid, names_here, off_list, on_list
 from plugins.shared import write_json
 from plugins.skland.api import SklandAPI
 from plugins.skland.errors import NotPlayed, SklandException, SklandUnreachable
 from plugins.skland.model import Character, CharacterDefault, SkUser
-from plugins.skland.replies import check_user_character
+from plugins.skland.replies import check_user_character, gone_text, refused
 from plugins.skland.schemas.account import CRED
 from plugins.skland.schemas.garrison import GarrisonData, GarrisonResources
 from plugins.skland.services.auth import refresh_credentials
 from plugins.skland_away import paused_owners
 from plugins.skland_roles import default_role
-from priestess.app import on_start, scheduler
+from priestess import Asked, AsyncSession, answer, command, finish, logger, send_buttons
+from priestess.app import in_background, on_start, scheduler
+from priestess.buttons import Rows, page_row, rows_fit, rows_of
 from priestess.database import get_session
 from priestess.paths import data_dir
+from priestess.qq.outbox import NotSent
 
 from . import render, server
 from .season import History, role_key
 from .stats import Standing, ranked, standing
 from .view import Record, View, build, covenant, listed, strategy
-
-__plugin_meta__ = PluginMetadata(
-    name="Arknights stronghold protocol",
-    description="卫戍协议：战绩图（全部记录、收藏、单局详情），以及每天刷新的奖杯榜。",
-    usage="/卫 [@用户] [全部|收藏|详情 [第几局]] | /卫戍榜 | /卫戍榜 退出 | /卫戍榜 加入 | /卫戍统计",
-    type="application",
-)
 
 RESOURCE_MAX_AGE = 86400  # 资源表缓存多久；换赛季后一天内用上新赛季
 BOARD_FILE = data_dir("arknights_garrison") / "board.json"
@@ -94,8 +73,11 @@ NETWORK = "网络请求失败"  # 战绩或刷新凭证的请求超时、连不�
 DETAIL = re.compile(r"^(?:详情|第)\s*(\d+)?\s*局?$")
 PAGE = re.compile(r"^第\s*(\d+)\s*页$")
 USAGE = "用法：/卫 [@用户]，后面可加 全部（翻页：第2页）、收藏、第几局（如 /卫 3），看别的角色加 角色序号（如 /卫 角色2）"
-
-driver = get_driver()
+NO_GAMES = "还没有{}的记录"
+OTHER_NO_GAMES = "对方" + NO_GAMES
+NEVER_PLAYED = "这个角色还没有{}的对局记录"
+NOT_FETCHED = "卫戍协议战绩获取失败，请稍后再试；如果一直失败，可能需要重新绑定森空岛"
+NOT_DRAWN = "卫戍协议战绩生成失败，请稍后再试"
 
 
 # ---------------------------------------------------------------- 数据
@@ -152,8 +134,8 @@ async def view_of(user: SkUser, character: Character, **choice) -> View:
 
 
 def parse_choice(text: str) -> dict | str | None:
-    """/卫 后面的中文选项 -> {"show_all"/"page"/"favored"/"record_index"/"role"}（单独一个数字也是第几局；"角色2" 已由
-    command_tolerance 换成 "-r 2"）；"详情" 不带数字时为 "menu"；认不出时为 None。"""
+    """/卫 后面的中文选项 -> {"show_all"/"page"/"favored"/"record_index"/"role"}（单独一个数字也是第几局；"角色2"
+    在认指令之前已经换成 "-r 2"）；"详情" 不带数字时为 "menu"；认不出时为 None。"""
     words = text.split()
     choice: dict = {}
     menu = False
@@ -189,21 +171,7 @@ def parse_choice(text: str) -> dict | str | None:
 
 # ---------------------------------------------------------------- /卫
 
-GLUED = ("全部", "收藏", "详情", "第", "角色", "-r")  # 可以紧挨着指令名写的选项
-
-
-async def _options_may_touch(event: MessageEvent, state: T_State) -> bool:
-    """像 strict_command，但 "/卫3"、"/卫全部" 这样紧挨着指令名的选项也算；"/卫生" 之类不算。"""
-    return command_with_mention(event, state, GLUED, digits=True)
-
-
-garrison = on_command(
-    "卫",
-    aliases={"卫戍战绩", "mrfz卫戍", "方舟卫戍", "明日方舟卫戍", "卫戍协议", "mrfz卫戍协议", "方舟卫戍协议", "明日方舟卫戍协议"},
-    rule=Rule(_options_may_touch),
-    priority=5,
-    block=True,
-)
+GLUED = ("全部", "收藏", "详情", "第", "角色", "-r")  # 可以紧挨着指令名写的选项；"/卫生" 之类不算
 
 
 def _buttons(*, favored: bool, role: str = "") -> list[tuple[str, str]]:
@@ -271,14 +239,12 @@ def _next_steps(
     return f"第 {page}/{total} 页", _page_buttons(page, total, favored=favored, role=role) + back
 
 
-async def _avatars(records: list[Record]) -> dict[str, str]:
+async def _avatars(records: Iterable[Record]) -> dict[str, str]:
     """只补本次要画的头像，多页共用等待上限。"""
     char_ids = {o.char_id for r in records for o in r.operators}
     avatars: dict[str, str] = {}
     try:
         await asyncio.wait_for(fill_avatars(char_ids, cached=avatars), timeout=AVATAR_TIMEOUT)
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"Arknights stronghold avatars unavailable: {type(e).__name__}")
     # 带皮肤标记的编号、其他请求并发补好的头像仍按原规则查找。
@@ -288,114 +254,141 @@ async def _avatars(records: list[Record]) -> dict[str, str]:
     return avatars
 
 
-async def _send_pictures(pages: Iterable[str], about_other: bool) -> None:
-    """最多保留两页，按原顺序发出，第一张图 @ 本人或引用指令。"""
-    pending: deque[asyncio.Task[bytes]] = deque()
-    count = size = 0
+async def _overview(view: View) -> AsyncIterator[str]:
+    records = view.records(0, render.SUMMARY_RECORDS)
+    yield render.summary(view, records, await _avatars(records))
 
-    async def send_first() -> None:
-        nonlocal count, size
-        image = await pending.popleft()
-        await answers.send(image, at_sender=count == 0 and not about_other, reply_to=count == 0 and about_other)
-        count += 1
-        size += len(image)
 
+async def _detail(view: View, number: int) -> AsyncIterator[str]:
+    [record] = view.records(number - 1, number)
+    yield render.detail(view, record, await _avatars([record]))
+
+
+async def _list(view: View, pages: Iterable[int], total: int) -> AsyncIterator[str]:
+    """全部记录的这几页。"""
+    chosen = {page: _page_of(view, page) for page in pages}
+    avatars = await _avatars(record for records in chosen.values() for record in records)
+    now = time.time()  # 发送跨分钟时各页仍用同一个生成时间。
+    for page, records in chosen.items():
+        yield render.records_page(view, records, avatars, page=page, page_total=total, now=now)
+
+
+async def _drawn(pages: AsyncIterator[str]) -> AsyncIterator[bytes]:
+    """按次序给出画好的图，最多同时画两页。画不出来时说一句，指令到此为止。"""
+    drawing: deque[asyncio.Task[bytes]] = deque()
     try:
-        for page in pages:
-            pending.append(asyncio.create_task(
+        async for page in pages:
+            drawing.append(asyncio.create_task(
                 ef_theme.render_page(page, render.WIDTH, scale=render.SCALE, quality=render.QUALITY)
             ))
-            if len(pending) == 2:
-                await send_first()
-        while pending:
-            await send_first()
+            if len(drawing) == 2:
+                yield await drawing.popleft()
+        while drawing:
+            yield await drawing.popleft()
+    except Exception as e:
+        logger.opt(exception=e).warning(f"Arknights stronghold card failed: {type(e).__name__}")
+        await finish(NOT_DRAWN)
     finally:
-        for task in pending:
+        for task in drawing:
             task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.gather(*drawing, return_exceptions=True)
+
+
+async def _send_pictures(pages: AsyncIterator[str], about_other: bool) -> None:
+    """第一张图 @ 本人或引用指令。"""
+    count, size, lost = 0, 0, None
+    async with contextlib.aclosing(_drawn(pages)) as pictures:  # 发不出去时，还在画的那一页不画了
+        async for picture in pictures:
+            try:
+                await answer(picture, at_sender=not count and not about_other, reply_to=not count and about_other)
+            except NotSent as e:
+                if not e.unclear:
+                    raise
+                lost = e  # 没等到回答：这一页多半到了，后面几页照样发
+            count += 1
+            size += len(picture)
+    if lost is not None:
+        raise lost
     logger.info(f"Arknights stronghold: {count} pictures, {size // 1024} KB")
 
 
-@garrison.handle()
-async def answer(
-    event: MessageEvent, asker: MemberId, session: async_scoped_session, arg: Message = CommandArg(),
-) -> None:
-    """回复一次 /卫。"""
-    at = next((seg.data.get("qq") for seg in event.message if seg.type == "at" and seg.data.get("qq") != "all"), None)
-    if at is None and typed_mention(arg):
-        await garrison.finish(MENTION_NOT_SEEN)
-    about_other = bool(at) and str(at) != event.get_user_id()
-    choice = parse_choice(arg.extract_plain_text())
-    if choice is None:
-        await garrison.finish(USAGE)
-    target_id = await member_id(at) if at else asker
-    role_index = choice.pop("role", None)
-    selected = await check_user_character(target_id, asker, session, app_code="arknights", role_index=role_index)
-    if selected is None:  # 未绑定或没有默认角色：原因已经发出
-        return
-    user, character = selected
-    menu = bool(choice.pop("menu", False))
-    options = dict(choice)
-    role = f" 角色{role_index}" if role_index is not None else ""
-    show_all = options.pop("show_all", False)
-    page_number = options.pop("page", None)
-    favored, number = options.get("favored", False), options.get("record_index")
+async def _offer_games(view: View, page: int, role: str, about_other: bool) -> None:
+    """列出各局供点选。"""
+    text, rows, words = _detail_menu(view, page, role=role, other=about_other)
+    if rows:
+        await send_buttons(text, rows, fallback=words)
+    else:  # 没有可选的对局，或者列的是群友的：只是一段文字，不是菜单
+        await answer(words if about_other else text, at_sender=not about_other, reply_to=about_other)
 
+
+async def _asked_view(session: AsyncSession, user: SkUser, character: Character, own: bool, **choice) -> View:
+    """指令要看的战绩；取不到时说为什么，指令到此为止。"""
     try:
-        view = await view_of(user, character, **options)
+        view = await view_of(user, character, **choice)
         await session.commit()  # 途中刷新的 token
-        if not view.games and not view.total:
-            await garrison.finish(("对方" if about_other else "") + f"还没有{season_title()}的记录", at_sender=not about_other)
-        if menu:
-            text, rows, words = _detail_menu(view, page_number or 1, role=role, other=about_other)
-            if not rows:  # 没有可选的对局，或者列的是群友的：只是一段文字，不是菜单
-                await answers.finish(
-                    words if about_other else text, at_sender=not about_other, reply_to=about_other,
-                )
-            await send_buttons(text, rows, fallback=words)
-            return
-        shown, total = None, 1
-        if number is not None:
-            records = view.records(number - 1, number)
-            await _send_pictures([render.detail(view, records[0], await _avatars(records))], about_other)
-        elif show_all:
-            total = _page_total(view)
-            if page_number is not None or not about_other:
-                shown = min(max(page_number or 1, 1), total)
-            chosen = {page: _page_of(view, page) for page in ([shown] if shown else range(1, total + 1))}
-            avatars = await _avatars([record for records in chosen.values() for record in records])
-            now = time.time()  # 发送跨分钟时各页仍用同一个生成时间。
-            pages = (
-                render.records_page(view, records, avatars, page=page, page_total=total, now=now)
-                for page, records in chosen.items()
-            )
-            await _send_pictures(pages, about_other)
-        else:
-            records = view.records(0, render.SUMMARY_RECORDS)
-            await _send_pictures([render.summary(view, records, await _avatars(records))], about_other)
-        if not about_other and number is None:  # 看别人的、单局详情不给下一步
-            title, rows = _next_steps(favored=favored, role=role, show_all=show_all, page=shown, total=total)
-            # 无文字兜底：图后附带的下一步，按钮发不出就算了
-            await send_buttons(title, rows)
-    except MatcherException:
-        raise
+        return view
     except NotPlayed:
-        await garrison.finish(f"这个角色还没有{season_title()}的对局记录")
+        await finish(NEVER_PLAYED.format(season_title()))
     except SklandException as e:
         logger.warning(f"Arknights stronghold: query failed ({type(e).__name__})")
-        await garrison.finish("卫戍协议战绩获取失败，请稍后再试；如果一直失败，可能需要重新绑定森空岛")
+        await finish(await refused(e, user, character, own=own) or NOT_FETCHED)
     except ValueError as e:  # 没有这一局，资源表里没有当前的活动或版本
-        await garrison.finish(str(e))
+        await finish(str(e))
     except Exception as e:
         logger.opt(exception=e).warning(f"Arknights stronghold card failed: {type(e).__name__}")
-        await garrison.finish("卫戍协议战绩生成失败，请稍后再试")
+        await finish(NOT_DRAWN)
+
+
+@command(
+    "卫", "卫戍战绩", "mrfz卫戍", "方舟卫戍", "明日方舟卫戍", "卫戍协议", "mrfz卫戍协议", "方舟卫戍协议", "明日方舟卫戍协议",
+    rule=glues(*GLUED, digits=True, mention=True),
+)
+async def show_games(asked: Asked, asker: MemberId, session: AsyncSession) -> None:
+    """回复一次 /卫。"""
+    if typed_mention(asked):
+        await finish(MENTION_NOT_SEEN)
+    choice = parse_choice(asked.text)
+    if choice is None:
+        await finish(USAGE)
+    person = asked.mentions[0].id if asked.mentions else asked.sender.id
+    about_other, role_index = person != asked.sender.id, choice.pop("role", None)
+    selected = await check_user_character(
+        await member_id(person) if about_other else asker, asker, session, app_code="arknights", role_index=role_index)
+    if selected is None:  # 未绑定或没有默认角色：原因已经发出
+        return
+    menu, show_all, page = choice.pop("menu", False), choice.pop("show_all", False), choice.pop("page", None)
+    role = f" 角色{role_index}" if role_index is not None else ""
+    view = await _asked_view(session, *selected, not about_other, **choice)
+    if not view.games and not view.total:
+        await finish((OTHER_NO_GAMES if about_other else NO_GAMES).format(season_title()), at_sender=not about_other)
+    if menu:
+        await _offer_games(view, page or 1, role, about_other)
+        return
+    number, total, shown = choice.get("record_index"), _page_total(view), None
+    if number is not None:
+        pages = _detail(view, number)
+    elif show_all:
+        if page is not None or not about_other:
+            shown = min(max(page or 1, 1), total)
+        pages = _list(view, [shown] if shown else range(1, total + 1), total)
+    else:
+        pages = _overview(view)
+    await _send_pictures(pages, about_other)
+    if not about_other and number is None:  # 看别人的、单局详情不给下一步
+        title, rows = _next_steps(favored=view.favored, role=role, show_all=show_all, page=shown, total=total)
+        # 无文字兜底：图后附带的下一步，按钮发不出就算了
+        await send_buttons(title, rows)
 
 
 # ---------------------------------------------------------------- /卫戍榜
 
-garrison_board = on_command(
-    "卫戍榜", aliases={"mrfz卫戍榜", "方舟卫戍榜", "明日方舟卫戍榜", "卫戍协议榜"}, rule=strict, priority=5, block=True)
+LEFT, BACK = "已退出卫戍榜，不会再出现在榜单上", "已重新加入卫戍榜"
+DAILY = "卫戍榜每天 10:30 自动刷新"
+COUNTING = "卫戍榜正在统计中"
+COUNT_STARTED = "开始统计卫戍榜，约需十分钟"
+NOT_COUNTED = "卫戍榜还没有统计过，每天 10:30 刷新"
+BOARD_NOT_DRAWN = "卫戍榜生成失败，请稍后再试"
+BOARD_USAGE = "用法：/卫戍榜 | /卫戍榜 更新 | /卫戍榜 退出 | /卫戍榜 加入"
 _collecting = asyncio.Lock()  # 全员统计和个人更新都会整个重写榜单：一次只能有一个
 _counting = False  # 正在做全员统计（而不只是某个人在更新自己）
 last_reasons: Counter[str] = Counter()  # 最近一次统计里，一个角色也没读到的成员各因为什么（森空岛的说法）-> 人数
@@ -432,7 +425,7 @@ def _load_optout() -> set[str]:
     # 文件不存在说明没人选择退出；文件读不了时，绝不能悄悄把人重新列上榜。
     if not OPTOUT_FILE.exists():
         return set()
-    return set(json.loads(OPTOUT_FILE.read_text("utf-8")))
+    return {str(one) for one in json.loads(OPTOUT_FILE.read_text("utf-8"))}
 
 
 async def _members() -> list[tuple[int, list[int]]]:
@@ -536,6 +529,7 @@ async def _collect(multi_only: bool) -> tuple[int, int]:
     members_missed: Counter[str] = Counter()
     failed = 0
     again: list[tuple[int, list[int], Standing | None]] = []  # 网络出错的成员：（成员，角色，这次读到的最好一行）
+    partly: list[Standing] = []  # 有角色没读到、沿用了上次成绩的成员，这次读到的那一行
 
     def settle(owner: int, best: Standing | None, missed: str, said: Counter[str]) -> None:
         nonlocal failed
@@ -546,6 +540,8 @@ async def _collect(multi_only: bool) -> tuple[int, int]:
         row = keep_or_replace(best, missed, kept.get(owner))
         if row is not None:
             standings.append(row)
+        if best is not None and row is not best:
+            partly.append(best)
 
     async def worker(address: str | None) -> None:
         exits.send_from(address, paced=True)
@@ -575,8 +571,8 @@ async def _collect(multi_only: bool) -> tuple[int, int]:
     last_reasons.clear()
     last_reasons.update(members_missed)
     season = season_title() if _resources else board_season()
-    if paused and season != board_season():  # 换了赛季：上季的成绩不挂到新榜上
-        standings = [s for s in standings if s.owner not in paused]
+    if board_season() not in (season, "卫戍协议"):  # 换了赛季：上季的成绩不挂到新榜上，这次读到了的用这次的
+        standings = [s for s in standings if s is not kept.get(s.owner)] + partly
     save_board(time.time(), standings, season=season)
     logger.info(f"Arknights stronghold board: {len(standings)} on the board of {len(members)} members, {failed} members not read at all")
     for reason, count in reasons.most_common(10):
@@ -592,11 +588,13 @@ async def _daily() -> None:
 
 
 async def prune_history() -> None:
-    """删掉已经不绑定的明日方舟角色的对局记录（别的赛季的留着）。"""
+    """删掉已经不绑定的明日方舟角色的对局记录（别的赛季的留着）。体检清掉的、14 天内还可能绑回来的先留着。"""
+    from plugins.skland_health.returning import may_return  # 用到时才导入：不依赖插件的加载顺序
+
     try:
         async with get_session() as session:
-            uids = set((await session.scalars(select(Character.uid).where(Character.app_code == "arknights"))).all())
-        removed = HISTORY.prune({str(uid) for uid in uids})
+            uids = {str(uid) for uid in await session.scalars(select(Character.uid).where(Character.app_code == "arknights"))}
+        removed = HISTORY.prune(uids and uids | await asyncio.to_thread(may_return, "arknights"))  # 一个都没读到时什么也不删
     except Exception as e:
         logger.warning(f"Arknights stronghold: season records not pruned ({type(e).__name__})")
         return
@@ -605,7 +603,6 @@ async def prune_history() -> None:
 
 
 COLD_START_DELAY = 60  # 启动后多少秒补做第一次统计（还没有任何榜单时）
-_tasks: set[asyncio.Task] = set()
 
 
 async def _count_after_start(multi_only: bool = False) -> None:
@@ -628,161 +625,169 @@ async def _count_if_nothing_kept() -> None:
     if asked is not None or not load_board()[0]:
         # 重启脚本从这一行起就等着（包括统计开始前的这一分钟）：否则刚删掉的 recount 文件就白放了
         logger.info(f"Arknights stronghold board: count scheduled in {COLD_START_DELAY} s")
-        task = asyncio.create_task(_count_after_start(asked == "multi"))
-        _tasks.add(task)
-        task.add_done_callback(_tasks.discard)
+        in_background(_count_after_start(asked == "multi"), "Arknights stronghold board: the count after the start")
 
 
 REFRESH_COOLDOWN = 300  # 同一个人两次 /卫戍榜 更新 之间的秒数（与 /竞速更新 相同）
 REFRESH_WAIT = 60  # 别人正在更新自己时最多等多久（一次个人更新只要几秒）
 RETRY_AFTER_FAILURE = 60  # 个人更新什么也没读到时，多少秒后可以再试
-_retry_at: dict[str, float] = {}  # QQ -> 上次失败后，monotonic 到这个时间才可以再试
-_refreshed: dict[str, float] = {}  # QQ -> 上次成功（或仍在进行）的 /卫戍榜 更新 的 monotonic 时间
+BUSY = "卫戍榜正在统计中，结束后榜单就会包含你的最新成绩，不用再发"
+NOT_BOUND = "还没有绑定森空岛的明日方舟角色，请先发送 /skl绑定"
+LOGIN_GONE = "森空岛登录已失效，请发送 /skl绑定 重新扫码"
+NOTHING_READ = "森空岛暂时没有返回你的战绩，请稍后再试"
+_retry_at: dict[int, float] = {}  # 成员 -> 上次失败后，monotonic 到这个时间才可以再试
+_refreshed: dict[int, float] = {}  # 成员 -> 上次成功（或仍在进行）的 /卫戍榜 更新 的 monotonic 时间
 
 
-async def refresh_one(qq: str) -> str:
-    """/卫戍榜 更新：只重新读这个人的战绩，换掉榜上他那一行（统计时间不变）。返回要回复的话。"""
-    wait = _retry_at.get(qq, 0) - time.monotonic()
+async def refresh_one(owner_id: int) -> str:
+    """/卫戍榜 更新：只重新读这个人的战绩，换掉榜上他那一行（统计时间不变）。返回要回复的话。绑定以后也会叫它。"""
+    wait = _retry_at.get(owner_id, 0) - time.monotonic()
     if wait > 0:
         return f"上次没有读到你的战绩，请 {int(wait) + 1} 秒后再试"
-    since = time.monotonic() - _refreshed.get(qq, -REFRESH_COOLDOWN)
+    since = time.monotonic() - _refreshed.get(owner_id, -REFRESH_COOLDOWN)
     if since < REFRESH_COOLDOWN:
         ago = "刚刚" if since < 10 else f"{int(since)} 秒前" if since < 60 else f"{int(since // 60)} 分钟前"
         return f"你{ago}已更新过，{REFRESH_COOLDOWN // 60} 分钟内不用重复更新"
-    _refreshed[qq] = time.monotonic()  # 先占上：连点两下，第二下就会看到上面那句
+    _refreshed[owner_id] = time.monotonic()  # 先占上：连点两下，第二下就会看到上面那句
     try:
-        return await _refresh_one(qq)
+        return await _refresh_one(owner_id)
     except BaseException:
-        _refreshed.pop(qq, None)
+        _refreshed.pop(owner_id, None)
         raise
 
 
-async def _refresh_one(qq: str) -> str:
-    busy = "卫戍榜正在统计中，结束后榜单就会包含你的最新成绩，不用再发"
+async def _refresh_one(owner_id: int) -> str:
     if _counting:
-        _refreshed.pop(qq, None)
-        return busy
-    ids = await _bound_ids()
-    owner = next((o for o, numbers in ids.items() if qq in numbers), None)
-    entry = next((m for m in await _members() if m[0] == owner), None) if owner is not None else None
+        _refreshed.pop(owner_id, None)
+        return BUSY
+    entry = next((m for m in await _members() if m[0] == owner_id), None)
     if entry is None:
-        _refreshed.pop(qq, None)
-        return "还没有绑定森空岛的明日方舟角色，请先发送 /skl绑定"
+        _refreshed.pop(owner_id, None)
+        return NOT_BOUND
     try:  # 别人正在更新自己：等他几秒；等了这么久还没轮到，就是全员统计刚好开始了
         await asyncio.wait_for(_collecting.acquire(), REFRESH_WAIT)
     except asyncio.TimeoutError:
-        _refreshed.pop(qq, None)
-        return busy
+        _refreshed.pop(owner_id, None)
+        return BUSY
     try:
         try:
             best, missed = await best_of(*entry)
         except Exception as e:
             best, missed = None, type(e).__name__
         if best is None and missed:  # 什么也没读到：一分钟后可以再试（不是马上，免得一直失败的人不停地请求）
-            _refreshed.pop(qq, None)
-            _retry_at[qq] = time.monotonic() + RETRY_AFTER_FAILURE
-            return "森空岛登录已失效，请发送 /skl绑定 重新扫码" if "登录" in missed else "森空岛暂时没有返回你的战绩，请稍后再试"
+            _refreshed.pop(owner_id, None)
+            _retry_at[owner_id] = time.monotonic() + RETRY_AFTER_FAILURE
+            return LOGIN_GONE if "登录" in missed else NOTHING_READ
         counted_at, standings = load_board()
-        before = next((s for s in standings if s.owner == owner), None)
+        before = next((s for s in standings if s.owner == owner_id), None)
         row = keep_or_replace(best, missed, before)
-        standings = [s for s in standings if s.owner != owner] + ([row] if row else [])
-        save_board(counted_at or time.time(), standings, season=season_title() if _resources else board_season())
+        standings = [s for s in standings if s.owner != owner_id] + ([row] if row else [])
+        # 榜是哪个赛季的不变：换了赛季、还没全员统计时，别人的行都还是上季的，要等统计时清掉
+        save_board(counted_at or time.time(), standings, season=board_season() if counted_at else season_title())
     finally:
         _collecting.release()
-    _refreshed[qq] = time.monotonic()  # 冷却从更新完成时算起
+    _refreshed[owner_id] = time.monotonic()  # 冷却从更新完成时算起
     if row is None:
         return f"你还没有{season_title()}的对局记录"
-    shown = visible(standings, ids)
-    rank = next((i for i, s in enumerate(shown, 1) if s.owner == owner), None)
+    rank = next((i for i, s in enumerate(visible(standings, await _bound()), 1) if s.owner == owner_id), None)
     change = f"（之前 {before.trophies}）" if before is not None and before.trophies != row.trophies else ""
     kept_note = "（有角色这次没读到，沿用上一次的成绩）" if row is before else ""
     place = f"，现在第 {rank} 名" if rank else "（你已退出卫戍榜，榜上不显示）"
     return f"卫戍榜成绩已更新：{row.name} {row.trophies} 奖杯{change}{place}{kept_note}"
 
 
-async def _bound_ids() -> dict[int, set[str]]:
-    """绑着明日方舟角色的成员 -> 他被认出的号码。解绑和被封禁的人马上就不在里面，不等下一次统计。"""
-    bound = (select(SkUser.owner_id).join(Character, Character.account_id == SkUser.id)
+async def _refresh_mine(asker: int, session: AsyncSession) -> None:
+    """/卫戍榜 更新。没有角色、没有默认角色的，和别的指令说一样的话。"""
+    selected = await check_user_character(asker, asker, session, app_code="arknights")
+    if selected is None:
+        return
+    await session.close()  # 问森空岛的时候不占着数据库连接；两个对象已经读出来的照样能用
+    said = await refresh_one(asker)
+    if said == NOTHING_READ:
+        said = await gone_text(*selected) or said
+    await finish(said, at_sender=True)
+
+
+async def _bound() -> set[int]:
+    """绑着明日方舟角色的成员。解绑和被封禁的人马上就不在里面，不等下一次统计。"""
+    query = (select(SkUser.owner_id).join(Character, Character.account_id == SkUser.id)
              .where(Character.app_code == "arknights"))
     async with get_session() as session:
-        owners = set((await session.scalars(bound)).all())
-        return {owner: numbers for owner, numbers in (await member_numbers(session)).items() if owner in owners}
+        return set(await session.scalars(query))
 
 
-def visible(standings: list[Standing], ids: dict[int, set[str]]) -> list[Standing]:
-    """榜上显示的人（排好序）：还绑定着、没有退出的（名单上写着他的编号或号码，有一样就算）。
-    /卫戍榜 的图和 /卫戍榜 更新 的名次都按这个算。"""
-    optout = _load_optout()
-    return ranked([s for s in standings if s.owner in ids and optout.isdisjoint({mark(s.owner), *ids[s.owner]})])
+def visible(standings: list[Standing], bound: set[int]) -> list[Standing]:
+    """榜上显示的人（排好序）：还绑定着、没有退出的。/卫戍榜 的图和 /卫戍榜 更新 的名次都按这个算。"""
+    left = {marked(one) for one in _load_optout()}
+    return ranked([s for s in standings if s.owner in bound and s.owner not in left])
 
 
-async def _names(bot: Bot, event: MessageEvent, rows: list[Standing]) -> tuple[dict[int, tuple[str, bool]], dict[int, set[str]]]:
-    """成员 -> (显示的名字, 是否本群)，以及成员 -> 他被认出的号码。"""
-    ids = await _bound_ids()
-    cards: dict[str, str] = {}
-    if isinstance(event, GroupMessageEvent):
-        try:
-            members = await bot.get_group_member_list(group_id=event.group_id)
-            cards = {str(m["user_id"]): str(m.get("card") or m.get("nickname") or "").strip() for m in members}
-        except Exception as e:  # 榜单仍然值得显示：只是没人会被标为本群
-            logger.info(f"Arknights stronghold board: no member list for this group ({type(e).__name__})")
-    names = {}
-    for row in rows:
-        here = next((n for n in sorted(ids.get(row.owner, ())) if n in cards), None)
-        names[row.owner] = ((cards[here] if here else "") or row.name, here is not None)
-    return names, ids
+async def _names(asked: Asked, rows: list[Standing]) -> dict[int, tuple[str, bool]]:
+    """成员 -> (显示的名字, 是否本群)。"""
+    async with get_session() as session:
+        here = names_here(asked, await members_by_openid(session))
+    return {row.owner: (here.get(row.owner) or row.name, row.owner in here) for row in rows}
 
 
-@garrison_board.handle()
-async def _(bot: Bot, event: MessageEvent, asker: MemberId, arg: Message = CommandArg()) -> None:
-    action = arg.extract_plain_text().strip()
-    qq = str(event.user_id)
-    if action in ("退出", "加入"):
-        marks, optout = await marks_of(asker), _load_optout()
-        write_json(OPTOUT_FILE, sorted(optout | to_list(marks) if action == "退出" else optout - marks))
-        await garrison_board.finish("已退出卫戍榜，不会再出现在榜单上" if action == "退出" else "已重新加入卫戍榜")
-    if action == "刷新":
-        if qq not in {str(s) for s in driver.config.superusers}:
-            await garrison_board.finish("卫戍榜每天 10:30 自动刷新")
-        if _collecting.locked():
-            await garrison_board.finish("卫戍榜正在统计中")
-        await garrison_board.send("开始统计卫戍榜，约需十分钟")
-        counted, failed = await collect()
-        try:
-            why = "；".join(f"{reason} {count} 人" for reason, count in last_reasons.most_common(5))
-            retried, recovered = last_retried
-            again = f"\n网络出错的 {retried} 人隔 {RETRY_PAUSE} 秒重读了一遍，读到 {recovered} 人" if retried else ""
-            await garrison_board.send(f"卫戍榜统计完成：{counted} 人上榜" + (f"，{failed} 人这次没读到（沿用上一次的数字）\n原因：{why}" if failed else "") + again)
-        except ActionFailed as e:  # 统计超过了平台允许回复的时限，而该群不让机器人主动发言
-            logger.info(f"Arknights stronghold board: the count is done, but the reply could not be sent ({e.info.get('retcode')})")
-        await garrison_board.finish()
-    if action == "更新":
-        await garrison_board.finish(await refresh_one(qq), at_sender=True)
-    if action:
-        await garrison_board.finish("用法：/卫戍榜 | /卫戍榜 更新 | /卫戍榜 退出 | /卫戍榜 加入")
+@command("卫戍榜", "mrfz卫戍榜", "方舟卫戍榜", "明日方舟卫戍榜", "卫戍协议榜")
+async def board(asked: Asked, asker: MemberId, session: AsyncSession) -> None:
+    match asked.text:
+        case "":
+            await _show_board(asked, asker)
+        case "更新":
+            await _refresh_mine(asker, session)
+        case "退出" | "加入":
+            change = on_list if asked.text == "退出" else off_list
+            write_json(OPTOUT_FILE, sorted(change(_load_optout(), asker)))
+            await finish(LEFT if asked.text == "退出" else BACK)
+        case "刷新":
+            await _count_now(asked)
+        case _:
+            await finish(BOARD_USAGE)
 
+
+async def _count_now(asked: Asked) -> None:
+    """超级用户叫的全员统计。"""
+    if not asked.by_owner:
+        await finish(DAILY)
+    if _collecting.locked():
+        await finish(COUNTING)
+    await answer(COUNT_STARTED)
+    counted, failed = await collect()
+    why = "；".join(f"{reason} {count} 人" for reason, count in last_reasons.most_common(5))
+    retried, recovered = last_retried
+    text = f"卫戍榜统计完成：{counted} 人上榜"
+    text += f"，{failed} 人这次没读到（沿用上一次的数字）\n原因：{why}" if failed else ""
+    text += f"\n网络出错的 {retried} 人隔 {RETRY_PAUSE} 秒重读了一遍，读到 {recovered} 人" if retried else ""
+    try:
+        await answer(text)
+    except NotSent as e:  # 统计超过了平台允许回复的时限，而该群不让机器人主动发言
+        logger.info(f"Arknights stronghold board: the count is done, but the reply could not be sent ({e})")
+
+
+async def _show_board(asked: Asked, asker: int) -> None:
     counted_at, standings = load_board()
     if not counted_at:
-        await garrison_board.finish("卫戍榜还没有统计过，每天 10:30 刷新")
+        await finish(NOT_COUNTED)
     try:
-        names, ids = await _names(bot, event, standings)
-        rows = visible(standings, ids)
-        image = await ef_theme.render_page(render.board(rows, names, asker, counted_at, season=board_season()), render.BOARD_WIDTH, scale=render.SCALE, quality=render.QUALITY)
-        await answers.send(image, reply_to=True)
-        if any(s.owner == asker for s in rows):  # 只给榜上有他的人（没打过、退出了的不给）
-            # 无文字兜底：图后附带的下一步，按钮发不出就算了
-            await send_buttons("**卫戍榜**", [[("更新我的成绩", "/卫戍榜 更新")]])
-    except MatcherException:
-        raise
+        rows = visible(standings, await _bound())
+        page = render.board(rows, await _names(asked, rows), asker, counted_at, season=board_season())
+        image = await ef_theme.render_page(page, render.BOARD_WIDTH, scale=render.SCALE, quality=render.QUALITY)
     except Exception as e:
         logger.opt(exception=e).warning(f"Arknights stronghold board failed: {type(e).__name__}")
-        await garrison_board.finish("卫戍榜生成失败，请稍后再试")
+        await finish(BOARD_NOT_DRAWN)
+    await answer(image, reply_to=True)
+    if any(s.owner == asker for s in rows):  # 只给榜上有他的人（没打过、退出了的不给）
+        # 无文字兜底：图后附带的下一步，按钮发不出就算了
+        await send_buttons("**卫戍榜**", [[("更新我的成绩", "/卫戍榜 更新")]])
 
 
 # ---------------------------------------------------------------- /卫戍统计
 
-server_stats = on_command(
-    "卫戍统计", aliases={"mrfz卫戍统计", "方舟卫戍统计", "明日方舟卫戍统计", "卫戍协议统计"}, rule=strict, priority=5, block=True)
+STATS_USAGE = "用法：/卫戍统计"
+NOTHING_YET = "还没有记录到{}的对局"
+TOO_FEW = "{}记录到的人还太少，过几天再来看"
+STATS_NOT_DRAWN = "卫戍统计生成失败，请稍后再试"
 STATS_CACHE = 600  # 全服合计缓存多久（秒）：对局只在有人发 /卫 和每天 10:30 统计时增加，算一次要把整个库读一遍
 FALLBACK_USERS = 3  # 发指令的人没绑明日方舟（或他的登录用不了）时，最多再试几个绑定用户的登录取资源表
 _server_cache: tuple[float, str, server.Server] | None = None
@@ -835,11 +840,11 @@ async def _server_totals(activity: str, session) -> server.Server:
         return totals
 
 
-@server_stats.handle()
-async def statistics(asker: MemberId, session: async_scoped_session, arg: Message = CommandArg()) -> None:
+@command("卫戍统计", "mrfz卫戍统计", "方舟卫戍统计", "明日方舟卫戍统计", "卫戍协议统计")
+async def statistics(asked: Asked, asker: MemberId, session: AsyncSession) -> None:
     """回复一次 /卫戍统计。"""
-    if arg.extract_plain_text().strip():
-        await server_stats.finish("用法：/卫戍统计")
+    if asked.text:
+        await finish(STATS_USAGE)
     try:
         mine = await default_role(session, asker, "arknights")
         uid = str(mine[1].uid) if mine else None  # 先取出来：取资源表时会提交，之后这两个对象的属性都过期了
@@ -847,19 +852,17 @@ async def statistics(asker: MemberId, session: async_scoped_session, arg: Messag
         activity = res.current_activity_id
         totals = await _server_totals(activity, session)
         if not totals.games:
-            await server_stats.finish(f"还没有记录到{season_title(res)}的对局")
+            await finish(NOTHING_YET.format(season_title(res)))
         if totals.players < server.MIN_PLAYERS:
-            await server_stats.finish(f"{season_title(res)}记录到的人还太少，过几天再来看")
+            await finish(TOO_FEW.format(season_title(res)))
         own = await asyncio.to_thread(HISTORY.load, activity, uid) if uid else None
         stats = server.compare(totals, own)
         bands = {b: strategy(listed(res, "bandInfo", b), b) for b in {x.band for x in [*stats.bands, *stats.mine]}}
         bonds = {b: covenant(listed(res, "bondInfo", b), b) for b, _ in stats.bonds}
         page = render.server_page(stats, bands, bonds, season=season_title(res))
         image = await ef_theme.render_page(page, render.BOARD_WIDTH, scale=render.SCALE, quality=render.QUALITY)
-        logger.info(f"Arknights stronghold statistics: {stats.players} players, {stats.games} games, {len(image) // 1024} KB")
-        await answers.send(image, reply_to=True)
-    except MatcherException:
-        raise
     except Exception as e:
         logger.opt(exception=e).warning(f"Arknights stronghold statistics failed: {type(e).__name__}")
-        await server_stats.finish("卫戍统计生成失败，请稍后再试")
+        await finish(STATS_NOT_DRAWN)
+    logger.info(f"Arknights stronghold statistics: {stats.players} players, {stats.games} games, {len(image) // 1024} KB")
+    await answer(image, reply_to=True)

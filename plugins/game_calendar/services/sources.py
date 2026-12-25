@@ -14,7 +14,6 @@ from typing import Any
 
 import httpx
 from loguru import logger
-from nonebot.exception import MatcherException
 from pydantic import BaseModel
 
 from plugins.shared import tell_superusers, write_json
@@ -112,8 +111,6 @@ def _worse(events: list, version: Version | None, snapshot: Snapshot) -> bool:
 async def _tell(text: str, who: str) -> bool:
     try:
         return await tell_superusers(text, who)
-    except MatcherException:
-        raise
     except Exception as e:
         logger.warning(f"{who} alert: {type(e).__name__}")
         return False
@@ -176,8 +173,6 @@ async def refresh(path: Path, raw: Callable[[], dict], now: datetime) -> None:
         snapshot, data, error = load(path), raw(), None
         try:
             await _read(snapshot, data)
-        except MatcherException:
-            raise
         except Exception as e:
             error = e
         await settle(path, snapshot, error, now, WHO, FAILED)
