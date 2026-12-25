@@ -1,4 +1,4 @@
-"""只在没有指令正在处理时重启 nonebot.service。
+"""只在没有指令正在处理时重启 priestess.service。
 
     .venv/bin/python deploy/restart_when_idle.py [max_wait_seconds]
 
@@ -23,7 +23,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-SERVICE = "nonebot.service"
+SERVICE = "priestess.service"
 BEIJING = timezone(timedelta(hours=8))
 SIGN_WINDOW = ((0, 0), (0, 50))  # 北京时间：这段时间里签到没完成就不重启
 WARM_FROM = (23, 29, 30)  # 重启需要约 20 秒，给 23:30 的预刷新留出半分钟

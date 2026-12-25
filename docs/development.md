@@ -45,7 +45,7 @@ requirements.lock              线上机器人正在用的全部包版本，安�
 .env.example                   配置示例
 docs/                          指令、部署、运行、迁移和开发说明，README 用到的截图
 deploy/
-  nonebot.service.example      systemd 单元示例
+  priestess.service.example    systemd 单元示例
   render_skl_help.py           马上重新生成帮助图（机器人启动时也会按需生成）
   orm_cli.py                   升级、退回数据库；改了 model.py 以后，看迁移里该写哪几行
   restart_when_idle.py         避开定时任务的时段，等到没有指令在处理时，再重启服务

@@ -13,16 +13,16 @@
 
 ## 更新与重启
 
-更新代码的步骤：
+更新代码的步骤（服务还叫 `nonebot` 的，先 [给它换名字](#先给服务换名字)）：
 
 ```bash
 cd /opt/priestess-qqbot
-sudo systemctl stop nonebot
+sudo systemctl stop priestess
 cp -a data ~/data-$(date +%F-%H%M)   # 先备份：数据库也在里面；用 PostgreSQL 的见下面
 git pull
 .venv/bin/pip install -r requirements.txt -c requirements.lock
 .venv/bin/python deploy/orm_cli.py upgrade
-sudo systemctl start nonebot
+sudo systemctl start priestess
 ```
 
 用 PostgreSQL 的，再备份一份数据库：`sudo -u postgres pg_dump priestess > ~/db-$(date +%F-%H%M).sql`。旧的几份用不着了就删掉。
@@ -32,20 +32,33 @@ sudo systemctl start nonebot
 `requirements.lock` 跟着线上机器人更新，安装时一直带着 `-c requirements.lock`，不要单独升级其中的包。
 锁定文件里 `playwright` 的版本变了的话，把浏览器再装一次，见 [部署](deploy-official.md#部署步骤) 第 3 步。
 
-`git pull` 不会改你复制到 `/etc/systemd/system/` 的那份服务文件。更新以后和 `deploy/nonebot.service.example` 对一下，
+`git pull` 不会改你复制到 `/etc/systemd/system/` 的那份服务文件。更新以后和 `deploy/priestess.service.example` 对一下，
 里面有、你那份没有的就抄过去，再运行 `sudo systemctl daemon-reload`。比如 `WatchdogSec=180`：机器人卡死 3 分钟，systemd 就把它重启。
 
 只改了插件代码时（`git pull` 列出的文件里没有 `requirements` 开头的，也没有 `migrations/` 里的），不用先停机器人：
 `git pull` 之后用 `.venv/bin/python deploy/restart_when_idle.py 1800` 重启。它会避开定时任务的时段，等到没有指令在处理时才重启，免得打断群友。
 23:29 到 0:50 多半等不到，别挑这段时间。后面的数字是最多等多少秒，不写是 180，等不到就不重启。
-这个脚本只认 `nonebot.service` 这个服务名，还要当前用户能免密码执行 `sudo`。
-不能免密码的，或者只是改了 `.env`，直接 `sudo systemctl restart nonebot`，正在处理的指令会断掉。
+这个脚本只认 `priestess.service` 这个服务名，还要当前用户能免密码执行 `sudo`。
+不能免密码的，或者只是改了 `.env`，直接 `sudo systemctl restart priestess`，正在处理的指令会断掉。
 
 自己改代码的，先看 [开发说明](development.md)。
 
 ## 从旧版本更新
 
 第一次部署的跳过这一节。先看完下面两段再动手：自己写的插件要先移走，`.env` 里数据库的设置要先改好。
+
+### 先给服务换名字
+
+服务以前叫 `nonebot`，现在叫 `priestess`，说明里的指令和重启脚本都用新名字。没换过的先换一次，里面的设置不用动：
+
+```bash
+sudo systemctl disable --now nonebot
+sudo mv /etc/systemd/system/nonebot.service /etc/systemd/system/priestess.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now priestess
+```
+
+换名字之前的日志还是用 `journalctl -u nonebot` 看。
 
 ### 先经过 `with-numbers` 那一版
 
@@ -55,7 +68,7 @@ sudo systemctl start nonebot
 
 ```bash
 cd /opt/priestess-qqbot
-sudo systemctl stop nonebot
+sudo systemctl stop priestess
 cp -a data ~/data-$(date +%F-%H%M)                  # 整个 data 先拷一份；用 PostgreSQL 的，再用 pg_dump 导出数据库
 git pull
 git checkout with-numbers
@@ -65,7 +78,7 @@ git checkout with-numbers
 git checkout -
 .venv/bin/pip install -r requirements.txt -c requirements.lock
 .venv/bin/python deploy/orm_cli.py upgrade
-sudo systemctl start nonebot
+sudo systemctl start priestess
 ```
 
 不知道自己是哪一版的，照 [更新与重启](#更新与重启) 直接更新也行。要是跳过了 `with-numbers`，`deploy/orm_cli.py upgrade` 会停下来，

@@ -137,7 +137,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  priestess/  <-->  plugins/
    把它填进 `.env`，例如 `SUPERUSERS=["<你的 OpenID>"]`，按 Ctrl+C 停掉机器人再启动，管理指令就能用了。
    填过以后日志里就不再写 OpenID 了。要再加一个超级用户，让他先在群里发一条指令，再到 `data/official_bridge/idmap.sqlite3` 的 `users` 表里
    按昵称查他的 OpenID，几个 OpenID 用逗号隔开。
-   超级用户本来就要加机器人为好友，私聊的提醒才收得到。注册成服务之后，日志用 `journalctl -u nonebot` 看。
+   超级用户本来就要加机器人为好友，私聊的提醒才收得到。注册成服务之后，日志用 `journalctl -u priestess` 看。
 
    OpenID 只在这一个机器人里有效：换了 AppID，同一个人的 OpenID 就变了，原来的绑定也就认不出是谁的。
 
@@ -150,8 +150,8 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  priestess/  <-->  plugins/
    终端里手动启动的机器人按 Ctrl+C 停掉，先把示例复制过去：
 
    ```bash
-   sudo cp deploy/nonebot.service.example /etc/systemd/system/nonebot.service
-   sudo nano /etc/systemd/system/nonebot.service
+   sudo cp deploy/priestess.service.example /etc/systemd/system/priestess.service
+   sudo nano /etc/systemd/system/priestess.service
    ```
 
    在复制出来的那份里按注释改：User 和 Group 填第 2 步的那个用户，没装在 `/opt/priestess-qqbot` 的把路径也换掉。
@@ -159,9 +159,9 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  priestess/  <-->  plugins/
 
    ```bash
    sudo systemctl daemon-reload
-   sudo systemctl enable --now nonebot
-   systemctl status nonebot        # 看有没有起来
-   journalctl -u nonebot -f        # 接着看日志，按 Ctrl+C 退出
+   sudo systemctl enable --now priestess
+   systemctl status priestess      # 看有没有起来
+   journalctl -u priestess -f      # 接着看日志，按 Ctrl+C 退出
    ```
 
    和第 5 步一样，日志里出现 `Connected to the platform` 就好了。

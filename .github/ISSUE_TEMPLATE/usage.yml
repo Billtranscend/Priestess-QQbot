@@ -49,7 +49,7 @@ body:
     id: logs
     attributes:
       label: 相关日志
-      description: 出问题前后的机器人日志（journalctl -u nonebot），只贴相关的几十行就行，记得去掉敏感信息
+      description: 出问题前后的机器人日志（journalctl -u priestess），只贴相关的几十行就行，记得去掉敏感信息
       render: text
     validations:
       required: false
