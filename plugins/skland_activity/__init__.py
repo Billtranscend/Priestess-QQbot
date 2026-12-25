@@ -3,7 +3,7 @@
 - 两款游戏 00:30 的同步，每日那一项先调 gate：读这个成员每个角色的状态（明日方舟 player/info，终末地名片），
   记下来，再定这一晚读不读他的抽卡记录。绑定后、手动更新等别的同步不经过这里，照旧立刻读。
 - 01:08 的竞速和配装（plugins/endfield_guide/echoes.py）调 stored_verdict：用 00:30 读到的终末地状态。
-- 指令（B）在办之前由这里的 _remember 记下，记在发的人的 openid 下面；早先的记在号码下面，两样都认。
+- 指令（B）在办之前由这里的 _remember 记下，记在发的人的 openid 下面。
 - 一晚读不到状态的人超过 max(BRAKE_MIN, BRAKE_SHARE)，这一晚剩下的都照读（读不到状态的本来就照读）。刹车记在内存里，重启后从头数。
 - 两款游戏的同步同时读到同一个森空岛账号时排队（_accounts），另一个同步刚刷新掉的 cred_token 换成刷新后的（_tokens）。
 上次读的时间：抽卡同步看同步队列最后一次成功的时间，竞速看保存的成绩里这个人的时间。
@@ -22,7 +22,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from plugins.members.model import Bind
+from plugins.members.model import OPENID, Bind
 from plugins.skland.model import Character, SkUser
 from plugins.skland_roles import member_roles
 from priestess import Message, answers, commands
@@ -101,9 +101,9 @@ def boosted(game: str, now: float) -> bool:
     )
 
 
-async def _numbers(session, owner: int) -> list[str]:
-    """他在绑定表里的每一行，openid 和号码都算。"""
-    return [str(n) for n in await session.scalars(select(Bind.platform_id).where(Bind.bind_id == owner))]
+async def _openids(session: AsyncSession, owner: int) -> list[str]:
+    """他的每个 QQ。"""
+    return [*await session.scalars(select(Bind.platform_id).where(Bind.platform == OPENID, Bind.bind_id == owner))]
 
 
 async def _prune_once(session, now: float) -> None:
@@ -124,7 +124,7 @@ async def gate(game: str, owner: int, last_read: float | None) -> str:
     async with get_session(expire_on_commit=False, autoflush=False) as session:  # 请求期间不持有事务
         await _prune_once(session, now)
         pairs = [(user, char) for user, char in await member_roles(session, owner, game) if USABLE_ROLE[game](char)]
-        numbers = await _numbers(session, owner)
+        openids = await _openids(session, owner)
     before = {user.id: (user.cred, user.cred_token) for user, _ in pairs}
     fresh: dict[int, status_api.Status | None] = {}
     for number, (user, char) in enumerate(pairs):
@@ -138,7 +138,7 @@ async def gate(game: str, owner: int, last_read: float | None) -> str:
         STORE.seen(game, char.id, fresh[char.id], now)
     await _save_tokens({user.id: user for user, _ in pairs}, before)
     _tally(game, sum(s is None for s in fresh.values()), len(fresh), now)
-    member = STORE.member(game, list(fresh), numbers, now, fresh)
+    member = STORE.member(game, list(fresh), openids, now, fresh)
     result = tiers.verdict(member, boosted(game, now), last_read, now)
     return tiers.READ if braked(game, now) else result
 
@@ -160,7 +160,7 @@ async def _save_tokens(users: dict[int, SkUser], before: dict[int, tuple[str, st
 
 async def stored_verdict(
     session: AsyncSession, game: str, owner: int, last_read: float | None,
-    *, roles: list[int] | None = None, numbers: list[str] | None = None,
+    *, roles: list[int] | None = None, openids: list[str] | None = None,
 ) -> str:
     """用这一晚已经读到的状态定档（不发请求）：01:08 的竞速和配装用。"""
     now = time.time()
@@ -168,9 +168,9 @@ async def stored_verdict(
         return tiers.READ
     if roles is None:
         roles = [char.id for _, char in await member_roles(session, owner, game) if USABLE_ROLE[game](char)]
-    if numbers is None:
-        numbers = await _numbers(session, owner)
-    member = STORE.member(game, roles, numbers, now)
+    if openids is None:
+        openids = await _openids(session, owner)
+    member = STORE.member(game, roles, openids, now)
     return tiers.verdict(member, boosted(game, now), last_read, now)
 
 

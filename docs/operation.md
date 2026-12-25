@@ -45,16 +45,54 @@ sudo systemctl start nonebot
 
 ## 从旧版本更新
 
-第一次部署的跳过这一节。更新之前 `requirements.txt` 里写着 `nonebot2` 的，就是旧版本，跑在 NoneBot 上。现在的版本不用它了。
-先看完下面几条再动手：自己写的插件要先移走，`.env` 里数据库的设置要先改好。别的照上面的步骤做，绑定、角色和抽卡记录都留在原来的数据库里。
+第一次部署的跳过这一节。先看完下面两段再动手：自己写的插件要先移走，`.env` 里数据库的设置要先改好。
+
+### 先经过 `with-numbers` 那一版
+
+更早的版本给每个人、每个群记一个号码：QQ 号、群号，或者自己编的，人从 90 亿起，群从 80 亿起。现在只认平台的 OpenID。
+把号码换成 OpenID 的是 `with-numbers` 标签那一版，它启动的时候换。之后的版本不认号码了，升级数据库时把剩下的号码删掉，删掉就回不来。
+所以从更早的版本更新，要先在 `with-numbers` 上启动一次：
+
+```bash
+cd /opt/priestess-qqbot
+sudo systemctl stop nonebot
+cp -a data ~/data-$(date +%F-%H%M)                  # 整个 data 先拷一份；用 PostgreSQL 的，再用 pg_dump 导出数据库
+git pull
+git checkout with-numbers
+.venv/bin/pip install -r requirements.txt -c requirements.lock
+.venv/bin/python deploy/orm_cli.py upgrade
+.venv/bin/python bot.py                             # 日志里出现 Application startup complete. 以后按 Ctrl+C 停掉
+git checkout -
+.venv/bin/pip install -r requirements.txt -c requirements.lock
+.venv/bin/python deploy/orm_cli.py upgrade
+sudo systemctl start nonebot
+```
+
+不知道自己是哪一版的，照 [更新与重启](#更新与重启) 直接更新也行。要是跳过了 `with-numbers`，`deploy/orm_cli.py upgrade` 会停下来，
+说还有什么没换、接下来怎么做，数据库和文件都不会动。
+
+- `SUPERUSERS` 里写着号码的，换成 OpenID，不然管理指令没有反应，启动时日志里有一行 `SUPERUSERS: … entries are no OpenID`。
+  自己的 OpenID 在 `data/official_bridge/idmap.sqlite3` 的 `users` 表里按昵称查，或者照 [部署步骤](deploy-official.md#部署步骤) 第 6 步，从日志里看。
+- 封禁名单、谁退出了榜单、竞速成绩，`with-numbers` 都会换好，不用自己改。换上最新版后第一次启动，日志里有几行 `Last numbers: …`，
+  说各份名单里去掉了几个谁也不认得的号码。只有这一次。
+- `deploy/orm_cli.py upgrade` 停下来，说「… 个绑着账号的成员没有 openid」，而 `with-numbers` 已经启动过了：这些人绑定以后一直没有和官方机器人说过话，
+  没有办法知道他们是谁，他们自己来也看不到这些账号，要重新扫码绑定。确定不要了，就把这些账号连同角色和抽卡记录删掉，再升级一次：
+
+  ```bash
+  sqlite3 data/nonebot_plugin_orm/db.sqlite3 "PRAGMA foreign_keys = ON; DELETE FROM skland_user WHERE owner_id NOT IN (SELECT bind_id FROM nonebot_plugin_user_bind WHERE platform = 'qq');"
+  ```
+
+  没有 `sqlite3` 命令的先 `sudo apt install -y sqlite3`。用 PostgreSQL 的，换成 `sudo -u postgres psql priestess -c "DELETE FROM …"`，引号里从 `DELETE` 开始，后面一样。
+
+### 从用 NoneBot 的版本过来
+
+更新之前 `requirements.txt` 里写着 `nonebot2` 的，以前就是跑在 NoneBot 上，现在的版本不用它了。绑定、角色和抽卡记录都留在原来的数据库里。
 
 - 群友用起来没有区别，指令都一样。接着 nonebot-bison 的例外：现在的版本接不了它。还要用它，就停在 `with-bison` 标签那一版：
   `git pull` 换成 `git fetch --tags && git checkout with-bison`，其余照那一版的说明做。
 - 以前插件建的表照样能认，`deploy/orm_cli.py upgrade` 会接上。命令要是停下来，说数据库的版本太旧，照它写的先升级一次，里面的数据不会动。
-- 以前每个人有一个 90 亿起的编号，每个群有一个 80 亿起的，从 NapCat 版认出来的是原来的 QQ 号和群号。现在直接用平台的 OpenID。
-  `SUPERUSERS`、封禁名单里写着这些号码的照样认，不用改；竞速成绩、封禁名单、谁退出了榜单，启动时自动换成新的记法，都在 `data/` 里。
-- 旧版本认不得新的记法。以后要退回去，就用更新前拷的那一份：停下机器人，`git checkout with-nonebot`，照那一版的部署说明装依赖，
-  把那份 `data/` 放回去，用 PostgreSQL 的连数据库一起，再启动。`SUPERUSERS` 已经换成 OpenID 的，要改回编号，旧版本只认编号。
+- 以后要退回去，就用更新前拷的那一份：停下机器人，`git checkout with-nonebot`，照那一版的部署说明装依赖，
+  把那份 `data/` 放回去，用 PostgreSQL 的连数据库一起，再启动。`SUPERUSERS` 要改回号码，那一版只认号码。
 - 名字像旧插件的文件夹还在用，不要删：`data/nonebot_plugin_orm/` 是数据库，`data/nonebot_plugin_skland/`、`cache/nonebot_plugin_skland/` 里是游戏数据、图片和签到结果，
   `cache/render_image_cache/` 里是图片，`data/official_bridge/` 里是见过的人和群、封禁名单。
 - 浏览器不用重装：`data/browsers` 里没有时，会去 `data/nonebot_plugin_htmlrender` 和 `~/.cache/ms-playwright` 找。
@@ -68,7 +106,7 @@ sudo systemctl start nonebot
 - 用不着的旧包留着不影响运行，只有 `h2` 要卸掉，不然每次启动都有一条警告，建网络连接也慢一点：`.venv/bin/pip uninstall h2 hpack hyperframe`。
   想清干净的话，停下机器人，删掉 `.venv`，照 [部署](deploy-official.md#部署步骤) 第 3 步重新建一个最省事。
 
-从 NapCat 版过来的，要先用 `migration-final` 标签那一版，见 [从 NapCat 版迁移](migrate-to-official.md)。
+从 NapCat 版过来的，要先用 `migration-final` 标签那一版认人，再照上面经过 `with-numbers`，见 [从 NapCat 版迁移](migrate-to-official.md)。
 
 ## 定时任务
 
@@ -169,9 +207,9 @@ sudo systemctl start nonebot
 
 | 在哪 | 是什么 |
 |---|---|
-| 数据库（SQLite 的在 `data/nonebot_plugin_orm/`） | 森空岛登录凭证、角色、抽卡记录，每个成员的 OpenID 和成员编号，从 NapCat 版过来的还有原来的 QQ 号。成员编号从 1 起，不是以前 90 亿起的那种 |
+| 数据库（SQLite 的在 `data/nonebot_plugin_orm/`） | 森空岛登录凭证、角色、抽卡记录，每个成员的 OpenID 和成员编号 |
 | `.env.prod` | 机器人的 AppSecret |
-| `data/official_bridge/idmap.sqlite3` | 见过的人和群：OpenID、昵称、群名、群名片、是不是好友、最后一次发言和退群的时间。从 NapCat 版过来的，还有认出来的 QQ 号、群号，和当时存下的群成员名单（`roster` 表，现在不用了）。机器人离开一个群，这个群的部分就删掉 |
+| `data/official_bridge/idmap.sqlite3` | 见过的人和群：OpenID、昵称、群名、群名片、是不是好友、最后一次发言和退群的时间。机器人离开一个群，这个群的部分就删掉 |
 | `data/endfield_guide/` | 高难关卡的最佳通关和阵容，配装和持有的干员，按成员编号记 |
 | `data/arknights_garrison/board.json` | 卫戍榜，有上榜者游戏里的名字 |
 | `data/arknights_garrison/history.sqlite3` | 卫戍协议的对局：策略、盟约层数、Boss、时长。不存阵容和名字，角色只记哈希。换赛季也留着，角色解绑后，下一次 10:30 统计完就删；账号体检解绑的，和它的备份一起留 14 天 |
@@ -209,6 +247,7 @@ sudo systemctl start nonebot
 ## 备份
 
 数据库和 `data/` 要用同一次的备份：谁的成绩、谁退出了榜单，`data/` 里按成员编号记，编号在数据库里。
+恢复的是更早版本的备份，启动之前先运行一次 `.venv/bin/python deploy/orm_cli.py upgrade`，它要是停下来，照它写的做。
 只恢复数据库的话，启动之前把成员编号往后挪，不然新来的人会分到别人用过的编号，连同他的成绩：
 
 ```bash

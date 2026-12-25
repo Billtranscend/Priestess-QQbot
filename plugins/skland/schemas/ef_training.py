@@ -53,10 +53,20 @@ class Term(BaseModel):
     cost: int = 0  # 蚀刻了几级
 
 
+class GemData(BaseModel):
+    templateId: str = ""
+
+
 class Gem(BaseModel):
     """基质。"""
 
+    gemData: GemData = GemData()
     terms: list[Term] = []
+
+    @property
+    def flawless(self) -> bool:
+        """无瑕基质，只有它能蚀刻；别的掉下来是几级就是几级。"""
+        return self.gemData.templateId == "item_gem_rarity_5"
 
 
 class EtchedWeapon(Weapon):

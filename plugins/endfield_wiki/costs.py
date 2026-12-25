@@ -2,6 +2,7 @@
 
 每一级要的经验、钱和材料，每个本花多少理智、给多少，商店怎么标价，都取自数据表，没有手写的数。
 游戏自己的兑换商店也差不多照这个比例卖这些材料，所以平时白拿的（经验、折金票）同样照价算。
+基质的蚀刻看运气，按平均要喂几个算。
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ LOW_EXP, HIGH_EXP, WEAPON_EXP = "exp0", "exp2", "weapon_exp"  # 作战记录，�
 HIGH_EXP_FROM = 60  # 从这一级起，升级吃的是认知载体
 STAGES = "dungeon_resource"  # 常驻的资源本；活动本翻倍的那几周不能算数
 SHOPS = "shop_pay_"  # 常驻的兑换商店；活动商店的标价不能算数
+ENERGY_POINTS = "world_energy_point"  # 能量淤积点：给基质的本，关卡表里没有
+FLAWLESS = "item_gem_gold_"  # 本给的无瑕基质，编号都这样开头；蚀刻只能喂它
 ATTRIBUTE, PASSIVE = 3, 4  # 天赋节点的 nodeType；工业天赋（5）不算练度，这里也不算
 
 T = TypeVar("T")
@@ -127,10 +130,36 @@ def _skills(prices: Prices, row: dict) -> Iterable[list[float]]:
     return [_total(steps[level] for level in sorted(steps)) for steps in groups.values()]
 
 
+def _fed_essence(load: Load) -> float:
+    """喂掉的一个无瑕基质折合多少理智：能量淤积点一次给几个是固定的。"""
+    given = [sum(item["count"] for item in _bundle(load, point["rewardId"]) if item["id"].startswith(FLAWLESS)) / point["costStamina"]
+             for point in load("GameMechanicTable").values() if point["gameCategory"] == ENERGY_POINTS and point["costStamina"]]
+    if not (best := max(given, default=0)):
+        raise ValueError("no energy point gives flawless essences")
+    return 1 / best
+
+
+def _etching(load: Load) -> list[list[float]]:
+    """基质的每个词条照先后，从 1 级蚀刻到第几级一共折合多少理智。
+
+    喂一个基质，成功升一级，失败返还一点冷却脂；冷却脂攒够了这一级必定成功。一个基质平均抵得上的冷却脂每一级都差不多，
+    所以只要冷却脂都用上，怎么喂平均都一样：这一级要的冷却脂除以它，就是要喂几个。
+    """
+    essence, returned = _fed_essence(load), load("GemConst")["gemEnhancementItemRefundNum"]
+    lines = load("GemEnhanceTable")
+
+    def step(row: dict) -> float:
+        chance, coolant = row["successProbality"] / 1000, row["costEnhancementItem"]
+        return coolant / (chance * coolant + (1 - chance) * returned) * essence
+
+    return [_total(map(step, sorted(lines[line]["list"], key=itemgetter("termCost")))) for line in sorted(lines)]
+
+
 def build_costs(load: Load) -> dict[str, Any]:
     """各样练到哪里一共折合多少理智。
 
-    level、skill、weapon 从 1 级数起，weapon_break 从没突破数起，最后一个是练满要的；break、talents 按节点编号。
+    level、skill、weapon 从 1 级数起，weapon_break 从没突破数起，最后一个是练满要的；break、talents 按节点编号；
+    etching 是基质的几个词条，各从 1 级数起。
     """
     prices, growth, weapons = _prices(load), load("CharGrowthTable").values(), load("WeaponBasicTable").values()
     levels, curves, breaks = load("CharLevelUpTable"), load("WeaponUpgradeTemplateTable"), load("WeaponBreakThroughTemplateTable")
@@ -147,4 +176,5 @@ def build_costs(load: Load) -> dict[str, Any]:
         "weapon_break": _same((_total(
             _cost(prices, step["breakItemList"], step["breakthroughGold"])
             for step in breaks[weapon["breakthroughTemplateId"]]["list"][1:]) for weapon in weapons), "a weapon breakthrough"),
+        "etching": _etching(load),
     }

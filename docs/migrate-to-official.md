@@ -8,9 +8,9 @@
 之后的版本和那一版不一样的地方：
 
 - 两个机器人并行用的代码和设置（`plugins/official_bridge/coexist/`、`OFFICIAL_BRIDGE_PRIMARY` 等几项、帮助图上给老用户的提示）都去掉了，只按官方机器人一种方式运行；
-- 官方机器人一直没认出的成员（通过 NapCat 按 QQ 号绑定、之后没再出现过的），绑定照样留着，每晚也照样签到，等登录过期、或者角色都 14 天没登录游戏，
-  才由每天的 [账号体检](operation.md#账号体检) 删掉。在那之前，他自己扫码也认不回来；
+- 官方机器人一直没认出的成员（通过 NapCat 按 QQ 号绑定、之后没再出现过的），最新版没有办法知道他们是谁。
+  有这样的人，升级数据库时会停下来说有几个，怎么办见 [从旧版本更新](operation.md#从旧版本更新)；
 - 扫到别人名下的森空岛账号，一律回复已绑定在别的 QQ 上，不能再认领。
 
-还在迁移中的，先在 `migration-final` 上把成员认完，再照 [从旧版本更新](operation.md#从旧版本更新) 更新到最新版，
-`git pull` 那一行换成 `git switch main && git pull`。第一次部署的，看 [部署](deploy-official.md)。
+还在迁移中的，先在 `migration-final` 上把成员认完，再照 [从旧版本更新](operation.md#从旧版本更新) 更新到最新版：
+要先在 `with-numbers` 那一版上启动一次，`git pull` 那一行换成 `git switch main && git pull`。第一次部署的，看 [部署](deploy-official.md)。

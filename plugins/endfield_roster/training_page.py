@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from html import escape
 
-from plugins.open_box import BESIDES, NOTHING, SANITY, TRAINING, amount, average, lacking, lacking_title, percent, price
+from plugins.open_box import NOTHING, SANITY, TRAINING, amount, average, lacking, lacking_title, percent, price
 from plugins.skland.schemas.ef_card import EndfieldCard
 
 from .page import ELEMENT_ICON, ICONS, _img, _page, _taken_at
@@ -16,19 +16,19 @@ from .query import ELEMENTS, rarity_of
 from .sanity import KINDS
 from .training import Parts, Training, mean_parts, tally
 
-EDGES = ("等级", "技能", "天赋", "武器", "基质", "六星精锻")  # 从右上那条边起顺时针：右边三条是本体，左边三条是配装
+EDGES = ("等级", "技能", "专精", "天赋", "武器", "基质")  # 从右上那条边起顺时针
 ELEMENT_COLOR = {"灼热": "#ff623d", "寒冷": "#21c6d0", "电磁": "#ffc000", "自然": "#9edc23", "物理": "#888888"}  # 和图标自带的底色一样
-KIND_COLOR = dict(zip(KINDS, ("#ffe100", "#ffb71c", "#f4f4f0", "#b9bab4", "#7f8178"), strict=True))
+KIND_COLOR = dict(zip(KINDS, ("#ffe100", "#ffb71c", "#e07a2c", "#f4f4f0", "#b9bab4", "#7f8178"), strict=True))
 CLOSEST = 12
 WORTH = 0.6  # 练到这么多才列出还差什么：刚开始练的样样都差，说不出重点
 ALL_DONE = "全部练满了"
 LEGEND = "练满的边又粗又亮，没满的又细又暗；六条全满就有镀层，六星金、其余银"
 RULES = (
     "天赋不算基建的；基质最高 663，潜能加的不算",
-    "精锻只算六星的，装备上的力量、敏捷、智识、意志只看干员的主、副能力",
+    "精锻不算进练度，单独统计六星的；装备上的力量、敏捷、智识、意志只看干员的主、副能力",
 )
 SANITY_LEFT = "全部练满还差"
-SANITY_RULE = f"{SANITY}：等级、技能、天赋和武器的材料都按刷本算，白送的也算；基质、装备和刷不到的存续的痕迹不算"
+SANITY_RULE = f"{SANITY}：材料都按刷本算，白送的也算；基质按平均要喂几个算；装备和刷不到的存续的痕迹不算"
 
 WALL = 952  # 蜂巢的宽，两边各留 6
 PER_ROW, ROWS = 8, 6  # 一行几格；这么排超过几行就换成一行 DENSE 格
@@ -276,20 +276,20 @@ def _hive(trained: list[Training]) -> str:
 
 
 def _lacks(one: Training) -> str:
-    """一位干员还差什么：名字后面是材料折合多少理智，折合不出来的另起一行。"""
+    """一位干员还差什么：名字后面是折合多少理智；精锻不算练度，另起一行单独写。"""
     left = price(sum(one.worth.left)) if one.worth else ""
     left = f"<em>{left}</em>" if left else ""
     missing = f"<small>{lacking(one.missing)}</small>" if one.missing else ""
-    besides = f'<small class="more">{BESIDES}{lacking(one.besides)}</small>' if one.besides else ""
+    apart = f'<small class="more">{lacking(one.apart)}</small>' if one.apart else ""
     return (
         f"<div>{_badge(one, 62, 6)}<section>"
-        f"<p>{escape(one.char.charData.name)}<b>{percent(one.total)}</b>{left}</p>{missing}{besides}</section></div>"
+        f"<p>{escape(one.char.charData.name)}<b>{percent(one.total)}</b>{left}</p>{missing}{apart}</section></div>"
     )
 
 
 def _todo(trained: list[Training], filtered: bool) -> str:
-    """最接近练满的几位。写了筛选词就是要看这几位，练得再少也列。"""
-    unfinished = [one for one in trained if not one.done]
+    """最接近练满的几位。写了筛选词就是要看这几位，练得再少、只剩精锻的也列。"""
+    unfinished = [one for one in trained if not one.full or filtered and one.apart]
     if near := [one for one in unfinished if filtered or one.total >= WORTH][:CLOSEST]:
         return f'{lacking_title(filtered, near[0].worth is not None)}<div class="todo">{"".join(map(_lacks, near))}</div>'
     return f"<h3>干员<small>{ALL_DONE}</small></h3>" if trained and not unfinished else ""

@@ -37,7 +37,7 @@ from plugins import ef_theme
 from plugins import skland_exits as exits
 from plugins.arknights_roster.tiles import AVATAR_TIMEOUT, _avatar, fill_avatars
 from plugins.command_words import MENTION_NOT_SEEN, glues, typed_mention
-from plugins.members import MemberId, marked, member_id, members_by_openid, names_here, off_list, on_list
+from plugins.members import MemberId, lists, member_id, members_by_openid, names_here
 from plugins.shared import write_json
 from plugins.skland.api import SklandAPI
 from plugins.skland.errors import NotPlayed, SklandException, SklandUnreachable
@@ -421,13 +421,6 @@ def save_board(counted_at: float, standings: list[Standing], path: Path = BOARD_
     write_json(path, {"version": BOARD_VERSION, "counted_at": counted_at, "season": season or "卫戍协议", "standings": [asdict(s) for s in standings]})
 
 
-def _load_optout() -> set[str]:
-    # 文件不存在说明没人选择退出；文件读不了时，绝不能悄悄把人重新列上榜。
-    if not OPTOUT_FILE.exists():
-        return set()
-    return {str(one) for one in json.loads(OPTOUT_FILE.read_text("utf-8"))}
-
-
 async def _members() -> list[tuple[int, list[int]]]:
     """（成员，他全部明日方舟角色的 id，默认的在前）：只算设了默认明日方舟角色的成员。"""
     async with get_session() as session:
@@ -718,7 +711,7 @@ async def _bound() -> set[int]:
 
 def visible(standings: list[Standing], bound: set[int]) -> list[Standing]:
     """榜上显示的人（排好序）：还绑定着、没有退出的。/卫戍榜 的图和 /卫戍榜 更新 的名次都按这个算。"""
-    left = {marked(one) for one in _load_optout()}
+    left = lists.read(OPTOUT_FILE)
     return ranked([s for s in standings if s.owner in bound and s.owner not in left])
 
 
@@ -737,8 +730,7 @@ async def board(asked: Asked, asker: MemberId, session: AsyncSession) -> None:
         case "更新":
             await _refresh_mine(asker, session)
         case "退出" | "加入":
-            change = on_list if asked.text == "退出" else off_list
-            write_json(OPTOUT_FILE, sorted(change(_load_optout(), asker)))
+            lists.change(OPTOUT_FILE, asker, asked.text == "退出")
             await finish(LEFT if asked.text == "退出" else BACK)
         case "刷新":
             await _count_now(asked)

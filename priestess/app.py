@@ -76,11 +76,8 @@ def run(plugins: Iterable[str]) -> NoReturn:
     _only_copy()
     found = settings.read()
     log.set_up(found.log_level)
-    if unread := settings.unread():
-        logger.warning(f"Settings nobody reads any more: {', '.join(unread)}. See .env.example for what this version takes")
     watch.prepare(found.gc_tuning)
     put_together(found)
-    blocked.by_openid()
     if not found.superusers:
         commands.on_message(0)(_who_wrote)
     for plugin in plugins:
@@ -100,6 +97,8 @@ def _only_copy() -> None:
 
 def put_together(found: settings.Settings) -> None:
     """收和发各一份，全机器人共用。"""
+    if unread := settings.unread():  # 升级数据库的命令也走这里：不说的话，它会建好一个空的库，还说一切都好
+        logger.warning(f"Settings nobody reads any more: {', '.join(unread)}. See .env.example for what this version takes")
     database.use(found.sqlalchemy_database_url, **found.sqlalchemy_engine_options)
     account = found.qq_bots[0] if found.qq_bots else settings.Account(id="0", secret="")
     bot.session, bot.names = database.get_session, found.nickname
@@ -116,11 +115,13 @@ def put_together(found: settings.Settings) -> None:
 
 
 def _owners(written: set[str]) -> frozenset[str]:
-    """SUPERUSERS 里写 openid。早先写的是号码，也认。"""
-    known = {one if len(one) == OPENID_LENGTH else bot.people.person_of(one) for one in written} - {None}
-    if len(known) < len(written):
-        logger.warning(f"{len(written) - len(known)} of the SUPERUSERS are neither an openid nor the number of somebody I know")
-    return frozenset(known)
+    """SUPERUSERS 里写的是 openid，写成号码的不知道是谁。"""
+    known = frozenset(one for one in written if len(one) == OPENID_LENGTH)
+    if wrong := len(written) - len(known):
+        logger.error(f"SUPERUSERS: {wrong} of {len(written)} entries are no OpenID and count for nobody. A number does "
+                     "not work, write the 32 characters of the OpenID. To learn yours, leave SUPERUSERS empty, "
+                     "restart, write to the bot in private: the log shows it")
+    return known
 
 
 def _who_wrote(message: Message) -> None:

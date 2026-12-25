@@ -8,7 +8,7 @@ from collections import Counter
 from loguru import logger
 from sqlalchemy import func, or_, select
 
-from plugins.members.model import Bind
+from plugins.members.model import OPENID, Bind
 from plugins.shared import blocked_skland
 from plugins.skland.errors import AccountOperationInProgress
 from plugins.skland.model import Character, GachaRecord, SkUser
@@ -54,7 +54,7 @@ async def _forget_locally(names: set[str]) -> None:
 async def _forget_on_boards(owners: set[int], names: set[str], ark_roles: set[int]) -> int:
     """清除方舟练度快照、回响榜和配装记录，只把后两项计入榜单份数；本机的插件记着的也清掉。
 
-    终末地攻略按成员编号记人（owners），本机的插件按号码或 openid（names）。两样分开给：给错了不会报错，只是一条也没删。"""
+    终末地攻略按成员编号记人（owners），本机的插件按 openid（names）。两样分开给：给错了不会报错，只是一条也没删。"""
     if names:
         await _forget_locally(names)
     wiki = sys.modules.get("plugins.arknights_wiki.services")
@@ -85,17 +85,19 @@ async def _forget_heybox() -> None:
 
 
 async def erase_blocked() -> Counter:
-    """封禁名单上的人（openid、早先的号码，或森空岛账号）还绑着的账号：连同角色、默认角色和抽卡记录删掉，不留备份；
+    """封禁名单上的人（openid，或森空岛账号）还绑着的账号：连同角色、默认角色和抽卡记录删掉，不留备份；
     回响榜和配装里他们的那份、和这些账号主人的也删掉。返回 Counter：accounts、roles、records、boards、busy。"""
     people, skland = blocked.everybody(), blocked_skland()
     done: Counter = Counter()
     if not people and not skland:
         return done
     async with get_session() as session:
-        owners = set((await session.scalars(select(Bind.bind_id).where(Bind.platform_id.in_(people)))).all())
+        banned = select(Bind.bind_id).where(Bind.platform == OPENID, Bind.platform_id.in_(people))
+        owners = set((await session.scalars(banned)).all())
         found = (await session.execute(select(SkUser.id, SkUser.owner_id).where(or_(SkUser.owner_id.in_(owners), SkUser.skland_user_id.in_(skland))))).all()
         owners |= {owner for _, owner in found}
-        names = {*people, *await session.scalars(select(Bind.platform_id).where(Bind.bind_id.in_(owners)))}
+        theirs = select(Bind.platform_id).where(Bind.platform == OPENID, Bind.bind_id.in_(owners))
+        names = {*people, *await session.scalars(theirs)}
     ark_roles: set[int] = set()
     try:
         for account_id, owner_id in found:

@@ -13,7 +13,7 @@ from contextlib import nullcontext
 from plugins import shared
 from plugins import skland_ark_gacha as ark_gacha
 from plugins import skland_auto_gacha as auto_gacha
-from plugins.members import marked
+from plugins.members import lists
 from plugins.shared import write_json
 from priestess import Mention, Message, answer, bot, logger, push, whisper
 from priestess.answers import answering
@@ -115,7 +115,7 @@ def _rank_opted_out(owner_id: int) -> set[str]:
         from plugins import skland_gacha_rank as rank
 
         boards = {"ef": rank.ENDFIELD, "ark": rank.ARKNIGHTS}
-        return {game for game, board in boards.items() if owner_id in map(marked, rank._load_optout(board))}
+        return {game for game, board in boards.items() if owner_id in lists.read(board.optout)}
     except Exception:
         return set(GAMES)
 

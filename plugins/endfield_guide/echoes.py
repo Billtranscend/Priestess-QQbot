@@ -33,8 +33,7 @@ import plugins.skland_activity as activity
 from plugins import members_file
 from plugins import skland_exits as exits
 from plugins.endfield_wiki.data import TIERS, split_stage_name
-from plugins.members import marked, off_list, on_list
-from plugins.members.model import Bind
+from plugins.members import lists, members_by_openid
 from plugins.shared import tell_superusers, write_json
 from plugins.skland.model import Character, CharacterDefault, SkUser
 from plugins.skland_activity.status import RecordError, Unreadable, signed_get
@@ -252,18 +251,12 @@ class EchoStore:
                 self._save(data)
             return len(gone)
 
-    def _marks(self) -> set[str]:
-        # 文件不存在表示没人退出；文件损坏时不能悄悄把人重新算进来。
-        if not self.optout_file.exists():
-            return set()
-        return {str(one) for one in json.loads(self.optout_file.read_text("utf-8"))}
-
     def optout(self) -> set[int]:
-        """退出了统计的成员。名单上写着他的编号或号码，有一样就算。"""
-        return {owner for one in self._marks() if (owner := marked(one)) is not None}
+        """退出了统计的成员。"""
+        return lists.read(self.optout_file)
 
     def frozen(self) -> dict[tuple[int, str], dict]:
-        """手写的冻结清单：（成员编号，关卡）-> 记录。member 写号码或 o<成员编号> 都认，要写成文字；有误的那条跳过，别的照用。"""
+        """手写的冻结清单：（成员编号，关卡）-> 记录。member 写 o<成员编号>；有误的那条跳过，别的照用。"""
         try:
             entries = json.loads(self.frozen_file.read_text("utf-8"))
             if not isinstance(entries, list):
@@ -276,8 +269,7 @@ class EchoStore:
         valid = [entry for entry in entries if _valid_entry(entry)]
         if bad := len(entries) - len(valid):
             _log_once("frozen", f"War Echoes: {bad} of {len(entries)} entries in frozen.json ignored", warning=True)
-        return {(owner, entry["stage"]): entry["record"] for entry in valid
-                if (owner := marked(entry["member"])) is not None}
+        return {(lists.marked(entry["member"]), entry["stage"]): entry["record"] for entry in valid}
 
     def _frozen_for(self, owner: int) -> dict[str, dict]:
         """文件变化时才重新校验并建索引，返回独立副本以免个人更新改到缓存。"""
@@ -303,9 +295,8 @@ class EchoStore:
 
     def set_optout(self, owner: int, out: bool) -> None:
         """退出或重新加入统计。"""
-        change = on_list if out else off_list
         with self._publish:
-            write_json(self.optout_file, sorted(change(self._marks(), owner)))
+            lists.change(self.optout_file, owner, out)
         if out:
             self.forget({owner})
 
@@ -382,7 +373,7 @@ class EchoStore:
         build_members = built["members"] if builds is not None else None
         async with get_session() as session:
             owners = await _with_accounts(session)
-            numbers = await _all_numbers(session) if gated else {}
+            openids = await _all_openids(session) if gated else {}
             away = await paused_owners(session)
         old_clears = clears and data.get("schema", ECHO_SCHEMA) != ECHO_SCHEMA
         if old_clears or (builds is not None and not builds.current(built)):
@@ -404,7 +395,7 @@ class EchoStore:
                     skip = None
                     if gated and owner not in away and owner not in optout:
                         skip = await _skip(session, owner, _last_read(owner, data, build_members, roles.default),
-                                           roles.usable_ids(), numbers.get(owner, []))
+                                           roles.usable_ids(), openids.get(owner, []))
                     if skip is not None:
                         stats[skip] += 1
                     elif await self._member(session, owner, data, stats, optout, build_members, clears,
@@ -564,12 +555,12 @@ async def _with_accounts(session: AsyncSession) -> list[int]:
     return list(await session.scalars(select(SkUser.owner_id).distinct().order_by(SkUser.owner_id)))
 
 
-async def _all_numbers(session: AsyncSession) -> dict[int, list[str]]:
-    """成员编号 -> 他的号码：定活跃档要看他发过的指令，那是按号码记的。一次读全，不必每个人查一遍。"""
-    numbers: dict[int, list[str]] = {}
-    for owner, number in await session.execute(select(Bind.bind_id, Bind.platform_id)):
-        numbers.setdefault(owner, []).append(str(number))
-    return numbers
+async def _all_openids(session: AsyncSession) -> dict[int, list[str]]:
+    """成员编号 -> 他的每个 QQ：定活跃档要看他发过的指令，那是按 openid 记的。一次读全，不必每个人查一遍。"""
+    openids: dict[int, list[str]] = {}
+    for openid, owner in (await members_by_openid(session)).items():
+        openids.setdefault(owner, []).append(openid)
+    return openids
 
 
 def _drop_unbound(members: dict[int, dict], bound: set[int], stats: Counter) -> None:
@@ -594,11 +585,11 @@ def _last_read(owner: int, data: dict, build_members: dict | None, default: _Rol
 
 
 async def _skip(
-    session: AsyncSession, owner: int, last_read: float | None, roles: list[int], numbers: list[str],
+    session: AsyncSession, owner: int, last_read: float | None, roles: list[int], openids: list[str],
 ) -> str | None:
     """活跃档：这一晚不读这个人时返回原因（idle：上次读过之后没在线过；not_due：还没轮到），照读时为 None。定不了时照读。"""
     try:
-        verdict = await activity.stored_verdict(session, "endfield", owner, last_read, roles=roles, numbers=numbers)
+        verdict = await activity.stored_verdict(session, "endfield", owner, last_read, roles=roles, openids=openids)
     except Exception as e:
         logger.warning(f"War Echoes: activity tier unknown, read anyway ({type(e).__name__})")
         return None
@@ -720,9 +711,10 @@ def _record(best: dict, plus: bool = False) -> dict:
 
 
 def _valid_entry(entry: object) -> bool:
-    """冻结清单的一条：谁、哪一关都写成文字，记录能用。"""
-    return isinstance(entry, dict) and _valid_record(entry.get("record")) and all(
-        isinstance(entry.get(key), str) and entry[key].strip() for key in ("member", "stage"))
+    """冻结清单的一条：是哪个成员，哪一关，记录能用。"""
+    if not isinstance(entry, dict) or not isinstance(entry.get("stage"), str) or not entry["stage"].strip():
+        return False
+    return lists.marked(entry.get("member")) is not None and _valid_record(entry.get("record"))
 
 
 def _valid_record(record: object) -> bool:

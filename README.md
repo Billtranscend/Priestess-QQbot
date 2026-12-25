@@ -82,6 +82,7 @@ A QQ group bot for Arknights: Endfield and Arknights players. It talks to the QQ
 |---|---|
 | 第一次部署、每项配置的意思 | [部署](docs/deploy-official.md) |
 | 更新、备份，每天自动做什么，存了什么 | [运行和维护](docs/operation.md) |
+| 从 `with-numbers` 标签以前的版本更新 | [从旧版本更新](docs/operation.md#从旧版本更新)，要先在那一版上启动一次 |
 | 推送 B 站动态 | 现在的版本没有，要用的话看 [这里](docs/deploy-official.md#推送-b-站动态) |
 | 改代码、了解结构 | [开发说明](docs/development.md) |
 | 从 NapCat 版换过来 | [从 NapCat 版迁移](docs/migrate-to-official.md)。NapCat 版登录的是普通 QQ 号，停在旧仓库 [Priestess-bot](https://github.com/Billtranscend/Priestess-bot/tree/napcat-final) 的 `napcat-final` 标签，不再更新 |

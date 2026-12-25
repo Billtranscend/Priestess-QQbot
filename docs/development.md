@@ -63,7 +63,8 @@ priestess/                     机器人自己的底子
   qq/                          和平台打交道：接口（api.py），长连接（gateway.py），读事件和消息（events.py、inbox.py），
                                发消息（content.py、outbox.py），见过的人和群（people.py），群里让不让主动发言（switch.py）
 plugins/
-  members/                     成员：每个人一个编号，记着他在平台上的 OpenID；两张数据表（model.py）和建表的迁移
+  members/                     成员：每个人一个编号，记着他在平台上的 OpenID；两张数据表（model.py）和迁移，
+                               退出榜单的名单怎么写（lists.py），更早的版本按号码记的东西第一次启动时收拾掉（last_numbers.py）
   group_check.py               每天查一遍各群的群名，清掉已解散的群；/群检查
   bans/                        /封禁
   command_words.py             指令后面写了什么：选哪个角色、问的是谁

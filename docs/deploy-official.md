@@ -278,7 +278,7 @@ SQLALCHEMY_ENGINE_OPTIONS='{"pool_size": 20, "max_overflow": 60}'
 **收不到活动通知、资料库更新通知。** 群主要在群的机器人设置里打开「机器人主动在群聊内发言」。
 
 **管理指令没有反应。** `SUPERUSERS` 里要填你的 OpenID，不是 QQ 号。填错了的，启动时日志里有一行
-`… of the SUPERUSERS are neither an openid nor the number of somebody I know`。先改回 `[]`，重启，再照部署步骤第 6 步填。
+`SUPERUSERS: … entries are no OpenID`。先改回 `[]`，重启，再照部署步骤第 6 步填。
 
 **日志里一直没有出现 `Connected to the platform`。** 看日志里有没有下面这几句：
 

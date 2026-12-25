@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
 from plugins.shared import prepare_text
@@ -30,10 +30,8 @@ def prepare(path: Path, data: dict) -> Path:
     return prepare_text(path, lines())
 
 
-def read(path: Path, key: Callable[[str], int | str] = int) -> dict:
-    """读这样的文件；不是一行一个成员的（以前写的、手改过的）整份解析。读不了时抛 OSError 或 ValueError。
-
-    JSON 的键只能是文字，key 把它换回来：成员编号是整数，旧文件里的号码照样是文字（str）。"""
+def read(path: Path) -> dict:
+    """读这样的文件；不是一行一个成员的（以前写的、手改过的）整份解析。读不了时抛 OSError 或 ValueError。"""
     with path.open(encoding="utf-8", newline="\n") as file:
         if (head := file.readline().removesuffix("\n")).endswith('"members": {'):
             data = json.loads(head + CLOSED)
@@ -42,11 +40,12 @@ def read(path: Path, key: Callable[[str], int | str] = int) -> dict:
                     if line == CLOSED:
                         return data
                     member = json.loads("{" + line.removesuffix("\n").removesuffix(",") + "}")
-                    data["members"].update(_keyed(member, key))
+                    data["members"].update(_by_id(member))
         file.seek(0)
         data = json.loads(file.read())
-        return data | {"members": _keyed(data.get("members") or {}, key)}
+        return data | {"members": _by_id(data.get("members") or {})}
 
 
-def _keyed(members: dict[str, dict], key: Callable[[str], int | str]) -> dict[int | str, dict]:
-    return {key(text): member for text, member in members.items()}
+def _by_id(members: dict[str, dict]) -> dict[int, dict]:
+    """JSON 的键只能是文字：换回成员编号。"""
+    return {int(text): member for text, member in members.items()}

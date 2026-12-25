@@ -20,24 +20,19 @@ if TYPE_CHECKING:
 
 SELF = "@self"  # 群成员里我自己的那一行，记着我在那个群的身份
 
-# 表不能改样子：退回上一个版本时，它还要打得开同一个文件。uid、gid 是早先发的编号，只有 person_of、group_of 看；linked 说它是不是
-# 真的 QQ 号、群号，没有用了；active 和 unlisted 也只是还占着位置：离开的群删掉记录，记着的都是我在的。
-_SCHEMA = """
+# 改这里的表，已有的文件不会跟着变：要另外换成新的样子
+SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     openid TEXT PRIMARY KEY,
-    uid INTEGER NOT NULL UNIQUE,
-    linked INTEGER NOT NULL DEFAULT 0,
     nickname TEXT NOT NULL DEFAULT '',
     friend INTEGER NOT NULL DEFAULT 0,
     updated_at REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS groups (
     openid TEXT PRIMARY KEY,
-    gid INTEGER NOT NULL UNIQUE,
-    linked INTEGER NOT NULL DEFAULT 0,
     name TEXT NOT NULL DEFAULT '',
-    active INTEGER NOT NULL DEFAULT 1,
-    updated_at REAL NOT NULL DEFAULT 0
+    updated_at REAL NOT NULL DEFAULT 0,
+    muted_at REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -58,16 +53,9 @@ CREATE TABLE IF NOT EXISTS departed (
     left_at REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (group_openid, openid)
 );
-CREATE TABLE IF NOT EXISTS unlisted (
-    group_openid TEXT NOT NULL,
-    openid TEXT NOT NULL,
-    since REAL NOT NULL,
-    PRIMARY KEY (group_openid, openid)
-);
 CREATE INDEX IF NOT EXISTS members_by_openid ON members (openid);
 """
 
-FIRST = {"uid": 10_000_000_000, "gid": 10_000_000_000}  # 桥接编的都在这以下
 GONE = "{file} is missing or empty, but it was in use before. Not starting: restore it from a backup; delete {used} only to start over"
 
 # 两条规矩，几处查询共用（members 写作 m，users 写作 u）：没有退群记录的，还在那个群里；称呼一个人，先用他在群里的名片
@@ -101,7 +89,7 @@ class People:
 
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        used = path.with_name(f"{path.name}.used")  # 用过的记号：库没了的话，谁还在哪个群就都不知道了，大家都会像是走了
+        used = path.with_name(f"{path.name}.used")  # 用过的记号：库没了的话，我在哪些群、谁在群里、谁是好友就都不知道了
         if used.exists() and not (path.is_file() and path.stat().st_size):
             raise RuntimeError(GONE.format(file=path.name, used=used.name))
         self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
@@ -109,11 +97,7 @@ class People:
         if used.exists() and not self._db.execute("SELECT 1 FROM sqlite_master WHERE name = 'users'").fetchone():
             raise RuntimeError(GONE.format(file=path.name, used=used.name))  # 机器人没停就复制的，表还在旁边的 -wal 里
         self._db.execute("PRAGMA journal_mode=WAL")
-        self._db.executescript(_SCHEMA)
-        if "muted_at" not in {row["name"] for row in self._db.execute("PRAGMA table_info(groups)")}:
-            self._db.execute("ALTER TABLE groups ADD COLUMN muted_at REAL NOT NULL DEFAULT 0")
-        # 很早的版本把离开的群标成停用，记录留着。重新算上，每天查群时平台说没有了再清
-        self._db.execute("UPDATE groups SET active = 1 WHERE active = 0")
+        self._db.executescript(SCHEMA)
         used.touch()
 
     def close(self) -> None:
@@ -139,32 +123,14 @@ class People:
         self._db.execute("INSERT INTO meta (key, value) VALUES (?, ?) "
                          "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
 
-    def drop_meta(self, key: str) -> None:
-        self._db.execute("DELETE FROM meta WHERE key = ?", (key,))
-
-    # ── 新的人和群 ───────────────────────────────────────────────
-
-    def _add(self, table: str, number: str, **values: Any) -> None:
-        """新的人、新的群只在这里写进表，别处只改已有的行。
-
-        两张表各有一列旧编号（number 是列名：uid、gid），这里没有用，可是不能空、不能重，表又不能改样子，所以照样填上。
-        """
-        values |= {number: self._number(table, number), "updated_at": time.time()}
-        marks = ", ".join("?" * len(values))
-        self._db.execute(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({marks})", tuple(values.values()))
-
-    def _number(self, table: str, column: str) -> int:
-        """新的一行填什么编号：不空、不重，也不是哪个号码从前给过谁的，绑定表和封禁名单里可能还写着那一个。"""
-        largest = self._db.execute(f"SELECT MAX({column}) FROM {table}").fetchone()[0]
-        return max(largest or 0, FIRST[column]) + 1
-
     # ── 人 ─────────────────────────────────────────────────────
 
     def touch_person(self, person: str, name: str | None = None, friend: bool = False) -> None:
         """见到一个人：头一回就记下，之后有新名字、成了好友才写。friend 为假只是不知道，不会把好友改回去（见 unfriend）。"""
         row = self._db.execute("SELECT nickname, friend FROM users WHERE openid = ?", (person,)).fetchone()
         if row is None:
-            self._add("users", "uid", openid=person, nickname=name or "", friend=int(friend))
+            self._db.execute("INSERT INTO users (openid, nickname, friend, updated_at) VALUES (?, ?, ?, ?)",
+                             (person, name or "", int(friend), time.time()))
         elif friend and not row["friend"]:
             self._db.execute("UPDATE users SET nickname = ?, friend = 1, updated_at = ? WHERE openid = ?",
                              (name or row["nickname"], time.time(), person))
@@ -207,28 +173,12 @@ class People:
             "UNION SELECT openid FROM members WHERE nickname = :name AND openid != :me", {"name": name, "me": SELF})
         return {person for (person,) in rows}
 
-    def person_of(self, number: int | str) -> str | None:
-        """早先按号码记的东西（封禁名单、绑定表里的旧行）里，这个号码是谁；不认识的、写错了不是号码的是 None。"""
-        return self._numbered("SELECT openid FROM users WHERE uid = ?", number)
-
-    def _numbered(self, query: str, number: int | str) -> str | None:
-        try:
-            value = int(number)
-        except ValueError:
-            return None
-        row = self._db.execute(query, (value,)).fetchone() if value < 2 ** 63 else None  # 再大的查不了，也不是谁的
-        return row["openid"] if row else None
-
     # ── 群 ─────────────────────────────────────────────────────
-
-    def group_of(self, number: int | str) -> str | None:
-        """早先按群号记的东西里，这个号码是哪个群；我不在的是 None。"""
-        return self._numbered("SELECT openid FROM groups WHERE gid = ?", number)
 
     def touch_group(self, group: str) -> None:
         """在一个群里见到了什么：头一回就记下。"""
         if self._db.execute("SELECT 1 FROM groups WHERE openid = ?", (group,)).fetchone() is None:
-            self._add("groups", "gid", openid=group)
+            self._db.execute("INSERT INTO groups (openid, updated_at) VALUES (?, ?)", (group, time.time()))
 
     def note_group(self, group: str, *, name: str) -> None:
         """记下向平台查到的群名；没变就不写。"""
@@ -272,12 +222,8 @@ class People:
             "(SELECT left_at FROM departed WHERE group_openid = :group AND openid = users.openid), :now)) "
             "WHERE openid IN (SELECT openid FROM members WHERE group_openid = :group "
             "UNION SELECT openid FROM departed WHERE group_openid = :group)", {"group": group, "now": time.time()})
-        for table in ("members", "departed", "unlisted"):
+        for table in ("members", "departed"):
             self._db.execute(f"DELETE FROM {table} WHERE group_openid = ?", (group,))
-        for kept in ("group_gone_once", "members_read", "members_tried"):
-            self.drop_meta(f"{kept}:{group}")
-        if self._db.execute("SELECT 1 FROM sqlite_master WHERE name = 'roster'").fetchone():  # 很早以前按群号存的名单，旧库里还留着
-            self._db.execute("DELETE FROM roster WHERE gid = (SELECT gid FROM groups WHERE openid = ?)", (group,))
         self._db.execute("DELETE FROM groups WHERE openid = ?", (group,))
 
     # ── 群里见过的人 ───────────────────────────────────────────────

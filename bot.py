@@ -7,7 +7,7 @@ from priestess import app
 
 # 按这个次序加载，启动时的准备也按这个次序做
 PLUGINS = [
-    "plugins.members",  # 最先：它启动时给按号码记人的旧文件补上成员编号，别的才能开始读
+    "plugins.members",  # 最先：换上新版本后第一次启动，它把旧文件收拾好，别的才能开始读
     "plugins.group_check",
     "plugins.browser",
     "plugins.skland",

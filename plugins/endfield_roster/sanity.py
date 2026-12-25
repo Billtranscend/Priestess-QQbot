@@ -1,6 +1,7 @@
 """一位干员的养成材料折合多少理智：练到现在的，和离练满还差的。价钱在 plugins/endfield_wiki/costs.py。
 
-是材料按刷本算的价钱，不是真花掉的理智：白送的也在内，名片上看不出来。基质、装备和刷不到的存续的痕迹没有价钱，不算。
+是材料按刷本算的价钱，不是真花掉的理智：白送的也在内，名片上看不出来。基质看蚀刻到几级，按平均要喂几个算，
+掉下来就带着的等级也照价算。装备和刷不到的存续的痕迹没有价钱，不算。
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from dataclasses import dataclass
 from plugins.endfield_wiki.data import STAT_LEVEL as MAX_LEVEL
 from plugins.skland.schemas.ef_training import TrainedOperator
 
-KINDS = ("技能", "武器", "等级", "突破", "天赋")
+KINDS = ("技能", "武器", "基质", "等级", "突破", "天赋")
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,11 +37,20 @@ def _talents(nodes: Iterable[str], costs: dict[str, float]) -> float:
     return sum(lines.values())
 
 
-def worth(char: TrainedOperator, costs: dict) -> Worth:
+def _lines(costs: list[list[float]], count: int) -> list[list[float]]:
+    """武器用得上的那几个词条；两个技能的低星武器没有中间那个。"""
+    return [costs[0], costs[-1]] if count == 2 else costs
+
+
+def worth(char: TrainedOperator, costs: dict, etched: Sequence[int]) -> Worth:
+    """etched 是基质对得上武器的几个词条各几级，对不上的是 0。"""
     data, talent, weapon = char.charData, char.talent, char.weapon
+    etching = _lines(costs["etching"], len(etched))
+    flawless = weapon.gem is not None and weapon.gem.flawless
     spent = (
         sum(_at(costs["skill"], skill.level) for skill in char.userSkills.values()),
         _at(costs["weapon"], weapon.level) + _at(costs["weapon_break"], weapon.breakthroughLevel + 1),
+        sum(map(_at, etching, etched)) if flawless else 0.0,
         _at(costs["level"], char.level),
         costs["break"].get(talent.latestBreakNode, 0.0),
         _talents((*talent.attrNodes, *talent.latestPassiveSkillNodes), costs["talents"]),
@@ -48,6 +58,7 @@ def worth(char: TrainedOperator, costs: dict) -> Worth:
     full = (
         len(data.skills) * costs["skill"][-1],
         _at(costs["weapon"], MAX_LEVEL) + costs["weapon_break"][-1],
+        sum(steps[-1] for steps in etching),
         _at(costs["level"], MAX_LEVEL),
         max(costs["break"].values()),
         _talents((node.id for node in (*data.abilityTalents, *data.combatTalents)), costs["talents"]),

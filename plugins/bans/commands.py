@@ -14,7 +14,8 @@ from priestess.database import get_session
 
 from .erasing import erase_blocked
 
-BAN_USAGE = "用法：/封禁 @成员，或 /封禁 号码，或 /封禁 群名片（要和群名片一字不差）"
+BAN_USAGE = "用法：/封禁 @成员，或 /封禁 群名片（要和群名片一字不差）"
+TOO_MANY = "找到 {} 个号，太多了：请直接 @ 他"
 BAN_LIMIT = 10  # 一次最多列出这么多个人
 BAN_SECONDS = 120  # 等确认等多久；过了就当没发过
 BAN_EFFECT = "封禁后他们发什么我都不再理会，他们的森空岛账号谁也不能再绑定；绑定、角色、抽卡记录和榜单上的记录全部删除，不留备份。"
@@ -22,11 +23,8 @@ FOUND = "找到 {} 个号：\n{}\n回复“确认”全部封禁；只封其中�
 
 
 def ban_targets(asked: Asked) -> set[str]:
-    """@ 到的，和写出号码的；写的不是号码时，是昵称或群名片正好是这几个字的。"""
-    people, words = {person.id for person in asked.mentions}, asked.text.split()
-    if words and all(word.isdigit() for word in words):
-        return people | {found for word in words if (found := bot.people.person_of(word))}
-    return people | bot.people.named(asked.text)
+    """@ 到的，和昵称或群名片正好是后面这几个字的。"""
+    return {person.id for person in asked.mentions} | bot.people.named(asked.text)
 
 
 def ban_choice(reply: str, count: int) -> list[int]:
@@ -41,7 +39,7 @@ def ban_choice(reply: str, count: int) -> list[int]:
 
 
 async def _ban_lines(people: list[str]) -> list[str]:
-    """每个人一行：名字和他绑着什么（不写号码）。"""
+    """每个人一行：名字和他绑着什么。"""
     async with get_session() as session:
         binds = select(Bind.platform_id, Bind.bind_id).where(Bind.platform == OPENID, Bind.platform_id.in_(people))
         owner_of = dict((await session.execute(binds)).tuples().all())
@@ -88,7 +86,7 @@ async def ban(asked: Asked) -> None:
     if not found:
         await finish("没找到要封的号（超级用户、机器人自己和已经封禁的号不算）")
     if len(found) > BAN_LIMIT:
-        await finish(f"找到 {len(found)} 个号，太多了：请 @ 他，或者直接写号码")
+        await finish(TOO_MANY.format(len(found)))
     question = FOUND.format(len(found), "\n".join(await _ban_lines(found)))
     reply = await ask(question, lambda said: True, seconds=BAN_SECONDS, late="")
     if reply is None:

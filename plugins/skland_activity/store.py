@@ -2,7 +2,7 @@
 
 - roles：每个角色第一次、最近一次读到状态的时间和最后在线时间（角色按 skland_characters 的 id）；
 - sanity：角色哪天最后在线时理智不到一半（这一天按最后在线的时间算，不按读的时间）；
-- commands：谁哪天发过哪款游戏的指令（number 一列写他的 openid，早先的是号码）。
+- commands：谁（openid）哪天发过哪款游戏的指令。
 理智和指令只留 KEEP_DAYS 天；不再绑定的角色每天删一次。不存令牌、昵称和游戏 id。
 """
 
@@ -21,7 +21,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS roles (role INTEGER PRIMARY KEY, game TEXT NOT NULL, first_read REAL NOT NULL,
                                   read_at REAL, last_online INTEGER) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sanity (role INTEGER NOT NULL, day TEXT NOT NULL, spent INTEGER NOT NULL, PRIMARY KEY (role, day)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS commands (number TEXT NOT NULL, game TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY (number, game, day)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS commands (person TEXT NOT NULL, game TEXT NOT NULL, day TEXT NOT NULL,
+                                     PRIMARY KEY (person, game, day)) WITHOUT ROWID;
 """
 
 
@@ -59,8 +60,9 @@ class Store:
         with self._connect() as db:
             db.execute("INSERT OR IGNORE INTO commands VALUES (?, ?, ?)", (person, game, day_of(now).isoformat()))
 
-    def member(self, game: str, roles: list[int], numbers: list[str], now: float, fresh: dict[int, Status | None] | None = None) -> Member:
-        """一个成员（roles 是他这款游戏的角色，numbers 是他的 openid 和号码）定档用的数据。
+    def member(self, game: str, roles: list[int], openids: list[str], now: float,
+               fresh: dict[int, Status | None] | None = None) -> Member:
+        """一个成员（roles 是他这款游戏的角色，openids 是他的每个 QQ）定档用的数据。
 
         fresh 是这一晚刚读到的状态（每个角色一项，没读到为 None）；不给时用存着的、FRESH 以内读到的。
         有角色这一晚没有状态时 last_online 为 None：当作在线过。"""
@@ -69,9 +71,9 @@ class Store:
         marks = ",".join("?" * len(roles))
         rows = db.execute(f"SELECT role, first_read, read_at, last_online FROM roles WHERE role IN ({marks})", roles).fetchall() if roles else []
         spent = db.execute(f"SELECT DISTINCT day FROM sanity WHERE role IN ({marks}) AND spent = 1 AND day >= ?", (*roles, since)).fetchall() if roles else []
-        numbers_marks = ",".join("?" * len(numbers))
-        used = db.execute(f"SELECT DISTINCT day FROM commands WHERE game = ? AND number IN ({numbers_marks}) AND day >= ?",
-                          (game, *numbers, since)).fetchall() if numbers else []
+        his = ",".join("?" * len(openids))
+        used = db.execute(f"SELECT DISTINCT day FROM commands WHERE game = ? AND person IN ({his}) AND day >= ?",
+                          (game, *openids, since)).fetchall() if openids else []
         if fresh is None:
             known = {role: last for role, _, read_at, last in rows if read_at is not None and now - read_at <= FRESH and last is not None}
             latest = [known.get(role) for role in roles]

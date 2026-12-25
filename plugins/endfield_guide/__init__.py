@@ -53,7 +53,6 @@ from .echoes import EchoStore, partners, speed_ranking, usage_rates
 
 DATA_DIR = data_dir("endfield_guide")
 DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-# 两份 member_ 开头的按成员编号记，启动时由旧版本按号码记的 echoes.json、builds.json 换来（plugins/members/keys.py）
 echo_store = EchoStore(DATA_DIR / "member_echoes.json", DATA_DIR / "optout.json")
 build_store = BuildStore(DATA_DIR / "member_builds.json")  # endfield_wiki 读取，用于其卡片上的配装统计
 
@@ -569,7 +568,7 @@ async def collect_now() -> None:
 # ── 竞速榜和干员统计 ───────────────────────────────────────────────────
 
 
-NAMELESS = "群友"  # 不知道名字的成员：绝不显示号码（可能是占位编号，也可能是真 QQ 号）
+NAMELESS = "群友"  # 不知道名字的成员：绝不拿他的 openid 当名字显示
 
 
 async def _member_pool(asked: Asked) -> tuple[set[int], dict[int, str], int | None]:

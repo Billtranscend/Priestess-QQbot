@@ -9,7 +9,7 @@
 并标注“本群”；其他人用游戏角色名显示，这样 QQ 名字不会从一个群流到另一个群。
 
 退出按游戏分开：/zmd欧非榜 退出 只退终末地的榜，/mrfz欧非榜 退出 只退明日方舟的，/欧非榜 退出 两款都退
-（加入同理）。每款游戏一份名单，怎么写一个人见 plugins/members。
+（加入同理）。每款游戏一份名单（plugins/members/lists.py）。
 
 每款游戏的统计规则见 endfield.py 和 arknights.py，排名和在指令之间保存的数字见 ranking.py，图见 pictures.py。
 """
@@ -17,13 +17,11 @@
 from __future__ import annotations
 
 import asyncio
-import json
 
 from sqlalchemy import select
 
 from plugins import ef_theme
-from plugins.members import marked, member_id, members_by_openid, names_here, off_list, on_list, owner_id_of
-from plugins.shared import write_json
+from plugins.members import lists, member_id, members_by_openid, names_here, owner_id_of
 from plugins.skland.model import Character, CharacterDefault
 from priestess import Asked, command, finish, logger, send_buttons
 from priestess.app import in_background, on_start, scheduler
@@ -81,18 +79,6 @@ ARKNIGHTS = Game(
 GAMES = (ENDFIELD, ARKNIGHTS)
 
 
-def _load_optout(game: Game = ENDFIELD) -> set[str]:
-    """退出了这款游戏欧非榜的号码和人；不指明游戏时是终末地的（skland_bind_sign 绑定后的报告这样问）。"""
-    # 文件不存在说明没人选择退出；文件读不了时，绝不能悄悄把人重新列上榜。
-    if not game.optout.exists():
-        return set()
-    return {str(one) for one in json.loads(game.optout.read_text("utf-8"))}
-
-
-def _save_optout(game: Game, marks: set[str]) -> None:
-    write_json(game.optout, sorted(marks))
-
-
 @scheduler.scheduled_job("cron", hour=1, minute=15, timezone="Asia/Shanghai", id="skland_gacha_rank_recount", misfire_grace_time=3600)
 async def _recount() -> None:
     """每晚把所有人重算一次：什么算 UP 取决于卡池表，而卡池表随游戏更新变化。"""
@@ -141,8 +127,8 @@ async def _collect(game: Game, asked: Asked) -> tuple[list, int | None]:
             .where(CharacterDefault.app_code == game.app_code)
         )
         roles = {owner: game.role_name(name or "") for owner, name in roles}
-    left = {marked(one) for one in _load_optout(game)}
-    return entries_of(stats, {*members.values()}, names_here(asked, members), roles, left, game.entry), asker
+    here = names_here(asked, members)
+    return entries_of(stats, {*members.values()}, here, roles, lists.read(game.optout), game.entry), asker
 
 
 # ---------------------------------------------------------------- 指令
@@ -169,9 +155,9 @@ async def _opt(asked: Asked, *games: Game) -> None:
     """后面写着 退出 / 加入 时，退出或重新加入这几款游戏的欧非榜。"""
     if asked.text not in (LEAVE, COME_BACK):
         return
-    owner, change = await member_id(asked.sender.id), on_list if asked.text == LEAVE else off_list
+    owner = await member_id(asked.sender.id)
     for game in games:
-        _save_optout(game, change(_load_optout(game), owner))
+        lists.change(game.optout, owner, asked.text == LEAVE)
     which = "和".join(game.name for game in games) + ("的" if len(games) > 1 else "")
     await finish((LEFT if asked.text == LEAVE else BACK).format(which))
 

@@ -34,7 +34,7 @@ PLAYER_INFO_URL = f"{login_check.BASE}/game/player/info"  # 明日方舟：statu
 EF_CARD_URL = "https://zonai.skland.com/web/v1/game/endfield/card/detail"  # 终末地：base.lastLoginTime
 
 candidates: list[tuple[int, int, str | None]] = []  # 这次运行按 14 天规则该清的（账号, 所有者, 森空岛用户 id）：所有账号查完再一起处理
-superusers: set[int] = set()  # 绑着超级用户号码的所有者：不按 14 天规则清（和按离开解绑一样免）
+superusers: set[int] = set()  # 超级用户自己是哪几个成员：不按 14 天规则清（和按离开解绑一样免）
 
 
 def login_of(app_code: str, payload: dict) -> int | None:

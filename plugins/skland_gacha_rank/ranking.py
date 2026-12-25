@@ -100,7 +100,7 @@ def luck_text(value: float) -> str:
 
 
 def entries_of(stats: dict[int, Any], known: Collection[int], here: dict[int, str], roles: dict[int, str],
-               left: Collection[int | None], entry: type) -> list:
+               left: Collection[int], entry: type) -> list:
     """要排名的成员：有数字、现在还是成员、且没有选择退出的所有人。
 
     known：现在的全部成员（封禁的人马上就不是了，保存的数字要过一会儿才没有）；here：本群的成员 -> 他在群里的名字，
@@ -158,7 +158,7 @@ class Game:
     pools_key: Callable[[], str]  # 卡池表所认定的 UP 的指纹；还没加载时为空
     snapshot: Path
     version: int  # 计算方法变了就加一，这样之前保存的数字都不会再用
-    optout: Path  # 退出了这款游戏欧非榜的号码和人（o<成员 id>）
+    optout: Path  # 退出了这款游戏欧非榜的成员
     look: Look
     basis: str  # 图的页脚第一段：数据从哪来、怎么算
     log: str  # 日志里的名字
