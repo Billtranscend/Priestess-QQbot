@@ -1,6 +1,6 @@
 """/mrfz开盒 养成统计 的图：每个职业一层舱室，每位干员一扇门，练得越好门开得越大，练满的有镀层。
 
-下面是最接近练满的几位还差什么，和各星级练成了几个。写了筛选词时画选出来的干员，没写时画六星。
+上面是各星级练成了几个，下面是最接近练满的几位还差什么。写了筛选词时画选出来的干员，没写时画六星。
 """
 
 from __future__ import annotations
@@ -99,7 +99,7 @@ h3 small { margin-left: auto; font-size: 21px; font-weight: 400; color: var(--ak
 .op b { position: absolute; right: 13px; top: 6px; font: 700 30px/32px var(--ak-num); color: var(--ak-sub); }
 .op u { position: absolute; left: 0; bottom: 0; width: var(--w); height: 4px; background: var(--ak-blue); }
 
-table { width: 100%%; border-collapse: collapse; background: var(--ak-panel); border: 1px solid var(--ak-line); }
+table { width: 100%%; margin-top: 10px; border-collapse: collapse; background: var(--ak-panel); border: 1px solid var(--ak-line); }
 th { padding: 7px 6px 5px; font-size: 20px; font-weight: 400; color: var(--ak-sub); border-bottom: 1px solid var(--ak-line-2); }
 td { padding: 4px 6px; text-align: center; font: 700 28px/34px var(--ak-num); color: #fff; border-top: 1px solid var(--ak-line); }
 td i { font-style: normal; font-weight: 600; font-size: 19px; color: var(--ak-faint); }
@@ -237,7 +237,7 @@ def _rarities(trained: list[Training]) -> str:
     if not rows:
         return ""
     names = "".join(f"<th>{name}</th>" for name, _, _ in counted)
-    return f'<h3>各星级</h3><table><tr><th></th>{names}</tr>{"".join(rows)}</table>'
+    return f'<table><tr><th></th>{names}</tr>{"".join(rows)}</table>'
 
 
 def training_html(card: ArkCard, trained: list[Training], summary: str) -> str:
@@ -248,6 +248,6 @@ def training_html(card: ArkCard, trained: list[Training], summary: str) -> str:
     legend = FINISHED.format(finished) if finished else LEGEND
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{CSS}</style></head><body class="ak">'
-        f"{_head(card, summary)}<h3>{title}<b>{len(members)}</b><small>{legend}</small></h3>{_ship(members)}"
-        f'{_closest(members)}{_rarities(trained)}<p class="rule">{RULE}</p>{foot(time.time())}</body></html>'
+        f"{_head(card, summary)}{_rarities(trained)}<h3>{title}<b>{len(members)}</b><small>{legend}</small></h3>"
+        f'{_ship(members)}{_closest(members)}<p class="rule">{RULE}</p>{foot(time.time())}</body></html>'
     )
