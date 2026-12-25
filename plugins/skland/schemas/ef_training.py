@@ -31,6 +31,7 @@ class Talent(BaseModel):
 
     attrNodes: list[str] = []
     latestPassiveSkillNodes: list[str] = []  # 每个战斗天赋最高的一级，编号以 _级数 结尾；没点的以字母结尾
+    latestBreakNode: str = ""  # 最近一次突破或装备适配
 
 
 class RefinableData(EquipData):
@@ -59,6 +60,7 @@ class Gem(BaseModel):
 
 
 class EtchedWeapon(Weapon):
+    breakthroughLevel: int = 0
     skills: list[WeaponSkill] = []
     gem: Gem | None = None
 

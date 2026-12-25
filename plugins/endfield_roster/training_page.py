@@ -1,6 +1,6 @@
 """/zmd开盒 养成统计 的图：一位干员一枚六角徽章，六条边是六样，练到多少亮多少。
 
-最上面的大徽章是整个账号，旁边是几个总数；下面是全部干员按属性拼成的蜂巢，和最接近练满的几位还差什么。
+最上面的大徽章是整个账号，旁边是几个总数，底下的理智条是材料折合多少理智；再下面是全部干员按属性拼成的蜂巢，和最接近练满的几位还差什么。
 """
 
 from __future__ import annotations
@@ -13,15 +13,23 @@ from plugins.skland.schemas.ef_card import EndfieldCard
 
 from .page import ELEMENT_ICON, ICONS, _img, _page, _taken_at
 from .query import ELEMENTS
+from .sanity import KINDS
 from .training import Parts, Training, mean_parts, tally
 
 EDGES = ("等级", "技能", "天赋", "武器", "基质", "六星精锻")  # 从右上那条边起顺时针：右边三条是本体，左边三条是配装
 ELEMENT_COLOR = {"灼热": "#ff623d", "寒冷": "#21c6d0", "电磁": "#ffc000", "自然": "#9edc23", "物理": "#888888"}  # 和图标自带的底色一样
+KIND_COLOR = dict(zip(KINDS, ("#ffe100", "#ffb71c", "#f4f4f0", "#b9bab4", "#7f8178"), strict=True))
 CLOSEST = 12
 WORTH = 0.6  # 练到这么多才列出还差什么：刚开始练的样样都差，说不出重点
 ALL_DONE = "全部练满了"
 LEGEND = "边练到多少亮多少，六条都亮满就有镀层"
 RULE = "基质最高 663，潜能加的不算；精锻只算六星的，主、副能力以外的能力词条不算"
+SANITY = "折合理智"
+SANITY_LEFT = "全部练满还差"
+PRICE = "约 {:,.0f} 理智"
+PRICED = "材料按刷本算"
+BESIDES = "另差 "
+SANITY_RULE = f"{SANITY}：等级、技能、天赋和武器的材料都按刷本算，白送的也算；基质、装备和刷不到的存续的痕迹不算"
 
 WALL = 952  # 蜂巢的宽，两边各留 6
 PER_ROW = 8
@@ -44,6 +52,18 @@ CSS = """
 .sum small { font-size: 21px; line-height: 28px; color: var(--ef-sub); }
 .sum b { font: 700 42px/44px var(--ef-num); }
 .sum b i { font-style: normal; font-weight: 600; font-size: 27px; color: var(--ef-sub); }
+
+.sanity { margin-top: 9px; padding: 13px 20px 14px; background: var(--ef-dark); color: #c9c9c2; }
+.sanity p { display: flex; align-items: baseline; gap: 12px; font-size: 22px; line-height: 40px; }
+.sanity p b { font: 700 44px/40px var(--ef-num); color: var(--ef-yellow); }
+.sanity p span { margin-left: auto; }
+.sanity p span b { margin-left: 8px; font-size: 32px; color: #f4f4f0; }
+.sanity .bar { display: flex; gap: 4px; height: 26px; margin: 9px 0 8px; }
+.sanity .bar i { flex: 0 1 var(--w); background: var(--c); }
+.sanity .bar u { flex: 1 1 0; background: repeating-linear-gradient(-45deg, #3a3b40 0 6px, #2b2c30 6px 12px); }
+.sanity .kinds { display: flex; gap: 26px; font-size: 20px; line-height: 26px; white-space: nowrap; }
+.sanity .kinds i { display: inline-block; width: 14px; height: 14px; margin-right: 8px; background: var(--c); }
+.sanity .kinds b { margin-left: 6px; font: 600 22px/26px var(--ef-num); color: #f4f4f0; }
 
 .hive { position: relative; margin-top: 9px; background: var(--ef-dark); }
 .hx { position: absolute; width: %(hex).1fpx; height: %(tall).1fpx; }
@@ -77,12 +97,16 @@ CSS = """
   border-top: 3px solid var(--ef-ink); }
 .todo div { display: flex; align-items: center; gap: 12px; padding: 7px 12px; background: var(--ef-panel); }
 .todo .hx { position: relative; flex: none; width: 62px; height: 71.6px; }
-.todo p { font-size: 27px; line-height: 32px; font-weight: 900; }
+.todo section { flex: 1; min-width: 0; }
+.todo p { display: flex; align-items: baseline; font-size: 27px; line-height: 32px; font-weight: 900; }
 .todo p b { margin-left: 9px; font: 700 25px var(--ef-num); color: var(--ef-sub); }
+.todo p em { margin-left: auto; font: 700 23px/28px var(--ef-num); font-style: normal; color: #8a6a00; white-space: nowrap; }
 .todo small { display: block; font-size: 20px; line-height: 25px; }
 .todo small span { white-space: nowrap; }
+.todo small.more { color: var(--ef-sub); }
 .todo div:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .rule { margin-top: 9px; font-size: 20px; color: var(--ef-sub); }
+.rule + .rule { margin-top: 2px; }
 """ % {"hex": HEX, "tall": HEX * 2 / math.sqrt(3)}
 
 
@@ -167,6 +191,29 @@ def _sums(trained: list[Training]) -> str:
     return f'<div class="sum">{cells}</div>'
 
 
+def _amount(value: float) -> str:
+    return f"{value / 10000:.1f} 万" if value >= 10000 else f"{value:,.0f}"
+
+
+def _sanity(trained: list[Training]) -> str:
+    """理智条：练到现在的材料折合多少理智、各样占多少，全部练满还差多少。资料库里没有价钱时不画。"""
+    worths = [one.worth for one in trained if one.worth]
+    if not worths:
+        return ""
+    spent = dict(zip(KINDS, map(sum, zip(*(worth.spent for worth in worths))), strict=True))
+    left = sum(sum(worth.left) for worth in worths)
+    done = sum(spent.values())
+    bar = "".join(
+        f'<i style="--w:{value / (done + left):.2%};--c:{KIND_COLOR[kind]}"></i>' for kind, value in spent.items() if value)
+    kinds = "".join(
+        f'<span style="--c:{KIND_COLOR[kind]}"><i></i>{kind}<b>{_amount(value)}</b></span>' for kind, value in spent.items())
+    rest = f"<span>{SANITY_LEFT}<b>{_amount(left)}</b></span>" if left >= 1 else ""
+    return (
+        f'<div class="sanity"><p>{SANITY}<b>{_amount(done)}</b>{rest}</p>'
+        f'<div class="bar">{bar}{"<u></u>" if rest else ""}</div><div class="kinds">{kinds}</div></div>'
+    )
+
+
 def _kind(element: str, count: int, place: str) -> str:
     """一枚属性的徽章，写着有几位。"""
     icon = _img((ICONS / f"{ELEMENT_ICON[element]}.png").as_uri()) if element in ELEMENT_ICON else ""
@@ -196,23 +243,33 @@ def _hive(trained: list[Training]) -> str:
     return f'<div class="hive" style="height:{height:.0f}px">{"".join(drawn)}</div>'
 
 
+def _lacks(one: Training) -> str:
+    """一位干员还差什么：名字后面是材料折合多少理智，折合不出来的另起一行。"""
+    left = sum(one.worth.left) if one.worth else 0.0
+    price = f"<em>{PRICE.format(max(round(left, -2), 100))}</em>" if left >= 1 else ""
+    missing = f"<small>{lacking(one.missing)}</small>" if one.missing else ""
+    besides = f'<small class="more">{BESIDES}{lacking(one.besides)}</small>' if one.besides else ""
+    return (
+        f"<div>{_badge(one, 62, 6, name=False)}<section>"
+        f"<p>{escape(one.char.charData.name)}<b>{percent(one.total)}</b>{price}</p>{missing}{besides}</section></div>"
+    )
+
+
 def _todo(trained: list[Training], filtered: bool) -> str:
     """最接近练满的几位。写了筛选词就是要看这几位，练得再少也列。"""
-    unfinished = [one for one in trained if one.missing]
+    unfinished = [one for one in trained if not one.done]
     if near := [one for one in unfinished if filtered or one.total >= WORTH][:CLOSEST]:
-        rows = "".join(
-            f'<div>{_badge(one, 62, 6, name=False)}<section>'
-            f"<p>{escape(one.char.charData.name)}<b>{percent(one.total)}</b></p>"
-            f"<small>{lacking(one.missing)}</small></section></div>" for one in near)
-        title = LACKING if filtered else f"{NEARLY}<small>{LACKING}</small>"
-        return f'<h3>{title}</h3><div class="todo">{rows}</div>'
+        title, *said = filter(None, ("" if filtered else NEARLY, LACKING, PRICED if near[0].worth else ""))
+        return f'<h3>{title}<small>{"，".join(said)}</small></h3><div class="todo">{"".join(map(_lacks, near))}</div>'
     return f"<h3>干员<small>{ALL_DONE}</small></h3>" if trained and not unfinished else ""
 
 
 def training_html(card: EndfieldCard, trained: list[Training], summary: str) -> str:
     """trained 练得好的在前；summary 是筛选词，没筛时是空的。"""
+    sanity = _sanity(trained)
+    rules = "".join(f'<p class="rule">{rule}</p>' for rule in (RULE, SANITY_RULE if sanity else "") if rule)
     body = (
-        f'<style>{CSS}</style>{_head(card, summary)}<div class="top">{_whole(trained)}{_sums(trained)}</div>'
-        f'<h3>全部干员<small>{LEGEND}</small></h3>{_hive(trained)}{_todo(trained, bool(summary))}<p class="rule">{RULE}</p>'
+        f'<style>{CSS}</style>{_head(card, summary)}<div class="top">{_whole(trained)}{_sums(trained)}</div>{sanity}'
+        f'<h3>全部干员<small>{LEGEND}</small></h3>{_hive(trained)}{_todo(trained, bool(summary))}{rules}'
     )
     return _page(body, "", _taken_at(card))

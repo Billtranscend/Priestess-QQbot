@@ -1,4 +1,4 @@
-"""/zmd开盒 养成统计 的数字：一位干员练到哪了，整个账号练了多少。只数名片上有的，不估算。
+"""/zmd开盒 养成统计 的数字：一位干员练到哪了，整个账号练了多少。只数名片上有的，不估算；折合的理智见 sanity.py。
 
 一位干员看六样，每样是 0 到 1：
     本体    等级、技能、天赋
@@ -18,9 +18,12 @@ from plugins.open_box import average
 from plugins.skland.schemas.ef_training import EtchedWeapon, RefinableEquip, TrainedOperator
 
 from .query import rarity_of
+from .sanity import Worth, worth
 
 SLOTS = ("bodyEquip", "armEquip", "firstAccessory", "secondAccessory")
 MAX_SKILL = 12  # 10-12 级是专精一到三
+MASTERIES = {10: "专一", 11: "专二"}
+BEFORE_MASTERY = 9
 SKILLS = 4
 SKILL_NAMES = {"普通攻击": "普攻", "连携技": "连携", "终结技": "终结"}  # 其余照游戏里的叫法
 ETCHED = (6, 6, 3)  # 基质的词条最多蚀刻几级，照武器技能的先后；两个技能的低星武器没有中间那个
@@ -50,7 +53,9 @@ class Training:
     refining: bool  # 精锻算不算进练度
     refinable: int  # 穿着几件能精锻的装备
     refined: int  # 其中几件的有效词条都锻满了
-    missing: tuple[str, ...]  # 离练满还差什么，本体的在前；精锻不算的不提精锻
+    missing: tuple[str, ...]  # 离练满还差什么，本体的在前：要材料的，折合得出理智
+    besides: tuple[str, ...]  # 另外还差的基质和装备，折合不出理智；精锻不算的不提精锻
+    worth: Worth | None  # 材料折合多少理智；资料库里没有价钱时是 None
 
     @property
     def body(self) -> float:
@@ -68,6 +73,11 @@ class Training:
     def full(self) -> bool:
         """六样都满了，精锻也是，不管几星。"""
         return self.body >= 1 and min(self.parts.weapon, self.parts.essence, self.parts.gear) >= 1
+
+    @property
+    def done(self) -> bool:
+        """算进练度的都满了。"""
+        return not self.missing and not self.besides
 
 
 def _talents(char: TrainedOperator) -> tuple[int, int]:
@@ -98,20 +108,31 @@ def _refining(equip: RefinableEquip, own: frozenset[str]) -> tuple[int, int]:
     return sum(equip.enhance.get(n, 0) for n in useful), REFINED * len(useful)
 
 
-def _own_attributes() -> dict[str, frozenset[str]]:
+def _own_attributes(index: dict) -> dict[str, frozenset[str]]:
     """干员名 → 主、副能力。资料库还没准备好、或者没有这位干员时查不到，那就四项都算。"""
-    listed = ((wiki._index() or {}).get("operators") or {}).values()
+    listed = (index.get("operators") or {}).values()
     return {
         entry["name"]: frozenset(filter(None, (entry.get("main_attr"), entry.get("sub_attr"))))
         for entry in listed if entry["name"] not in ALL_ATTRIBUTES
     }
 
 
-def _train(char: TrainedOperator, own: frozenset[str]) -> Training:
+def _unmastered(skills: list[tuple[str, int]]) -> str:
+    """哪几个技能没专三。只差一两个时写明练到哪了，正好没开始专精的不用写。"""
+    left = [(SKILL_NAMES.get(name, name), level) for name, level in skills if level < MAX_SKILL]
+    if len(left) >= SKILLS:
+        return "技能都没专三"
+    said = [
+        name if len(left) > 2 or level == BEFORE_MASTERY else f"{name}（{MASTERIES.get(level, f'{level} 级')}）"
+        for name, level in left
+    ]
+    return f"{'、'.join(said)}没专三" if said else ""
+
+
+def _train(char: TrainedOperator, own: frozenset[str], costs: dict | None) -> Training:
     weapon, (lit, talents), (etched, etchable) = char.weapon, _talents(char), _etched(char.weapon)
     held = char.userSkills
     skills = [(skill.type.value, held[skill.id].level) for skill in char.charData.skills if skill.id in held]
-    left = [SKILL_NAMES.get(name, name) for name, level in skills if level < MAX_SKILL]
     worn = [equip for slot in SLOTS if (equip := getattr(char, slot))]
     gear = [_refining(equip, own) for equip in worn if equip.equipData.canEnhance]
     refining = rarity_of(char.charData.rarity.key) == REFINED_STARS
@@ -126,23 +147,27 @@ def _train(char: TrainedOperator, own: frozenset[str]) -> Training:
     )
     missing = (
         f"等级 {char.level}/{MAX_LEVEL}" if parts.level < 1 else "",
-        "" if not left else f"{'、'.join(left)}没专三" if len(left) < SKILLS else "技能都没专三",
+        _unmastered(skills),
         f"天赋 {lit}/{talents}" if parts.talents < 1 else "",
         f"武器 {weapon.level}/{MAX_LEVEL}" if parts.weapon < 1 else "",
-        "" if parts.essence >= 1 else f"基质 {_digits(etched)}/{_digits(etchable)}" if weapon.gem else "没装基质",
+    )
+    besides = (
+        "" if parts.essence >= 1 else f"基质 {_digits(etched)}/{_digits(etchable)}" if weapon.gem else "基质",
         f"金装 {len(gear)}/{len(SLOTS)}" if refining and len(gear) < len(SLOTS) else "",
         f"精锻 {done}/{possible}" if refining and done < possible else "",
     )
     return Training(
         char, parts, mastered=sum(level >= MAX_SKILL for _, level in skills), refining=refining, refinable=len(gear),
         refined=sum(times >= most for times, most in gear), missing=tuple(filter(None, missing)),
+        besides=tuple(filter(None, besides)), worth=worth(char, costs) if costs else None,
     )
 
 
 def rank(chars: Iterable[TrainedOperator]) -> list[Training]:
     """练得好的在前。"""
-    own = _own_attributes()
-    trained = [_train(char, own.get(char.charData.name, frozenset())) for char in chars]
+    index = wiki._index() or {}
+    own, costs = _own_attributes(index), index.get("training_costs")
+    trained = [_train(char, own.get(char.charData.name, frozenset()), costs) for char in chars]
     return sorted(trained, key=lambda one: (one.total, one.char.level), reverse=True)
 
 
@@ -163,5 +188,5 @@ def tally(trained: list[Training]) -> list[tuple[str, int, int]]:
         ("满级武器", sum(one.parts.weapon >= 1 for one in trained), count),
         ("满蚀刻基质", sum(one.parts.essence >= 1 for one in trained), count),
         ("六星满精锻装备", sum(one.refined for one in refining), sum(one.refinable for one in refining)),
-        ("全部练满", sum(not one.missing for one in trained), count),
+        ("全部练满", sum(one.done for one in trained), count),
     ]

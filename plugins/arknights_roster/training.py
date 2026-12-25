@@ -19,6 +19,7 @@ ELITE = 2
 MAX_SKILL = 7
 MASTERY = 3
 MODULE = 3
+LIMITED = "（特限不算）"  # 开了特限模组、普通的还没满：不写明的话像是没读到
 TRUST = 200
 MASTERED_SKILLS = 2  # 专精看练得最好的几个技能
 CLOSEST = 12  # 列出几位还没练满的
@@ -55,7 +56,7 @@ class Training:
 
 
 def _ordinary(type_icon: str) -> bool:
-    """普通的模组，图标是 xxx-x、-y、-d。干员证章和只在集成战略这类模式里起作用的特限证章不算。"""
+    """普通的模组，图标是 xxx-x、-y、-d。干员证章和只在集成战略这类模式里起作用的特限模组不算。"""
     return type_icon.casefold().endswith(("-x", "-y", "-d"))
 
 
@@ -67,13 +68,14 @@ def _train(card: OperatorCard) -> Training:
     raised = [module.level for module in card.modules if _ordinary(module.type_icon)]
     modules = max(len(raised), sum(_ordinary(module.type_icon) for module in card.entry.modules))
     module = max(raised, default=0)
+    limited = "" if len(raised) == len(card.modules) else LIMITED
     level = (sum(caps[:phase]) + character.level) / sum(caps)
     skill = character.mainSkillLvl / MAX_SKILL if character.skills else None
     missing = (
         f"精英{phase} {character.level}/{caps[phase]}" if level < 1 else "",
         f"技能 {character.mainSkillLvl}/{MAX_SKILL}" if skill is not None and skill < 1 else "",
         f"专三 {best.count(MASTERY)}/{len(best)}" if best and min(best) < MASTERY else "",
-        f"模组 {module}/{MODULE}" if modules and module < MODULE else "",
+        f"模组 {module}/{MODULE}{limited}" if modules and module < MODULE else "",
     )
     return Training(
         card, stars, level=level, skill=skill,

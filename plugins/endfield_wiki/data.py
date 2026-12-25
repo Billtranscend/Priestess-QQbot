@@ -34,6 +34,8 @@ from pydantic import BaseModel, Field
 
 from plugins.shared import write_json
 
+from .costs import build_costs
+
 DATA_BASE = "https://data.akedata.wiki"
 MANIFEST_URL = f"{DATA_BASE}/manifest.json"
 MAPS_URL = "https://www.akedata.wiki/public/CH/maps.json"
@@ -44,6 +46,7 @@ SAFE_PATH = re.compile(r"^(?:SpawnerConfig/\w[\w.-]*|BuffData)/\w[\w.-]*\.json$"
 IMAGE_BASE = f"{DATA_BASE}/public/images/assets/beyond/dynamicassets/gameplay/ui/sprites"
 USER_AGENT = "QQBot-EndfieldWiki/1.0 (non-commercial group bot; data from AKEData)"
 ESSENCE_TABLES = ("GemTable", "GemTagKeyToWeaponTable", "WorldEnergyPointGroupTable", "WorldEnergyPointTable")
+COST_TABLES = ("CharLevelUpTable", "ExpItemDataMap", "ShopGoodsTable", "WeaponBreakThroughTemplateTable", "WeaponExpItemTable")
 TABLES = (
     "I18nTextTable_CN",
     "RichTextStyleTable",
@@ -57,6 +60,7 @@ TABLES = (
     "WeaponBasicTable",
     "WeaponUpgradeTemplateTable",
     *ESSENCE_TABLES,
+    *COST_TABLES,
     "ItemTable",
     "EquipTable",
     "EquipSuitTable",
@@ -86,7 +90,7 @@ TABLES = (
     "ActivityWeeklyTaskTable",
     "ActivityWeeklyTaskMileStoneTable",
 )
-INDEX_SCHEMA = 33  # 索引结构变化时加一以强制重建（33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
+INDEX_SCHEMA = 34  # 索引结构变化时加一以强制重建（34：养成折合的理智；33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
 ENDMIN = "chr_9000_endmin"  # 管理员的公用条目，游戏现在的文字和数值在这里
 ENDMIN_BY_GENDER = ("chr_0002_endminm", "chr_0003_endminf")
 EXTRA_GOAL_FILES = ("GameplayConfig/SubGameInstanceDataTable.json", "GameplayConfig/ScriptTaskExtraInfoTable.json")
@@ -133,8 +137,8 @@ async def download_tables(client: httpx.AsyncClient, table_path: str, target: Pa
             response.raise_for_status()
             (target / f"{name}.json").write_bytes(response.content)
         except (httpx.HTTPError, OSError):
-            # 缺少基质表只影响基质查询，由建索引时统一告警。
-            if name not in ESSENCE_TABLES:
+            # 缺少这些表只影响基质查询和养成统计里的折合理智，由建索引时统一告警。
+            if name not in (*ESSENCE_TABLES, *COST_TABLES):
                 raise
     response = await client.get(MAPS_URL)
     response.raise_for_status()
@@ -680,6 +684,7 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
         "calendar": build_calendar(load, text, activity_names(out_file.parent)),
         "gacha_pools": build_gacha_pools(load, text),
         "essence": build_essence(load, text, weapons=weapons),
+        "training_costs": training_costs(load),
         "version": version.get("id", ""),
         "published_at": version.get("publishedAt", ""),
         "operators": operators,
@@ -1338,6 +1343,15 @@ def essence_points(essence: dict, weapon_ids: list[str]) -> list[dict]:
         available = set(point["terms"])
         rows.append({"point": point, "hits": [terms <= available for terms in required]})
     return sorted(rows, key=lambda row: sum(row["hits"]), reverse=True)
+
+
+def training_costs(load: Callable[[str], Any]) -> dict:
+    """养成折合的理智（costs.py）。只有养成统计用：材料表换了写法就空着，不能因此拦下整份索引。"""
+    try:
+        return build_costs(load)
+    except (OSError, LookupError, TypeError, ValueError, AttributeError) as e:
+        logger.warning(f"Endfield wiki: training costs not built ({type(e).__name__}: {str(e)[:120]})")
+        return {}
 
 
 def build_gacha_pools(load, text) -> dict:

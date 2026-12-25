@@ -89,6 +89,8 @@ def problems(index: dict) -> list[str]:
         if len(index.get(kind) or {}) < minimum:
             found.append(f"索引里没有任何{ {'operators': '干员', 'weapons': '武器', 'equip_sets': '套装'}[kind] }")
     found += [f"战争回响「{name}」读不到增辉条件" for name in goal_gaps(index)]
+    if not index.get("training_costs"):
+        found.append("养成的材料表读不懂了，养成统计里没有折合理智")
     for op in (index.get("operators") or {}).values():
         who = f'干员「{op.get("name", "?")}」'
         if not op.get("skills"):
