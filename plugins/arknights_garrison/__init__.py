@@ -395,10 +395,10 @@ last_reasons: Counter[str] = Counter()  # 最近一次统计里，一个角色�
 last_retried: tuple[int, int] = (0, 0)  # 最近一次统计里，网络出错后重读的成员数、重读后读到了的成员数
 
 
-def board_season(path: Path = BOARD_FILE) -> str:
+def board_season() -> str:
     """保存的榜单是哪个赛季统计的（“卫戍协议·赛季名”）；没记下时为“卫戍协议”。"""
     try:
-        return str(json.loads(path.read_text("utf-8")).get("season") or "卫戍协议")
+        return str(json.loads(BOARD_FILE.read_text("utf-8")).get("season") or "卫戍协议")
     except Exception:
         return "卫戍协议"
 

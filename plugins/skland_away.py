@@ -31,14 +31,14 @@ DAY = 86400
 AT_ONCE, AT_ONCE_SHARE = 30, 0.05  # 说不在了的人多于这么多、又超过绑定成员的这个比例：多半是谁在场的记录坏了，不是真的走了
 
 
-def overdue(since: float, now: float, days: int = AWAY_DAYS) -> bool:
-    """从 since 起是否已满 days 天。"""
-    return now - since >= days * DAY
+def overdue(since: float, now: float) -> bool:
+    """从 since 起是否已满 AWAY_DAYS 天。"""
+    return now - since >= AWAY_DAYS * DAY
 
 
-def days_left(since: float, now: float, days: int = AWAY_DAYS) -> int:
-    """从 since 起到满 days 天还剩几整天（到期后为 0）。"""
-    return max(0, int((since + days * DAY - now + DAY - 1) // DAY))
+def days_left(since: float, now: float) -> int:
+    """从 since 起到满 AWAY_DAYS 天还剩几整天（到期后为 0）。"""
+    return max(0, int((since + AWAY_DAYS * DAY - now + DAY - 1) // DAY))
 
 
 def away_members(binds: Iterable[tuple[str, int]], present: set[str], last_present: Callable[[list[str]], dict[str, float]],

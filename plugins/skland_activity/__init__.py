@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from plugins.members.model import OPENID, Bind
 from plugins.skland.model import Character, SkUser
 from plugins.skland_roles import member_roles
-from priestess import Message, answers, commands
+from priestess import Message, commands
 from priestess.database import get_session
 from priestess.paths import data_dir
 
@@ -158,18 +158,11 @@ async def _save_tokens(users: dict[int, SkUser], before: dict[int, tuple[str, st
         logger.warning(f"activity tiers: refreshed tokens not saved ({type(e).__name__})")
 
 
-async def stored_verdict(
-    session: AsyncSession, game: str, owner: int, last_read: float | None,
-    *, roles: list[int] | None = None, openids: list[str] | None = None,
-) -> str:
+def stored_verdict(game: str, last_read: float | None, *, roles: list[int], openids: list[str]) -> str:
     """用这一晚已经读到的状态定档（不发请求）：01:08 的竞速和配装用。"""
     now = time.time()
     if braked(game, now):
         return tiers.READ
-    if roles is None:
-        roles = [char.id for _, char in await member_roles(session, owner, game) if USABLE_ROLE[game](char)]
-    if openids is None:
-        openids = await _openids(session, owner)
     member = STORE.member(game, roles, openids, now)
     return tiers.verdict(member, boosted(game, now), last_read, now)
 

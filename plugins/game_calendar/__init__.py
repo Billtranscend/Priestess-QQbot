@@ -294,7 +294,7 @@ def _open_rows(theme, items: list[dict], now: datetime, art: dict[str, str]) -> 
     )
 
 
-def _upcoming_rows(theme, items: list[dict], now: datetime, art: dict[str, str]) -> str:
+def _upcoming_rows(theme, items: list[dict], art: dict[str, str]) -> str:
     rows = ""
     for a in items:
         if a.get("instant"):
@@ -361,7 +361,7 @@ def calendar_html(game: Game, now: datetime, art: dict[str, str] | None = None) 
     count = OPEN_COUNT if any(a.get("recent") for a in current) else LIMITED_COUNT
     opened = _open_rows(theme, current, now, art) or theme.empty("当前没有限时活动")
     body = theme.card("正在开放", opened, count.format(count=len(current)))
-    coming = _upcoming_rows(theme, soon, now, art) or theme.empty(empty)
+    coming = _upcoming_rows(theme, soon, art) or theme.empty(empty)
     body += theme.card("即将开启", coming, window)
     if pool_rows:
         body += theme.card("卡池", _pool_rows(theme, pool_rows, now, art), "寻访")
@@ -394,7 +394,7 @@ def notice_html(game: Game, opened: list[dict], now: datetime, art: dict[str, st
         body += theme.card("同时进行中", _open_rows(theme, others, now, art), "按截止时间排序")
     soon = [a for a in upcoming(data["activities"], now, 7) if a["key"] not in keys]
     if soon:
-        body += theme.card("即将开启", _upcoming_rows(theme, soon, now, art), "未来 7 天")
+        body += theme.card("即将开启", _upcoming_rows(theme, soon, art), "未来 7 天")
     return _page(game, data["source"], head, body)
 
 
@@ -653,7 +653,8 @@ async def _refresh_arknights() -> None:
     try:
         outcome = await arknights.refresh(ARKNIGHTS_FILE, GACHA_DATA_PATH / "character_table.json", renew_data)
     except Exception as e:
-        logger.warning(f"Arknights calendar data not refreshed: {type(e).__name__}")
+        code = f" {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else ""  # 是限流还是服务器出错，看码才知道
+        logger.warning(f"Arknights calendar data not refreshed: {type(e).__name__}{code}")
         return
     if outcome != "unchanged":
         logger.info(f"Arknights calendar data {outcome}")

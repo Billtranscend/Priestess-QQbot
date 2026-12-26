@@ -100,18 +100,19 @@ async def begin_write(session) -> None:
 
 
 DEADLOCK = "40P01"  # PostgreSQL 判了死锁：两边各锁了对方要的行，它让其中一边整个事务作废
+DEADLOCK_TRIES = 3
 
 
-async def retry_deadlock(write, tries: int = 3):
-    """跑一次写事务（write 是不带参数、每次新开会话的协程函数）；被 PostgreSQL 判了死锁就整个重来，最多 tries 次。
+async def retry_deadlock(write):
+    """跑一次写事务（write 是不带参数、每次新开会话的协程函数）；被 PostgreSQL 判了死锁就整个重来，最多 DEADLOCK_TRIES 次。
     成员重新扫码、体检和同步保存恰好同时碰到同一个账号时会这样，几毫秒的事；SQLite 锁整个库，不会有。"""
     from sqlalchemy.exc import DBAPIError
 
-    for attempt in range(tries):
+    for attempt in range(DEADLOCK_TRIES):
         try:
             return await write()
         except DBAPIError as e:
-            if attempt == tries - 1 or getattr(e.orig, "sqlstate", None) != DEADLOCK:
+            if attempt == DEADLOCK_TRIES - 1 or getattr(e.orig, "sqlstate", None) != DEADLOCK:
                 raise
             await asyncio.sleep(0.2 * (attempt + 1))
 
@@ -201,16 +202,16 @@ def heybox_hints_left(character_id: int) -> bool:
     return not _just_hinted(character_id) and _hints_shown().get(str(character_id), 0) < HEYBOX_HINT_TIMES
 
 
-def heybox_hint(earliest: int | None, imported: bool, app_code: str, created: float | None, character_id: int) -> str:
+def heybox_hint(earliest: int | None, created: float | None, character_id: int) -> str:
     """抽卡记录页面上的提醒：返回一句话，或空字符串。
 
-    earliest：最早一条抽卡记录的时间；imported：有没有导入过小黑盒的行（pos 为负）。
-    要提醒：没导入过小黑盒，而建号之后过了 HEYBOX_GAP_DAYS 天才有第一条官方记录
+    earliest：最早一条抽卡记录的时间；导入过小黑盒的角色不用来问。
+    要提醒：建号之后过了 HEYBOX_GAP_DAYS 天才有第一条官方记录
     （官方接口只给近几个月，更早的抽卡查不到了）。建号时间不知道时不提醒。有没有小黑盒数据这边看不出来，
     所以每个角色最多提醒 HEYBOX_HINT_TIMES 次，一次浏览（HEYBOX_HINT_VIEW 秒内接着看）只说、只计一次。
     绑定后的通知可能没送到，看记录时再说。
     """
-    if earliest is None or imported or not created or earliest - created < HEYBOX_GAP_DAYS * 86400 or _just_hinted(character_id):
+    if earliest is None or not created or earliest - created < HEYBOX_GAP_DAYS * 86400 or _just_hinted(character_id):
         return ""
     shown = _hints_shown()
     key = str(character_id)

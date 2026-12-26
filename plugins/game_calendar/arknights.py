@@ -104,10 +104,10 @@ def build(activity_table: dict, gacha_table: dict, up: dict[str, list[str]], nam
     return sorted(activities, key=lambda a: a["start"]), sorted(pools, key=lambda p: p["start"])
 
 
-async def _fetch(client: httpx.AsyncClient, url: str, params: dict | None = None) -> httpx.Response:
+async def _fetch(client: httpx.AsyncClient, url: str) -> httpx.Response:
     """httpx 的超时只管两次收到数据之间隔多久，对方一点一点地发就永远不超时，所以整次请求另有上限。"""
     async with asyncio.timeout(FETCH_LIMIT):
-        return (await client.get(url, params=params)).raise_for_status()
+        return (await client.get(url)).raise_for_status()
 
 
 def plain(name: str) -> str:

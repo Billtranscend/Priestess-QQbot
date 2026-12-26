@@ -36,7 +36,7 @@ from .ranking import MIN_UP, Board, Shown
 
 WIDTH = 1000
 SCALE, QUALITY = 1.5, 80  # 和 /卫戍榜 一样：深色底上的小字，1.25x q65 发虚
-SNAPSHOT_VERSION = 2  # 计算方法变了就加一，这样之前保存的数字都不会再用
+SNAPSHOT_VERSION = 3  # 计算方法或 Stat 的字段变了就加一，这样之前保存的数字都不会再用
 LIMITED_SHARE = 0.7  # 限定寻访：6★ UP 合计占 6★ 的比例
 BASIS = (
     f"数据来自已保存的抽卡记录（00:30–01:30 自动更新，不常玩的人隔几天）；平均抽数 = 抽数 ÷ UP 数，没出 UP 就结束的卡池抽数照算，"
@@ -51,7 +51,6 @@ class Stat:
 
     limited_avg: float
     limited_up: int
-    limited_pulls: int
 
 
 @dataclass
@@ -135,7 +134,7 @@ def stat_of(pulls: list[Pull]) -> Stat:
     pools = counted()
     limited = sorted(pull for pull in pulls if pull.pool_id in pools and not pull.is_free)
     ups = [n for n, pull in enumerate(limited, 1) if pull.rarity == ARK_SIX and pull.item_id in pools[pull.pool_id]]
-    return Stat(ups[-1] / len(ups) if ups else 0.0, len(ups), len(limited))
+    return Stat(ups[-1] / len(ups) if ups else 0.0, len(ups))
 
 
 # ---------------------------------------------------------------- 图的样式：/卫戍榜 的部件，同样的排版

@@ -123,9 +123,9 @@ async def _check_all(apply: bool, unlimited: bool, everyone: bool) -> dict:
                 await session.rollback()
                 stats["defaults_unchecked"] = 1
                 logger.warning(f"Skland health check: default roles not checked after the run ({removing.why(e)})")
-        pending = [since for owner, since in away.items() if owner not in removed_owners and not skland_away.overdue(since, now, skland_away.AWAY_DAYS)]
+        pending = [since for owner, since in away.items() if owner not in removed_owners and not skland_away.overdue(since, now)]
         if pending:  # 这次已经解绑干净的人不再报成停着任务
-            stats["away_members"], stats["away_days_left"] = len(pending), skland_away.days_left(min(pending), now, skland_away.AWAY_DAYS)
+            stats["away_members"], stats["away_days_left"] = len(pending), skland_away.days_left(min(pending), now)
     finally:
         await session.close()
         if apply:

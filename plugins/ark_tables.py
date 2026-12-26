@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import time
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import cached_property
@@ -428,8 +427,8 @@ class ArkTables:
         stored = None
         with suppress(*BROKEN):  # 和磁盘上的比，不和内存里的比：文件丢了、写坏了也要补上
             stored = self._read_profiles()
-        if changed := profiles != stored:  # 文件里还记着取到的时间，写进去就总算是有变化
-            _replace_files({self._profiles_path: _json_bytes({"fetched_at": int(time.time()), "operators": [
+        if changed := profiles != stored:  # 比内容，不比文件：查询没有指定先后，只是先后变了不算有变化
+            _replace_files({self._profiles_path: _json_bytes({"operators": [
                 {"char_id": char_id, "branch_name": profile.branch_name, "gender": profile.gender,
                  "races": sorted(profile.races)} for char_id, profile in profiles.items()]})})
         self._profiles, self.operator_catalog = profiles, _catalog(self._operators, profiles)

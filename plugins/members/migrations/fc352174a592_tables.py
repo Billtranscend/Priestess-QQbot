@@ -24,9 +24,7 @@ branch_labels = ("members",)
 depends_on = None
 
 
-def upgrade(name: str = "") -> None:
-    if name:
-        return
+def upgrade() -> None:
     db = op.get_bind()
     if sa.inspect(db).has_table("nonebot_plugin_user_user"):
         if db.scalar(sa.text("SELECT count(*) FROM nonebot_plugin_user_user")):
@@ -53,7 +51,5 @@ def upgrade(name: str = "") -> None:
     )
 
 
-def downgrade(name: str = "") -> None:
-    if name:
-        return
+def downgrade() -> None:
     raise CommandError(NO_WAY_BACK)

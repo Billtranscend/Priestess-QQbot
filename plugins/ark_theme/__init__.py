@@ -67,5 +67,5 @@ def css() -> str:
     return ef_theme.fonts_css() + _BASE
 
 
-def foot(text: str, mark: str = "PRIESTESS SYSTEM") -> str:
-    return f'<div class="ak-foot"><span>{text}</span><span class="mark">{mark}</span></div>'
+def foot(text: str) -> str:
+    return f'<div class="ak-foot"><span>{text}</span><span class="mark">PRIESTESS SYSTEM</span></div>'

@@ -124,10 +124,6 @@ article > header em::before { content: ""; width: 2px; height: 12px; }
 .next .switch p { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 16px; }
 .next .switch p + p { margin-top: 6px; }
 .next b { font-weight: 700; }
-.empty { margin: 24px 30px 0; padding: 56px 20px; border-radius: 4px; text-align: center;
-  background: rgb(244 245 239 / 75%); }
-.empty h2 { font-size: 20px; font-weight: 700; color: rgb(8 8 8 / 75%); }
-.empty p { margin-top: 12px; font-size: 12px; color: rgb(8 8 8 / 65%); }
 </style>
 </head>
 <body>
@@ -145,7 +141,6 @@ article > header em::before { content: ""; width: 2px; height: 12px; }
 </header>
 <div class="stripe"><i></i><i></i><i></i></div>
 
-{% if props.accounts %}
 <div class="accounts">
 {% for account in props.accounts %}
 <article class="{{ account.state }}">
@@ -203,12 +198,6 @@ article > header em::before { content: ""; width: 2px; height: 12px; }
   </div>
 {% endif %}
 </section>
-{% else %}
-<section class="empty">
-  <h2>尚未绑定森空岛账号</h2>
-  <p>发送 <span class="id">/skl绑定</span> 扫码绑定账号</p>
-</section>
-{% endif %}
 </main>
 </body>
 </html>

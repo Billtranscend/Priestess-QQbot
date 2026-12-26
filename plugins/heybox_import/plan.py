@@ -52,7 +52,6 @@ class Official:
 
 @dataclass
 class PoolResult:
-    pool_id: str
     pool_name: str
     pulls: int = 0
     six_stars: int = 0
@@ -278,7 +277,7 @@ def build_plan(result: dict, uid: str, official: list[Official], pool_windows: d
         weapon = category.get("gacha_type") == "weapon"
         for pool in category.get("pool_records") or []:
             pool_id = str(pool.get("pool_id") or "")
-            outcome = PoolResult(pool_id=pool_id, pool_name=str(pool.get("pool_name") or pool_id))
+            outcome = PoolResult(str(pool.get("pool_name") or pool_id))
             everything = (pool.get("records") or []) + (pool.get("free_records") or [])
             if not _owned_by(everything, str(uid)):
                 plan.error = "小黑盒返回的记录里出现了其他 UID，已拒绝导入"

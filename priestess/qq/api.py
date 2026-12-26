@@ -76,7 +76,6 @@ class Posted:
     """平台收下的一条消息。"""
 
     id: str  # 撤回时用
-    ref: str | None = None  # 引用它时用
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,11 +105,11 @@ def _read(answer: httpx.Response) -> Any:
 
 
 class Platform:
-    def __init__(self, app_id: str, secret: str, *, base: str = API, verify: ssl.SSLContext | bool = True,
+    def __init__(self, app_id: str, secret: str, *, base: str = API,
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.app_id, self._secret = app_id, secret
         self._client = httpx.AsyncClient(base_url=base, follow_redirects=True, timeout=TIMEOUT, limits=LIMITS,
-                                         verify=verify, transport=transport)
+                                         transport=transport)
         self._token, self._token_until = "", 0.0
         self._renewing: asyncio.Task[None] | None = None
 
@@ -176,7 +175,7 @@ class Platform:
         """发一条消息。body 照平台的文档写，值是 None 的不带上。"""
         body = {key: value for key, value in body.items() if value is not None} | {"timestamp": int(time.time())}
         said = await self.call("POST", f"{chat.path}/messages", json=body) or {}
-        return Posted(str(said.get("id") or ""), (said.get("ext_info") or {}).get("ref_idx"))
+        return Posted(str(said.get("id") or ""))
 
     async def recall(self, chat: Chat, message_id: str) -> None:
         await self.call("DELETE", f"{chat.path}/messages/{message_id}")

@@ -180,13 +180,13 @@ class Outbox:
         self._uploads: dict[Picture, asyncio.Task[str]] = {}
         self._burst = _Burst()
 
-    async def answer(self, to: Chat, content: Content, ticket: Ticket | None, person: str = "", *, quote: str = "",
-                     only_answer: bool = False) -> Sent:
+    async def answer(self, to: Chat, content: Content, ticket: Ticket | None, person: str = "", *,
+                     quote: str = "") -> Sent:
         """回答 person 的一条消息（ticket），quote 是要引用的消息。
 
-        这条不能再回复了，就挂在他别的消息上，再没有就主动发一次；only_answer 时只认这一条，宁可不发。
+        这条不能再回复了，就挂在他别的消息上，再没有就主动发一次。
         """
-        return await self._send(to, content, _To(to, ticket, person, only_answer), quote)
+        return await self._send(to, content, _To(to, ticket, person), quote)
 
     async def push(self, to: Chat, content: Content, *, wait: bool = True) -> Sent:
         """主动说。同一张图同时发往几个群时只上传一次，各群差不多同一刻收到。
@@ -281,7 +281,7 @@ class Outbox:
                 logger.info(f"Outbox: refused ({e.code or e.status}), trying another way")
                 if next_time is _Next.SAME:
                     await asyncio.sleep(PAUSES[left] + random.random())
-                elif left == 1 and e.code in NOT_ANSWERABLE and self.switch.allows(on.chat) and not on.only_answer:
+                elif left == 1 and e.code in NOT_ANSWERABLE and self.switch.allows(on.chat):
                     on = _To(on.chat, waits=on.waits)  # 只剩一次了：不再挨条试，直接说
                 continue
             if hung is None:
@@ -308,8 +308,6 @@ class Outbox:
     def _hang_on(self, on: _To) -> Ticket | None:
         """这一次挂在哪条消息上；None 是主动发，不让主动发的当场拒绝。"""
         hung = self.tickets.pick(on.chat, on.ticket, on.person)
-        if on.only_answer and (hung is None or hung is not on.ticket):
-            raise Refused(400)
         if hung is None:
             self._may_push(on.chat)
         return hung
@@ -452,7 +450,6 @@ class _To:
     chat: Chat
     ticket: Ticket | None = None
     person: str = ""
-    only_answer: bool = False
     waits: bool = True  # 只能主动说时，没有名额就等
     booked: bool = False
 

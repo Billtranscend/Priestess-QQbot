@@ -4,10 +4,10 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .answers import answer, ask, finish, push, whisper
-from .buttons import send_buttons, send_menu
+from .buttons import send_buttons
 from .commands import Asked, Work, command, on_event, on_message
 from .qq.content import Mention, Picture, escaped
 from .qq.events import Message
 
 __all__ = ["Asked", "AsyncSession", "Mention", "Message", "Picture", "Work", "answer", "ask", "command", "escaped", "finish",
-           "logger", "on_event", "on_message", "push", "send_buttons", "send_menu", "whisper"]
+           "logger", "on_event", "on_message", "push", "send_buttons", "whisper"]

@@ -190,7 +190,7 @@ def summarize(grouped: list[ArkPool], now: float) -> Summary:
     for key, _ in KINDS:
         pools = [view for view in views if view.kind == key]
         if pools:
-            kinds[key] = KindSummary(key, pools, _pity(key, pools, left, now))
+            kinds[key] = KindSummary(key, pools, _pity(pools, left, now))
     since = min((pull.ts for pool in grouped for pull in pool.pulls), default=0)
     imported = sum(1 for pool in grouped for pull in pool.pulls if pull.pos < 0)
     return Summary(views, kinds, since, imported)
@@ -226,7 +226,7 @@ def _mark_batches(view: PoolView) -> None:
             six.lead = True
 
 
-def _pity(key: str, pools: list[PoolView], left: dict[str, int], now: float) -> list[Pity]:
+def _pity(pools: list[PoolView], left: dict[str, int], now: float) -> list[Pity]:
     """这一类卡池现在的保底：共用的那条，加上还开着的、自己计保底的卡池。"""
     out = [Pity(CHAIN_LABEL[chain], left[chain]) for chain in CHAIN_LABEL if any(pool.chain == chain for pool in pools)]
     out += [Pity(pool.name, pool.left) for pool in pools if not pool.shared and pool.is_open(now)]

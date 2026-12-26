@@ -48,9 +48,8 @@ def _next_monday_4am(now: datetime) -> datetime:
     return reset if reset > now else reset + timedelta(days=7)
 
 
-def _card(title: str, body: str, note: str = "") -> str:
-    small = f'<small class="cjk">{note}</small>' if note else ""
-    return f'<div class="ef-sec"><h3>{title}{small}</h3>{body}</div>'
+def _card(title: str, body: str) -> str:
+    return f'<div class="ef-sec"><h3>{title}</h3>{body}</div>'
 
 
 # ── 各个部分 ────────────────────────────────────────────────────────────

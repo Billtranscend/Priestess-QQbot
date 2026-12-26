@@ -157,7 +157,7 @@ class Game:
     count: Callable[[list[Pull]], Any]  # 一个成员保存的记录 -> 他的数字
     pools_key: Callable[[], str]  # 卡池表所认定的 UP 的指纹；还没加载时为空
     snapshot: Path
-    version: int  # 计算方法变了就加一，这样之前保存的数字都不会再用
+    version: int  # 计算方法或 Stat 的字段变了就加一，这样之前保存的数字都不会再用
     optout: Path  # 退出了这款游戏欧非榜的成员
     look: Look
     basis: str  # 图的页脚第一段：数据从哪来、怎么算

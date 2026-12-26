@@ -72,8 +72,7 @@ def _event(name: str, category: str, text: str, version: Version | None) -> Even
     try:
         start, end = _span(text, version)
         return Event(title=name, category=category, start=start, end=end,
-                     until_maintenance="版本更新维护前" in text or "版本期间" in text,
-                     permanent=category == "permanent" and not end)
+                     until_maintenance="版本更新维护前" in text or "版本期间" in text)
     except ValueError:
         logger.debug("Endfield official event skipped: unsupported time or name")
         return None
@@ -189,8 +188,7 @@ def release(article: Article, version: Version | None) -> list[Event]:
                 heading = NUMBERED.sub("", line)
         elif section == "全新区域" and version:
             for area in QUOTED.findall(line):
-                result.append(Event(title=f"「{area}」{REGION}", category="permanent",
-                                    start=version.startsAt, permanent=True))
+                result.append(Event(title=f"「{area}」{REGION}", category="permanent", start=version.startsAt))
         elif heading:
             lines.append(line)
     return result

@@ -22,7 +22,6 @@ from priestess.app import on_start, scheduler
 from ..services import sign
 from ..services.sign import BEIJING
 from .rounds import SIGN_GAMES as SIGN_GAMES
-from .rounds import SignRound as SignRound
 from .rounds import run_daily_sign as run_daily_sign
 from .signing import sign_account as sign_account
 from .warming import warm_tokens as warm_tokens

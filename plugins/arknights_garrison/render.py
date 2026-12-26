@@ -32,7 +32,6 @@ CSS = """
 body { width: %dpx; padding: 24px; }
 img { display: block; object-fit: contain; }
 .ph { background: var(--ak-panel-2); }
-.num { font-family: var(--ak-num); }
 
 .ak-head.gs { padding-right: 230px; }
 .who { display: flex; gap: 18px; align-items: center; margin-top: 12px; }
@@ -383,9 +382,8 @@ tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ak-blue); }
 TOP = 20
 
 
-def board(rows: list[Standing], names: dict[int, tuple[str, bool]], me: int | None, counted_at: float, now: float | None = None, season: str = "卫戍协议") -> str:
+def board(rows: list[Standing], names: dict[int, tuple[str, bool]], me: int | None, counted_at: float, season: str = "卫戍协议") -> str:
     """卫戍榜的 HTML。rows 已排好序；names：成员 -> (显示的名字, 是否本群)；me：查榜的人。"""
-    now = now or time.time()
     mine = next((i for i, r in enumerate(rows) if r.owner == me), None)
     shown = list(enumerate(rows[:TOP]))
     tail = [(mine, rows[mine])] if mine is not None and mine >= TOP else []
@@ -421,7 +419,7 @@ def board(rows: list[Standing], names: dict[int, tuple[str, bool]], me: int | No
         + ark_theme.foot(
             "榜单不分群：本群成员显示群名片并标有「本群」，其他人显示游戏内的名字<br>"
             "数据来源 森空岛 · 不想上榜可发送 /卫戍榜 退出"
-            + f'<br>生成时间 {time.strftime("%Y-%m-%d %H:%M", time.localtime(now))}'
+            + f'<br>生成时间 {time.strftime("%Y-%m-%d %H:%M")}'
         )
         + "</body></html>"
     )

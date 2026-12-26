@@ -83,7 +83,7 @@ ANSWER_TIMEOUT = 25000  # 等数据到达的毫秒数（通常约 7 秒：脚本
 # 没有总时限就会永远等下去，导入的锁也一直占着，谁都导入不了。
 PAGE_SPARE = 30
 FETCH_ATTEMPTS = 3
-RECONCILE_DELAY = 10  # 官方行写入后等几秒；它的事务得先提交
+RECONCILE_DELAY = 10  # 重建失败后，隔几秒再试
 RECONCILE_ATTEMPTS = 3
 SYNC_WAIT = 20  # 导入前先拉官方最新的记录，最多等多少秒
 QUEUE_WAIT = 300  # 前面有人在导入时最多排队等多少秒（一次导入两款游戏，通常半分钟左右）
@@ -555,8 +555,8 @@ async def reconcile(character_id: int) -> str:
 _due: set[int] = set()
 
 
-async def _reconcile_later(character_id: int, delay: float) -> None:
-    await asyncio.sleep(delay)
+async def _reconcile_later(character_id: int) -> None:
+    await asyncio.sleep(1)  # 写入官方行的事务得先提交
     _due.discard(character_id)
     for attempt in range(RECONCILE_ATTEMPTS):
         try:
@@ -570,11 +570,11 @@ async def _reconcile_later(character_id: int, delay: float) -> None:
         return
 
 
-def _schedule_reconcile(character_id: int, delay: float) -> None:
+def _schedule_reconcile(character_id: int) -> None:
     if character_id in _due:
         return
     _due.add(character_id)
-    in_background(_reconcile_later(character_id, delay), "Heybox import: rebuilding after new official rows")
+    in_background(_reconcile_later(character_id), "Heybox import: rebuilding after new official rows")
 
 
 async def _after_official_sync(owner_id: int, status: str, records: int, final: bool, app_code: str = "endfield") -> None:
@@ -586,7 +586,7 @@ async def _after_official_sync(owner_id: int, status: str, records: int, final: 
         roles = {role.id: _uid(role) for role in await _roles(owner_id, session, app_code)}
     if rebuild:
         for character_id in roles:
-            _schedule_reconcile(character_id, 1)
+            _schedule_reconcile(character_id)
     # 查角色期间同时结束的另一次同步可能已经处理了这条记录。
     if entry is not None and _waiting(owner_id, app_code) is entry:
         await _retry_if_bound(owner_id, app_code, entry, roles)
@@ -617,7 +617,7 @@ def _names(pools: list[str]) -> str:
     return "、".join(f"「{name}」" for name in pools[:3]) + (f"等 {len(pools)} 个卡池" if len(pools) > 3 else "")
 
 
-def summary(plan: Plan, app_code: str = "endfield") -> str:
+def summary(plan: Plan, app_code: str) -> str:
     game = GAMES[app_code]
     record = "/zmd抽卡记录" if app_code == "endfield" else "/mrfz抽卡记录"
     if plan.error:
@@ -718,7 +718,7 @@ async def _sync_first(session: AsyncSession, owner_id: int, character: Character
         async with asyncio.timeout(SYNC_WAIT):
             added = await (auto_gacha if app_code == "endfield" else ark_gacha).sync_role(owner_id, role, token)
         if added and not isinstance(added, str):
-            _schedule_reconcile(role.id, 1)  # 接下来的导入写不成时，以前导入的也要照新的官方记录重建
+            _schedule_reconcile(role.id)  # 接下来的导入写不成时，以前导入的也要照新的官方记录重建
     except Exception as e:  # 拉不了就按已有的导，每晚的同步会补上
         logger.info(f"Heybox import ({app_code}): official rows not fetched first ({type(e).__name__})")
     await session.refresh(character)

@@ -17,7 +17,7 @@ from .pictures import FULL_COLUMNS, Look
 from .ranking import MIN_UP, Board, Shown
 
 WIDTH = 1000
-SNAPSHOT_VERSION = 3  # 计算方法变了就加一，这样之前保存的数字都不会再用
+SNAPSHOT_VERSION = 4  # 计算方法或 Stat 的字段变了就加一，这样之前保存的数字都不会再用
 BASIS = f"数据来自已保存的抽卡记录（00:30–01:30 自动更新，不常玩的人隔几天；不含免费十连和当前垫抽），至少出过 {MIN_UP} 个 UP 才参与排名"
 
 
@@ -27,7 +27,6 @@ class Stat:
 
     up_avg: float
     up_count: int
-    special_pulls: int
     weapon_avg: float
     weapon_up: int
 
@@ -76,7 +75,6 @@ def stat_of(pulls: list[Pull]) -> Stat:
     return Stat(
         up_avg=record.limited_up_average or 0.0,  # 没有付费 UP 时不上榜（付费 UP 少于 MIN_UP）
         up_count=record.limited_ups,
-        special_pulls=sum(pool.paid for pool in record.limited),
         weapon_avg=record.weapon_up_average or 0.0,
         weapon_up=record.weapon_ups,
     )
@@ -86,7 +84,6 @@ def stat_of(pulls: list[Pull]) -> Stat:
 
 CSS = """
 body { width: %dpx; padding: 26px; }
-.num { font-family: var(--ef-num); font-variant-numeric: tabular-nums; }
 .summary { display: flex; gap: 12px; margin-top: 16px; }
 .summary div { flex: 1; padding: 10px 16px 12px; background: var(--ef-panel); border: 1px solid var(--ef-line); border-top: 3px solid var(--ef-ink);
   font-size: 16px; color: var(--ef-sub); }

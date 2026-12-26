@@ -623,7 +623,6 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
             "element": maps["char_type_map"].get(char.get("charTypeId", ""), ""),
             "main_attr": attr_names.get(str(char.get("mainAttrType")), ""),
             "sub_attr": attr_names.get(str(char.get("subAttrType")), ""),
-            "department": char.get("department", ""),
             "stats": stats,
             "skills": skill_rows,
             "talents": sorted(talents.values(), key=lambda t: t["index"]),
@@ -687,7 +686,6 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
         "essence": build_essence(load, text, weapons=weapons),
         "training_costs": training_costs(load),
         "version": version.get("id", ""),
-        "published_at": version.get("publishedAt", ""),
         "operators": operators,
         "weapons": weapons,
     }

@@ -244,8 +244,8 @@ def notes_html(foe: dict) -> str:
     return "".join(f'<span class="bs">{part}</span>' for part in parts)
 
 
-def _stamp(ts: float, pattern: str = "%m/%d %H:%M") -> str:
-    return datetime.fromtimestamp(ts, CN).strftime(pattern)
+def _stamp(ts: float) -> str:
+    return datetime.fromtimestamp(ts, CN).strftime("%m/%d %H:%M")
 
 
 def _levels(group: dict) -> str:

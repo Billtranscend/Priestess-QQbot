@@ -42,7 +42,7 @@ class Notice(BaseModel):
 
 class Article(BaseModel):
     cid: str = Field(pattern=r"^\d+$")
-    tab: str
+    tab: str = ""  # 这里没人读，但旧版本读存盘时每篇都必须有：少了它，回退后存着的公告就全丢了
     title: str = Field(min_length=1)
     displayTime: int
     lines: list[str] = Field(min_length=1)
@@ -60,7 +60,6 @@ class Event(BaseModel):
     title: str = Field(min_length=1)
     start: Moment
     end: Moment | None = None
-    permanent: bool = False
     until_maintenance: bool = False  # 结束写的是"维护前"/"版本期间"：日期是按版本结束推算的
     up: list[str] = Field(default_factory=list)
 

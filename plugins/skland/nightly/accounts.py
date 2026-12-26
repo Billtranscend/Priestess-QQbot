@@ -122,14 +122,13 @@ _SAVE_TOKEN = (
 _SAVE_LOGIN = _SAVE_TOKEN.values(cred=bindparam("new_cred"))
 
 
-async def _save_tokens(session: AsyncSession, label: str, change: dict[str, str | int] | None = None) -> bool:
+async def _save_tokens(session: AsyncSession, label: str, change: dict[str, str | int]) -> bool:
     """提交签到刷新的 token；保存不了（数据库忙、账号刚被解绑）就放弃，绝不致命：下次用到时会再刷新。
     提交失败后会话必须先回滚才能再用，所以不在这里重试。"""
     try:
-        if change is not None:
-            statement = _SAVE_LOGIN if "new_cred" in change else _SAVE_TOKEN
-            if await session.scalar(statement, change) is None:
-                raise StaleDataError
+        statement = _SAVE_LOGIN if "new_cred" in change else _SAVE_TOKEN
+        if await session.scalar(statement, change) is None:
+            raise StaleDataError
         await session.commit()
         return True
     except Exception as e:

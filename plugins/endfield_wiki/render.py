@@ -359,11 +359,11 @@ def weapon_html(weapon: dict, icon_src: str, version: str, note: str = "") -> st
     return _page(head, body, foot)
 
 
-def _usage_rows(rows: list[tuple[str, int, int]], unit: str) -> str:
+def _usage_rows(rows: list[tuple[str, int, int]]) -> str:
     """为 (标签, 数量, 总数) 画条形图。"""
     return "".join(
         f'<div class="row"><b>{escape(label)}</b><div class="bar"><u style="width:{round(count / max(total, 1) * 100)}%"></u></div>'
-        f"<span>{round(count / max(total, 1) * 100)}%<i>{count} {unit}</i></span></div>"
+        f"<span>{round(count / max(total, 1) * 100)}%<i>{count} 人</i></span></div>"
         for label, count, total in rows
     )
 
@@ -413,7 +413,7 @@ def _builds_box(builds: dict | None, min_sample: int, pieces: dict[str, dict], b
         if by_potential and (build["n"] < min_sample or not build.get("set")):
             blocks += f'<div class="typ">{head}<div class="few">不足 {min_sample} 人，暂无统计</div></div>'
             continue
-        share = _usage_rows([(build["set"], build["set_count"], build["n"])], "人")
+        share = _usage_rows([(build["set"], build["set_count"], build["n"])])
         detail = ""
         if by_potential or rank == 0 or build["set_count"] >= min_sample:
             rows, chips = _piece_rows(build, pieces)
@@ -479,7 +479,7 @@ def equip_set_html(equip_set: dict, icons: dict[str, str], version: str, usage: 
     if usage and usage["n"] >= min_sample:
         share = ("百分比为该干员（Lv70 以上）的用户中至少穿了这个系列一件的比例" if loose else "百分比为该干员已成套的用户中使用本套装的比例")
         use_body = (
-            f'<div class="use">{_usage_rows(usage["operators"], "人")}</div>'
+            f'<div class="use">{_usage_rows(usage["operators"])}</div>'
             f'<div class="hint">{share}；统计自已绑定用户 Lv70 以上的干员，每天更新。</div>'
         )
         use_box = _sec(WEARERS_TITLE, use_body, f'{usage["n"]} 人在穿' if loose else f'{usage["n"]} 套')

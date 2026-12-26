@@ -55,16 +55,15 @@ def newest_stretch(records, known: Container) -> list:
     return stretch
 
 
-async def new_ef_gacha_records(pool, server_id: str, role_token: str, known: Container, fetch=None) -> list:
+async def new_ef_gacha_records(pool, server_id: str, role_token: str, known: Container) -> list:
     """从最新一页往回翻，直到某页含有 known 里的行（或记录到头）；known 为空就是读全部。
 
     下一页从这一页过滤前的最后一条往下读（page.next_seq）：一整页都是被过滤掉的非抽卡条目时
     （寻访情报书、保底赠送的武器），照样翻到下一页，而不是当成到头了。没有下一页的位置、或者位置不往下走时报错。
     """
-    fetch = fetch or SklandAPI.get_ef_gacha_history
     found, seq_id = [], None
     while True:
-        page = await fetch(pool, server_id, role_token, seq_id)
+        page = await SklandAPI.get_ef_gacha_history(pool, server_id, role_token, seq_id)
         rows = [r for r in page.gacha_list if seq_id is None or r.seq_id_int < int(seq_id)]
         fresh = [r for r in rows if (r.gacha_ts_sec, r.seq_id_int) not in known]
         found.extend(fresh)

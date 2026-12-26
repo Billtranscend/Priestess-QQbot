@@ -18,7 +18,7 @@ from plugins.skland.services.accounts import GAME_NAMES, managing
 from priestess.database import get_session
 
 
-def default_roles(app_code: str = "endfield"):
+def default_roles(app_code: str):
     """一次性 SELECT 出某个游戏里所有成员默认角色的 (owner_id, SkUser, Character)。"""
     return (
         select(CharacterDefault.owner_id, SkUser, Character)
@@ -48,7 +48,7 @@ def sign_roles(accounts: dict[int, set[int] | None], games: tuple[str, ...]) -> 
     )
 
 
-async def member_roles(session, owner_id: int, app_code: str = "endfield") -> list[tuple[SkUser, Character]]:
+async def member_roles(session, owner_id: int, app_code: str) -> list[tuple[SkUser, Character]]:
     """成员在某个游戏里绑定的所有（账号，角色）。"""
     rows = await session.execute(
         select(SkUser, Character).join(Character, Character.account_id == SkUser.id).where(SkUser.owner_id == owner_id, Character.app_code == app_code)
@@ -56,13 +56,13 @@ async def member_roles(session, owner_id: int, app_code: str = "endfield") -> li
     return [(row[0], row[1]) for row in rows]
 
 
-async def default_role(session, owner_id: int, app_code: str = "endfield") -> tuple[SkUser, Character] | None:
+async def default_role(session, owner_id: int, app_code: str) -> tuple[SkUser, Character] | None:
     """成员的指令在某个游戏里使用的（账号，角色），没有时为 None。"""
     row = (await session.execute(default_roles(app_code).where(CharacterDefault.owner_id == owner_id))).first()
     return (row[1], row[2]) if row else None
 
 
-async def other_roles(session, owner_id: int, app_code: str = "endfield") -> list[tuple[int, Character]]:
+async def other_roles(session, owner_id: int, app_code: str) -> list[tuple[int, Character]]:
     """成员某个游戏里默认角色以外的角色和它们的序号；只有一个角色时为空。序号是角色在
     get_user_characters 里的位置，同 /skl角色 卡片和 /skl切换…角色。"""
     roles = await get_user_characters(owner_id, app_code, session)
@@ -72,7 +72,7 @@ async def other_roles(session, owner_id: int, app_code: str = "endfield") -> lis
     return [(number, role) for number, role in enumerate(roles, 1) if default is None or role.id != default.id]
 
 
-async def switch_default(session, owner_id: int, character_id: int, app_code: str = "endfield") -> bool:
+async def switch_default(session, owner_id: int, character_id: int, app_code: str) -> bool:
     """把成员某个游戏的默认角色换成这个角色并提交，同 /skl切换…角色。换了为 True；已经是默认、
     角色已不属于他时不换，为 False。成员正在绑定、解绑或更新角色时抛 AccountOperationInProgress。"""
     try:

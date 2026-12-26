@@ -179,14 +179,13 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, fetch
         await finish(OTHER_NO_RECORDS if not own else NO_RECORDS if fetched is None else NONE_FETCHED, reply_to=True)
     summary = layout.summarize(group_gacha_records(pulls), time.time())
     titles = [layout.TITLES[key] for key in summary.kinds]
-    imported = bool(summary.imported)
-    hinting = own and not imported and heybox_hints_left(character.id)  # 小黑盒提醒只对看自己记录的人说
+    hinting = own and not summary.imported and heybox_hints_left(character.id)  # 小黑盒提醒只对看自己记录的人说
     card = None
     if kind is not None or hinting:  # 只为提醒去取的，取不到就不提醒，菜单照发（同 /zmd抽卡记录）
         card = await _card(session, user, character, tell=own and kind is not None)
     hint = ""
     if hinting and card:
-        hint = heybox_hint(summary.since, imported, "arknights", card.status.registerTs, character.id)
+        hint = heybox_hint(summary.since, card.status.registerTs, character.id)
     # 按钮里放不了真的 @：看群友的记录时按钮带编号，编号记着是谁、哪个角色
     role_words = f" 角色{wanted.role}" if wanted.role is not None else ""
     suffix = role_words if own else f" #{code_for('arknights', wanted.at, wanted.role)}"

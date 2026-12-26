@@ -78,7 +78,6 @@ class Member:
 
     id: str = field(repr=False)
     name: str = field(repr=False)  # 同 People.name_of
-    role: Role
 
 
 class People:
@@ -267,9 +266,9 @@ class People:
     def members_of(self, group: str) -> list[Member]:
         """现在在群里的人：见过、没有退群的。没有我自己。"""
         rows = self._db.execute(
-            f"SELECT m.openid, {_NAME} AS name, m.role FROM members m LEFT JOIN users u ON u.openid = m.openid "
+            f"SELECT m.openid, {_NAME} AS name FROM members m LEFT JOIN users u ON u.openid = m.openid "
             f"WHERE m.group_openid = ? AND m.openid != ? AND {_STILL_IN}", (group, SELF))
-        return [Member(row["openid"], row["name"], _role(row["role"])) for row in rows]
+        return [Member(row["openid"], row["name"]) for row in rows]
 
     def role_in(self, group: str, person: str) -> Role:
         """他在群里的身份；退了群的、没见过的是空的。问我自己的时 person 用 SELF：有人 @ 过我才知道。"""

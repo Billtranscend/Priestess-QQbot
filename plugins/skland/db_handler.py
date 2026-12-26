@@ -7,23 +7,21 @@ from __future__ import annotations
 
 from loguru import logger
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_scoped_session
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
 from .model import Character, CharacterDefault, SkUser
 
-Session = AsyncSession | async_scoped_session
 
-
-async def get_accounts(owner_id: int, session: Session) -> list[SkUser]:
+async def get_accounts(owner_id: int, session: AsyncSession) -> list[SkUser]:
     return list(await session.scalars(select(SkUser).where(SkUser.owner_id == owner_id).order_by(SkUser.id)))
 
 
-async def select_all_accounts(session: Session) -> list[SkUser]:
+async def select_all_accounts(session: AsyncSession) -> list[SkUser]:
     return list(await session.scalars(select(SkUser).order_by(SkUser.owner_id, SkUser.id)))
 
 
-async def get_account_characters(account_id: int, session: Session) -> list[Character]:
+async def get_account_characters(account_id: int, session: AsyncSession) -> list[Character]:
     return list(await session.scalars(
         select(Character)
         .where(Character.account_id == account_id)
@@ -31,7 +29,7 @@ async def get_account_characters(account_id: int, session: Session) -> list[Char
     ))
 
 
-async def get_user_characters(owner_id: int, app_code: str | None, session: Session) -> list[Character]:
+async def get_user_characters(owner_id: int, app_code: str | None, session: AsyncSession) -> list[Character]:
     """成员在这款游戏（None 为两款）里的角色，排在第几个就是几号。"""
     query = (
         select(Character)
@@ -45,7 +43,7 @@ async def get_user_characters(owner_id: int, app_code: str | None, session: Sess
     return list(await session.scalars(query))
 
 
-async def get_default_character(owner_id: int, app_code: str, session: Session) -> Character | None:
+async def get_default_character(owner_id: int, app_code: str, session: AsyncSession) -> Character | None:
     return await session.scalar(
         select(Character)
         .join(CharacterDefault, CharacterDefault.character_id == Character.id)
@@ -58,12 +56,12 @@ async def get_default_character(owner_id: int, app_code: str, session: Session) 
     )
 
 
-async def get_character_by_index(owner_id: int, app_code: str, index: int, session: Session) -> Character | None:
+async def get_character_by_index(owner_id: int, app_code: str, index: int, session: AsyncSession) -> Character | None:
     roles = await get_user_characters(owner_id, app_code, session)
     return roles[index - 1] if 1 <= index <= len(roles) else None
 
 
-async def set_default_character(owner_id: int, app_code: str, character_id: int, session: Session) -> None:
+async def set_default_character(owner_id: int, app_code: str, character_id: int, session: AsyncSession) -> None:
     """换默认角色，由调用方提交。角色不是他的，或者不是这款游戏的，抛 ValueError。"""
     own = select(Character.id).join(Character.account).where(
         Character.id == character_id, Character.app_code == app_code, SkUser.owner_id == owner_id)
@@ -72,7 +70,7 @@ async def set_default_character(owner_id: int, app_code: str, character_id: int,
     await session.merge(CharacterDefault(owner_id=owner_id, app_code=app_code, character_id=character_id))
 
 
-async def keep_tokens(session: Session, who: str) -> None:
+async def keep_tokens(session: AsyncSession, who: str) -> None:
     """保存途中续期的 token。数据库忙时只记一条（who 是哪条指令）：该给成员的回答不作废，token 下次用到时再续。"""
     try:
         await session.commit()

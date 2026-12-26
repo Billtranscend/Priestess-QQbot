@@ -610,9 +610,9 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, up
     await session.rollback()
     if not (kinds := kinds_of(record)):
         await finish(NONE_FETCHED if update else NO_RECORDS if own else OTHER_NO_RECORDS, reply_to=True)
-    menu, imported = kind is None, bool(record.imported)
+    menu = kind is None
     # 小黑盒提醒只对看自己记录的人说，还没说满次数时要看建号时间（角色卡上，取到过就记着）
-    hinting = own and not imported and heybox_hints_left(character_id)
+    hinting = own and not record.imported and heybox_hints_left(character_id)
     role_card = functools.partial(
         _role_card, session, credentials, (account_id, owner_id), remote_user_id, role_id, server_id, character_id)
     key = (character_id, role_id)
@@ -620,7 +620,7 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, up
     # 菜单只为提醒的建号时间取角色卡（那时现取）；画卡池页时头像 AVATAR_TTL 秒内取过就接着用
     card = await _avatar_of(role_card, key, fresh=menu) if not menu or (hinting and created is None) else None
     avatar_url, created = card or ("", created)
-    hint = heybox_hint(record.since, imported, "endfield", created, character_id) if hinting else ""
+    hint = heybox_hint(record.since, created, character_id) if hinting else ""
     role_words = f" 角色{wanted.role}" if wanted.role is not None else ""
     # 按钮里放不了真的 @：看群友的记录时按钮带编号，编号记着是谁、哪个角色
     suffix = role_words if own else f" #{code_for('endfield', wanted.at, wanted.role)}"

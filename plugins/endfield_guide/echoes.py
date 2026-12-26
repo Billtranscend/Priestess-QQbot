@@ -2,7 +2,7 @@
 
 每关每个难度只保存最佳记录的编队（干员 id、等级、潜能）和增辉标记，
 按成员编号（plugins/members）存放，一个人只有一份。退出统计的群友不会被拉取，已存数据里也会删除。
-采集时还可以顺带读取名片，为 builds.py 保存干员配装和持有名单。
+采集时还读取名片，为 builds.py 保存干员配装和持有名单。
 """
 
 from __future__ import annotations
@@ -135,11 +135,10 @@ async def _load_roles(session: AsyncSession, owners: list[int], all_roles: bool)
 class _RoleQueue:
     """工作池用完一批再读下一批，避免长时间持有全员的账号信息。"""
 
-    def __init__(self, owners: list[int], workers: int, all_roles: bool, optout: set[int]) -> None:
+    def __init__(self, owners: list[int], workers: int, optout: set[int]) -> None:
         self.batches = batched(owners, max(1, workers * 2))
         self.pending: deque[tuple[int, _Roles]] = deque()
         self.lock = asyncio.Lock()
-        self.all_roles = all_roles
         self.optout = optout
 
     async def take(self) -> tuple[int, _Roles] | None:
@@ -160,19 +159,19 @@ class _RoleQueue:
 
     async def _read(self, owners: list[int]) -> dict[int, _Roles]:
         async with get_session() as session:
-            return await _load_roles(session, owners, self.all_roles)
+            return await _load_roles(session, owners, True)
 
 
 class EchoStore:
-    def __init__(self, data_file: Path, optout_file: Path, layout_file: Path | None = None, frozen_file: Path | None = None) -> None:
+    def __init__(self, data_file: Path, optout_file: Path, frozen_file: Path | None = None) -> None:
         self.data_file = data_file
         self.optout_file = optout_file
-        self.layout_file = layout_file or data_file.with_name("layout.json")
+        self.layout_file = data_file.with_name("layout.json")
         self.frozen_file = frozen_file or optout_file.with_name("frozen.json")
         self._frozen_stamp: tuple[int, int, int] | None = None
         self._frozen_index: dict[int, dict[str, dict]] = {}
         self.lock = asyncio.Lock()  # 通关记录（data_file）：全员采集和个人更新一次只能有一个在写
-        self.builds_lock = asyncio.Lock()  # 配装（只读名片的那一轮不碰通关记录，所以不占上面那把锁）
+        self.builds_lock = asyncio.Lock()  # 配装（/竞速更新 不碰它，所以不占上面那把锁）
         self._saving = asyncio.Lock()  # 多个出口同时到保存时间时，按顺序发布快照
         self._writing = threading.RLock()  # 退出时的读改写不能覆盖刚保存的采集结果
         self._publish = threading.Lock()  # 序列化期间仍能退出，只和最终复核、替换互斥
@@ -222,13 +221,12 @@ class EchoStore:
                     raise
 
     async def _persist(
-        self, data: dict, *, clears: bool = True, builds: BuildStore | None = None, build_members: dict | None = None,
+        self, data: dict, *, builds: BuildStore | None = None, build_members: dict | None = None,
     ) -> None:
         """快照交给写线程独占，两份文件之间不设取消点。"""
 
         def save() -> None:
-            if clears:
-                self._save(data)
+            self._save(data)
             if builds is not None and build_members is not None:
                 kept = {owner: member for owner, member in build_members.items() if owner in data["members"]}
                 self._save(builds.snapshot(kept), builds.data_file)
@@ -327,27 +325,24 @@ class EchoStore:
             roles = (await _load_roles(session, [owner], False)).get(owner)
             if roles is None:
                 return "unbound", before, {}
-            await self._member(session, owner, data, stats, set(), None, True, roles)
+            await self._member(session, owner, data, stats, set(), None, roles)
         if not stats["ok"]:
             return "failed", before, {}
         data["schema"] = ECHO_SCHEMA
         await self._persist(data)
         return "ok", before, dict(data["members"][owner]["records"])
 
-    async def collect(self, builds: BuildStore | None = None, clears: bool = True, gated: bool = False) -> dict[str, int]:
+    async def collect(self, builds: BuildStore, gated: bool = False) -> dict[str, int]:
         """把每位已绑定且未退出的群友拉取一遍；返回用于日志的计数。
 
-        传入 `builds` 时还会读取每位群友的名片，把干员配装存进去。
-        `clears=False` 只读名片（群友保留上一轮的通关记录）。
+        还会读取每位群友的名片，把干员配装存进 `builds`。
         `gated`：每晚那一轮按活跃档（plugins/skland_activity）跳过没在线过、还没轮到的人，他们留着之前的记录和配装。
         """
         async with contextlib.AsyncExitStack() as held:
-            if builds is not None:
-                await held.enter_async_context(self.builds_lock)
-            if clears:  # 只读名片的那一轮不写通关记录：不挡 /竞速更新
-                self.collecting = True  # 还在等别人的 /竞速更新 时就算：封禁不会排到这一整轮后面
-                held.callback(setattr, self, "collecting", False)
-                await held.enter_async_context(self.lock)
+            await held.enter_async_context(self.builds_lock)
+            self.collecting = True  # 还在等别人的 /竞速更新 时就算：封禁不会排到这一整轮后面
+            held.callback(setattr, self, "collecting", False)
+            await held.enter_async_context(self.lock)
             # 拿到锁才算开始：两趟赶到一起时，后一趟在等锁的时候不记开始，前一趟的结束行就不会让它看起来已经停了。
             # deploy/restart_when_idle.py 认这三行的开头（开始了没结束就不重启），改字时两边一起改
             started, stats = time.time(), Counter()
@@ -355,31 +350,25 @@ class EchoStore:
             held.push_async_exit(_log_end(started, stats))
             optout = self.optout()
             data = await asyncio.to_thread(self.load)
-            built = await asyncio.to_thread(builds.load) if builds is not None else {}
-            if built.get("members") is None:
-                built["members"] = {}
+            built = await asyncio.to_thread(builds.load)
             try:
-                await self._collect_into(data, stats, optout, builds, built, clears, gated)
+                await self._collect_into(data, stats, optout, builds, built, gated)
             finally:  # 失败后也要保存：已拉取的群友留新记录，其余的留旧记录
-                if clears:
-                    data["schema"] = ECHO_SCHEMA
-                await self._persist(data, clears=clears, builds=builds, build_members=built["members"])
+                data["schema"] = ECHO_SCHEMA
+                await self._persist(data, builds=builds, build_members=built["members"])
             return dict(stats)
 
     async def _collect_into(
-        self, data: dict, stats: Counter, optout: set[int], builds: BuildStore | None, built: dict,
-        clears: bool, gated: bool = False,
+        self, data: dict, stats: Counter, optout: set[int], builds: BuildStore, built: dict, gated: bool = False,
     ) -> None:
-        build_members = built["members"] if builds is not None else None
+        build_members = built["members"]
         async with get_session() as session:
             owners = await _with_accounts(session)
             openids = await _all_openids(session) if gated else {}
             away = await paused_owners(session)
-        old_clears = clears and data.get("schema", ECHO_SCHEMA) != ECHO_SCHEMA
-        if old_clears or (builds is not None and not builds.current(built)):
+        if data.get("schema", ECHO_SCHEMA) != ECHO_SCHEMA or not builds.current(built):
             away, gated = set(), False  # 提取规则变了：这一轮所有人都重拉，旧格式的记录不能挂上新的版本号
-        if clears:
-            _drop_unbound(data["members"], {*owners}, stats)
+        _drop_unbound(data["members"], {*owners}, stats)
         done, saved = 0, time.monotonic()
         read: set[int] = set()  # 已经轮到过的
         missed: set[int] = set()  # 这一轮没拉到通关记录的群友：上一轮的记录先留着，这一轮结束时再定
@@ -394,17 +383,17 @@ class EchoStore:
                 async with get_session(expire_on_commit=False, autoflush=False) as session:
                     skip = None
                     if gated and owner not in away and owner not in optout:
-                        skip = await _skip(session, owner, _last_read(owner, data, build_members, roles.default),
-                                           roles.usable_ids(), openids.get(owner, []))
+                        skip = _skip(_last_read(owner, data, build_members, roles.default),
+                                     roles.usable_ids(), openids.get(owner, []))
                     if skip is not None:
                         stats[skip] += 1
-                    elif await self._member(session, owner, data, stats, optout, build_members, clears,
+                    elif await self._member(session, owner, data, stats, optout, build_members,
                                             roles, owner in away, again):
                         missed.add(owner)
                 done += 1
                 if done % 20 == 0:
                     logger.info(f"War Echoes collection progress: {done}/{len(read)} members, {dict(stats)}")
-                if clears and time.monotonic() - saved >= SAVE_SECONDS:  # 榜单读的是这个文件：先把目前新拿到的显示出来
+                if time.monotonic() - saved >= SAVE_SECONDS:  # 榜单读的是这个文件：先把目前新拿到的显示出来
                     saved = time.monotonic()
                     # 其他 worker 只整条替换成员记录，复制索引即可隔离这一刻的快照。
                     snapshot = {**data, "schema": ECHO_SCHEMA, "members": data["members"].copy()}
@@ -415,7 +404,7 @@ class EchoStore:
             addresses, _ = await exits.live()
             while owners:
                 read.update(owners)
-                queue = _RoleQueue(owners, WORKERS * len(addresses), builds is not None or gated, optout)
+                queue = _RoleQueue(owners, WORKERS * len(addresses), optout)
                 async with asyncio.TaskGroup() as group:  # 一个 worker 失败会在最终保存前停掉其他 worker
                     for address in addresses:
                         for _ in range(WORKERS):
@@ -425,7 +414,7 @@ class EchoStore:
                     async with get_session() as session:
                         owners = [owner for owner in await _with_accounts(session) if owner not in read]
             finished = True
-            if again and build_members is not None:
+            if again:
                 await self._reread_cards(again, build_members, stats)
         except ExceptionGroup as failed:  # 调用方按异常类型记录原因：抛出里面的第一个异常，不抛 ExceptionGroup
             raise failed.exceptions[0] from None
@@ -434,7 +423,7 @@ class EchoStore:
 
     async def _member(
         self, session: AsyncSession, owner: int, data: dict, stats: Counter, optout: set[int],
-        build_members: dict | None, clears: bool, roles: _Roles,
+        build_members: dict | None, roles: _Roles,
         paused: bool = False, again: list[int] | None = None,
     ) -> bool:
         """拉取一位群友；返回这一轮是否没拉到他的通关记录。"""
@@ -451,11 +440,10 @@ class EchoStore:
             return False
         pairs = roles.attach(session, owner)
         user, char = pairs[0]
-        failed = False
         snapshot = None
         # API 返回错误 code 时不再重试；其他失败（网络、登录）重试一次。仍然失败的群友由 _settle_missed
         # 在这一轮结束时决定：删掉（免得过时的通关记录留在榜单上），或者像森空岛故障时留着上一轮的记录。
-        for attempt in range(2 if clears else 0):
+        for attempt in range(2):
             try:
                 echoes = await _fetch(WAR_ECHOES_URL, user, char)
                 records = _extract(echoes["warEchoes"])
@@ -470,13 +458,11 @@ class EchoStore:
             except Exception as e:
                 if isinstance(e, RecordError) or attempt:
                     _count_failure(stats, "", e)
-                    failed = True
                     break
                 await asyncio.sleep(REQUEST_GAP * 2)
         card = None
-        if build_members is not None and (snapshot is not None or owner in data["members"]) and not failed:
-            if clears:
-                await asyncio.sleep(REQUEST_GAP)
+        if build_members is not None and snapshot is not None:
+            await asyncio.sleep(REQUEST_GAP)
             card = await self._card(owner, pairs, build_members, stats, "builds")
         # 先提交刷新的令牌，失败时保留上一轮的快照，不把写库错误算成森空岛故障。
         if await _commit(session, stats):
@@ -489,7 +475,7 @@ class EchoStore:
             elif isinstance(card, RETRYABLE) and again is not None:
                 again.append(owner)
         await asyncio.sleep(REQUEST_GAP)
-        return failed
+        return snapshot is None
 
     async def _card(
         self, owner: int, pairs: list[tuple[SkUser, _Role]], build_members: dict,
@@ -511,7 +497,7 @@ class EchoStore:
         await asyncio.sleep(CARD_RETRY_PAUSE)
         stats["builds_reread"] = len(again)
         # 等待期间可能解绑或切换了默认角色，重读时另起一批查询。
-        queue = _RoleQueue(again, WORKERS, True, set())
+        queue = _RoleQueue(again, WORKERS, set())
 
         async def worker() -> None:
             while item := await queue.take():
@@ -573,23 +559,19 @@ def _drop_unbound(members: dict[int, dict], bound: set[int], stats: Counter) -> 
         stats["unbound_dropped"] += 1
 
 
-def _last_read(owner: int, data: dict, build_members: dict | None, default: _Role | None) -> float | None:
+def _last_read(owner: int, data: dict, build_members: dict, default: _Role | None) -> float | None:
     """上次读这个人的时间：通关记录和配装里较早的那个（/竞速更新 只更新通关记录，名片也可能单独没读到）；缺一样就是 None。"""
     kept = data["members"].get(owner)
     if not kept or default is None or kept.get("character_id", default.id) != default.id:  # 没记角色的是以前存的
         return None
-    if build_members is None:
-        return kept["ts"]
     built = build_members.get(owner)
     return min(kept["ts"], built["ts"]) if built else None
 
 
-async def _skip(
-    session: AsyncSession, owner: int, last_read: float | None, roles: list[int], openids: list[str],
-) -> str | None:
+def _skip(last_read: float | None, roles: list[int], openids: list[str]) -> str | None:
     """活跃档：这一晚不读这个人时返回原因（idle：上次读过之后没在线过；not_due：还没轮到），照读时为 None。定不了时照读。"""
     try:
-        verdict = await activity.stored_verdict(session, "endfield", owner, last_read, roles=roles, openids=openids)
+        verdict = activity.stored_verdict("endfield", last_read, roles=roles, openids=openids)
     except Exception as e:
         logger.warning(f"War Echoes: activity tier unknown, read anyway ({type(e).__name__})")
         return None
@@ -858,7 +840,7 @@ def usage_rates(data: Mapping, group_members: set[int], stage_keys: set[str] | N
     return total, counts
 
 
-def partners(data: Mapping, same: dict[str, str] | None = None, mates_top: int = 6, teams_top: int = 3) -> dict[str, dict]:
+def partners(data: Mapping, same: dict[str, str] | None = None) -> dict[str, dict]:
     """根据群友已存的通关记录，统计每个干员：有多少群友带它通关、和谁组队，以及最常见的完整阵容。
     每位群友对每个队友、每种阵容只算一次，这样一个人的大量通关不会压过其他人。
     `same` 把同一干员的不同 id 映射为一个（管理员）。"""
@@ -879,6 +861,6 @@ def partners(data: Mapping, same: dict[str, str] | None = None, mates_top: int =
             mates.setdefault(cid, Counter()).update(others)
             lineups.setdefault(cid, Counter()).update(t for t in teams[cid] if len(t) == 4)
     return {
-        cid: {"n": n, "mates": mates[cid].most_common(mates_top), "teams": [[list(t), c] for t, c in lineups[cid].most_common(teams_top)]}
+        cid: {"n": n, "mates": mates[cid].most_common(6), "teams": [[list(t), c] for t, c in lineups[cid].most_common(3)]}
         for cid, n in users.items()
     }

@@ -91,7 +91,7 @@ async def check(account_id: int, session, apply: bool, away: dict[int, float],
         return True
 
     since = away.get(owner_id)
-    if since is not None and skland_away.overdue(since, time.time(), skland_away.AWAY_DAYS) and await skland_away.still_away(session, owner_id, since):
+    if since is not None and skland_away.overdue(since, time.time()) and await skland_away.still_away(session, owner_id, since):
         await remove("left_accounts", "账号：不在机器人所在的任何群，也不是机器人好友")
         return
     try:

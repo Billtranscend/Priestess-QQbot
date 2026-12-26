@@ -26,9 +26,7 @@ branch_labels = ("skland",)
 depends_on = None
 
 
-def upgrade(name: str = "") -> None:
-    if name:
-        return
+def upgrade() -> None:
     db = op.get_bind()
     if sa.inspect(db).has_table("skland_user"):
         if db.scalar(sa.text("SELECT count(*) FROM skland_user")):
@@ -101,7 +99,5 @@ def upgrade(name: str = "") -> None:
     op.create_index(op.f("ix_skland_gacha_record_pool_id"), "skland_gacha_record", ["pool_id"])
 
 
-def downgrade(name: str = "") -> None:
-    if name:
-        return
+def downgrade() -> None:
     raise CommandError(NO_WAY_BACK)

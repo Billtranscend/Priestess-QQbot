@@ -144,7 +144,7 @@ def aggregate(members: dict, exclude: set[int] = frozenset()) -> dict:
     return {"operators": operators, "sets": sets}
 
 
-def wearers(members: dict, names: set[str], exclude: set[int] = frozenset(), top: int = 8) -> dict:
+def wearers(members: dict, names: set[str], exclude: set[int] = frozenset()) -> dict:
     """至少穿了 `names` 中一件的配装（Lv70+ 干员）：{"n", "operators": [(干员, 穿着的份数, 该干员全部配装数)]}。
 
     用于不属于任何套装的散件，它们不在 aggregate() 的套装统计里。
@@ -157,7 +157,7 @@ def wearers(members: dict, names: set[str], exclude: set[int] = frozenset(), top
             totals[name] += 1
             wearing[name] += any(e and e[0] in names for e in build["equips"])
     wearing = +wearing
-    return {"n": sum(wearing.values()), "operators": [(op, count, totals[op]) for op, count in wearing.most_common(top)]}
+    return {"n": sum(wearing.values()), "operators": [(op, count, totals[op]) for op, count in wearing.most_common(8)]}
 
 
 class BuildStore:

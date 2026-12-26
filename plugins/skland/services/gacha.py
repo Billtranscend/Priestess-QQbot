@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_scoped_session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from plugins.ark_tables import gacha_table_data
 from plugins.skland_pools import ef_gacha_pool_data
@@ -43,7 +43,7 @@ PULL_COLUMNS = (
 )
 
 
-async def read_pulls(character_id: int, session: AsyncSession | async_scoped_session) -> list[Pull]:
+async def read_pulls(character_id: int, session: AsyncSession) -> list[Pull]:
     """一个角色的全部记录，按存下的先后。"""
     rows = await session.execute(
         select(*PULL_COLUMNS).where(GachaRecord.character_id == character_id).order_by(GachaRecord.id))

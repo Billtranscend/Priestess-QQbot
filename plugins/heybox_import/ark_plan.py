@@ -268,13 +268,13 @@ def build_ark_plan(result: dict, uid: str, official: list[Official], game_pools:
             if heybox.get("gacha_type") in SHARED:
                 strays.setdefault(SHARED[heybox["gacha_type"]], []).append(heybox)
             else:
-                plan.pools.append(PoolResult("", f"{heybox['name']}所在的卡池", skipped=UNRECORDED))
+                plan.pools.append(PoolResult(f"{heybox['name']}所在的卡池", skipped=UNRECORDED))
             continue
         detail = heybox.get("detail") or {}
         kind, name = detail.get("gacha_type"), _bare(detail.get("name", ""))
         alone = kind == "limited" or bool(detail.get("is_separated"))  # 保底只在这个卡池里计（跨年欢庆的类型小黑盒有时标限定、有时空着）
         if not alone and kind not in SHARED:
-            plan.pools.append(PoolResult(str(detail.get("pool_id") or ""), name, skipped="暂不支持的卡池类型"))
+            plan.pools.append(PoolResult(name, skipped="暂不支持的卡池类型"))
             continue
         game, entries = _match(detail, game_pools, name), _six_stars(heybox)
         problem = ""
@@ -289,7 +289,7 @@ def build_ark_plan(result: dict, uid: str, official: list[Official], game_pools:
     for key, entries in strays.items():
         if not _add_strays(groups.setdefault(key, []), entries, result.get("head_info") or {}, key):
             broken.add(key)
-            plan.pools += [PoolResult("", f"{e['name']}所在的卡池", skipped=UNRECORDED) for e in entries]
+            plan.pools += [PoolResult(f"{e['name']}所在的卡池", skipped=UNRECORDED) for e in entries]
 
     staged: list[tuple[list[_Pool], dict[int, dict], bool]] = []
     for key, members in groups.items():
@@ -308,7 +308,7 @@ def build_ark_plan(result: dict, uid: str, official: list[Official], game_pools:
             known = _place_each(members)
         if known is None:
             for pool in members:
-                plan.pools.append(PoolResult(pool.game.pool_id if pool.game else "", pool.name, skipped=pool.problem or "小黑盒数据自身对不上（六星的保底计数与卡池抽数不符）"))
+                plan.pools.append(PoolResult(pool.name, skipped=pool.problem or "小黑盒数据自身对不上（六星的保底计数与卡池抽数不符）"))
             continue
         staged.append((members, known, estimated))
 
@@ -321,9 +321,9 @@ def build_ark_plan(result: dict, uid: str, official: list[Official], game_pools:
     for members, known, estimated in staged:
         for pool in members:
             if pool.game is None:
-                plan.pools.append(PoolResult("", pool.name, skipped=pool.problem))
+                plan.pools.append(PoolResult(pool.name, skipped=pool.problem))
                 continue
-            outcome = PoolResult(pool.game.pool_id, pool.name)
+            outcome = PoolResult(pool.name)
             part = pool
             if pool.game.pool_id in covered:
                 part = _head(pool, known, official)

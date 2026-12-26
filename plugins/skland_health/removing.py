@@ -31,21 +31,19 @@ taken: Counter = Counter()  # 这次运行每种原因已经删了（或正在�
 export_path: Path | None = None  # 这次运行的备份文件；预览时为 None，什么都不写
 
 
-async def drop_role(char: Character, session, export: Counter, why: dict | None = None) -> None:
+async def drop_role(char: Character, session, export: Counter, why: dict) -> None:
     """删掉这个角色（未提交）并把删掉的追加进备份，why 是这次删除的原因；提交由调用方做。"""
     removed = backup.empty()
     await removal.remove_role(char, session, removed)
-    if why:
-        removed["why"] = why  # 备份和恢复只认三张表的键，多一个键不影响
+    removed["why"] = why  # 备份和恢复只认三张表的键，多一个键不影响
     await _checkpoint(removed, export)
 
 
-async def drop_user(user: SkUser, session, export: Counter, why: dict | None = None) -> None:
+async def drop_user(user: SkUser, session, export: Counter, why: dict) -> None:
     """解绑这个账号（未提交）并把删掉的追加进备份，why 是这次删除的原因；提交由调用方做。"""
     removed = backup.empty()
     await removal.remove_user(user, session, removed)
-    if why:
-        removed["why"] = why
+    removed["why"] = why
     await _checkpoint(removed, export)
 
 

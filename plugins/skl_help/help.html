@@ -3,15 +3,14 @@
 <head>
 <meta charset="utf-8">
 <style>
-/* shared Endfield theme: copy of plugins/ef_theme css() */
+/* 终末地的公用样式：抄自 plugins/ef_theme 的 css()，只留这一页用到的 */
 /*EF_FONTS*/
 
 :root {
   --ef-bg: #e3e3df; --ef-grid: rgba(20,20,20,.045);
   --ef-panel: #f5f5f2; --ef-panel-2: #ebebe6; --ef-line: #cbcbc4; --ef-line-2: #deded8;
   --ef-ink: #151515; --ef-sub: #66665f; --ef-faint: #96968e;
-  --ef-yellow: #ffe100; --ef-yellow-2: #f2d500; --ef-dark: #1b1c1e; --ef-dark-2: #2b2c2f;
-  --ef-red: #e0452b; --ef-green: #2a9358; --ef-blue: #2f6fbe;
+  --ef-yellow: #ffe100; --ef-dark: #1b1c1e; --ef-dark-2: #2b2c2f;
   --ef-cjk: "WenQuanYi Zen Hei", sans-serif;
   --ef-num: "EF Num", "Liberation Sans Narrow", "WenQuanYi Zen Hei", sans-serif;
 }
@@ -19,7 +18,6 @@
 body.ef { font-family: var(--ef-cjk); color: var(--ef-ink); background-color: var(--ef-bg);
   background-image: linear-gradient(var(--ef-grid) 1px, transparent 1px), linear-gradient(90deg, var(--ef-grid) 1px, transparent 1px);
   background-size: 24px 24px; }
-.ef-num { font-family: var(--ef-num); font-variant-numeric: tabular-nums; letter-spacing: .2px; }
 
 /* page header: dark plate, yellow spine, hazard strip */
 .ef-head { position: relative; background: var(--ef-dark); color: #f4f4f0; padding: 20px 26px 22px 34px; overflow: hidden; }
@@ -29,10 +27,6 @@ body.ef { font-family: var(--ef-cjk); color: var(--ef-ink); background-color: va
 .ef-head .k { font-family: var(--ef-num); font-weight: 600; font-size: 15px; letter-spacing: 4px; color: var(--ef-yellow); text-transform: uppercase; }
 .ef-head h1 { font-size: 40px; font-weight: 900; margin-top: 6px; letter-spacing: 1px; }
 .ef-head h1 em { font-style: normal; color: var(--ef-yellow); }
-.ef-head p { margin-top: 6px; font-size: 17px; color: #b9b9b2; }
-.ef-head .code { position: absolute; right: 24px; top: 18px; text-align: right; font-family: var(--ef-num); font-weight: 600;
-  font-size: 14px; letter-spacing: 2px; color: #8d8d86; line-height: 1.5; }
-.ef-head .code b { display: block; font-size: 30px; color: #f4f4f0; letter-spacing: 1px; }
 
 /* section panel */
 .ef-sec { margin-top: 16px; background: var(--ef-panel); border: 1px solid var(--ef-line); }
@@ -42,14 +36,7 @@ body.ef { font-family: var(--ef-cjk); color: var(--ef-ink); background-color: va
 .ef-sec > h3 small { margin-left: auto; font-family: var(--ef-num); font-weight: 600; font-size: 14px; letter-spacing: 1px; color: var(--ef-sub); }
 .ef-sec > h3 small.cjk { font-family: var(--ef-cjk); font-weight: 400; letter-spacing: 0; }
 
-/* small parts */
-.ef-tag { display: inline-block; font-size: 13px; padding: 1px 8px; border: 1px solid var(--ef-ink); background: var(--ef-panel); }
-.ef-tag.y { background: var(--ef-yellow); } .ef-tag.d { background: var(--ef-ink); color: #f4f4f0; }
-.ef-rank { display: inline-block; width: 26px; height: 26px; line-height: 26px; text-align: center; font-family: var(--ef-num);
-  font-weight: 700; font-size: 17px; background: var(--ef-panel-2); border: 1px solid var(--ef-line); }
-.ef-rank.r1 { background: var(--ef-yellow); border-color: var(--ef-ink); }
-.ef-rank.r2, .ef-rank.r3 { background: var(--ef-ink); color: #f4f4f0; border-color: var(--ef-ink); }
-.ef-empty { padding: 14px 16px; color: var(--ef-faint); font-size: 16px; }
+/* 页脚 */
 .ef-foot { margin-top: 14px; display: flex; justify-content: space-between; align-items: center; gap: 16px; font-size: 13px; color: var(--ef-sub); line-height: 1.6; }
 .ef-foot .mark { font-family: var(--ef-num); font-weight: 600; letter-spacing: 3px; color: var(--ef-ink); white-space: nowrap; }
 .ef-foot .mark:before { content: ""; display: inline-block; width: 18px; height: 8px; margin-right: 8px; vertical-align: 1px;
@@ -62,8 +49,6 @@ body { width: 1080px; padding: 26px; }
 .ef-head .chips span { font-size: 18px; padding: 3px 12px; border: 1px solid #55554f; color: #e6e6e0; background: var(--ef-dark-2); }
 .ef-head { padding-bottom: 26px; }
 
-.row { display: flex; gap: 16px; margin-top: 16px; align-items: stretch; }
-.row .ef-sec { flex: 1; margin-top: 0; }
 .ef-sec > h3 { font-size: 24px; }
 .ef-sec > h3 small.cjk { font-size: 17px; }
 .bd { padding: 12px 18px 14px; font-size: 20px; line-height: 1.65; }

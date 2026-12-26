@@ -31,7 +31,7 @@ _BASE = """
   --ef-ink: #151515; --ef-sub: #66665f; --ef-faint: #96968e;
   --ef-yellow: #ffe100; --ef-yellow-2: #f2d500; --ef-dark: #1b1c1e; --ef-dark-2: #2b2c2f;
   --ef-silver: #b7bcc3; --ef-copper: #c2662c;
-  --ef-red: #e0452b; --ef-green: #2a9358; --ef-blue: #2f6fbe;
+  --ef-red: #e0452b; --ef-green: #2a9358;
   --ef-cjk: "WenQuanYi Zen Hei", sans-serif;
   --ef-num: "EF Num", "Liberation Sans Narrow", "WenQuanYi Zen Hei", sans-serif;
 }
@@ -219,13 +219,13 @@ TAIL_NOTES = (
 )
 
 
-def foot(text: str, mark: str = "PRIESTESS SYSTEM", notes: tuple[str, ...] | list[str] | None = None, tail: bool = True, title: str = "读图说明") -> str:
+def foot(text: str, notes: tuple[str, ...] | list[str] | None = None, tail: bool = True, title: str = "读图说明") -> str:
     """页脚行。长页面会在它上方加一块说明板（`notes`，可以用 HTML）。
 
     QQ 手机端看图时，占满屏幕的图片底部会被「查看原图」/保存/转发按钮盖住。说明板占住这个位置，
     让最后几行内容不被挡；它在页面里才打开，因为那里才知道最终高度。
     """
-    line = f'<div class="ef-foot"><span>{text}</span><span class="mark">{mark}</span></div>'
+    line = f'<div class="ef-foot"><span>{text}</span><span class="mark">PRIESTESS SYSTEM</span></div>'
     if not tail:
         return line
     lines = "".join(f'<div class="ln">{note}</div>' for note in (notes or TAIL_NOTES))

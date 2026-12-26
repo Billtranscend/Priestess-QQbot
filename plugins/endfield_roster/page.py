@@ -282,9 +282,9 @@ def _level(level: int) -> str:
     return f'<b class="lv"><i>Lv.</i>{level}</b>'
 
 
-def _hexagon(cx: float, cy: float, r: float = 5.6) -> str:
+def _hexagon(cx: float, cy: float) -> str:
     corners = ((1, 0), (0.5, 0.866), (-0.5, 0.866), (-1, 0), (-0.5, -0.866), (0.5, -0.866))
-    return " ".join(f"{cx + r * x:.2f},{cy + r * y:.2f}" for x, y in corners)
+    return " ".join(f"{cx + 5.6 * x:.2f},{cy + 5.6 * y:.2f}" for x, y in corners)
 
 
 def _mastery(level: int) -> str:
