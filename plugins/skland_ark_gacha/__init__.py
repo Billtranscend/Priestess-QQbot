@@ -14,8 +14,7 @@
 此外，成员绑定的每个账号下的每个明日方舟角色每天同步一次，和终末地同在 00:30 开始
 （有自己的队列和 worker，用同一个 Queue 类；登录已过期时的处理也一样）。官方 API 只保留有限时间内的抽卡记录，所以游戏
 不再返回的记录，这里保存的仍然在。绑定之后（plugins.skland_bind_sign）立刻排一次同步，结束时通知
-sync_listeners；有明日方舟角色但还从未同步过的成员，也会在 SEEN_SECONDS 内排进队列，已有成员在本插件
-装上后都靠它同步了一次。
+sync_listeners。
 """
 
 from __future__ import annotations
@@ -65,8 +64,6 @@ STATE = ROOT / "data/skland_auto_gacha/ark_queue.sqlite3"
 TRIGGER = CronTrigger(hour=DAY_STARTS[0], minute=DAY_STARTS[1], second=0, timezone=TZ)
 DAILY_ID = "skland_auto_arkgacha_daily"
 WORKER_ID = "skland_auto_arkgacha_worker"
-SEEN_ID = "skland_auto_arkgacha_seen"
-SEEN_SECONDS = 60
 WORKERS = 10  # 同时同步的成员数，每个出口各这么多；问森空岛的速度由 skland_exits 封顶
 REQUEST_GAP = 2  # 同一个 worker 两个成员之间的秒数
 NO_RECORDS = "还没有保存的抽卡记录，请发送 /mrfz抽卡记录更新 拉取数据"
@@ -421,19 +418,6 @@ async def queue_daily() -> None:
         logger.info("auto-arkgacha daily_queued users={} of={}", count, len(owners))
 
 
-async def queue_unseen() -> None:
-    """有明日方舟角色却从未同步过的成员：新绑定的，以及刚开始时的所有人（一次）。"""
-    if _queue is None or _stopping:
-        return
-    with _queue.connection() as db:
-        known = {row[0] for row in db.execute("SELECT user_id FROM results UNION SELECT user_id FROM pending")}
-    if unseen := set(await _owners()) - known:
-        async with get_session() as session:
-            unseen -= await paused_owners(session)
-        for owner in unseen:
-            _queue.enqueue(owner)
-
-
 async def poll_queue() -> None:
     global _active
     if not _stopping and (_active is None or _active.done()):
@@ -441,7 +425,7 @@ async def poll_queue() -> None:
 
 
 def queue_after_binding(owner_id: int) -> bool:
-    """绑定（第一个账号、另一个账号、重新登录）之后立刻排一次同步，不等 queue_unseen。排上了返回 True。"""
+    """绑定（第一个账号、另一个账号、重新登录）之后立刻排一次同步。排上了返回 True。"""
     if _queue is None or _stopping:
         return False
     _queue.enqueue(owner_id)
@@ -555,13 +539,6 @@ async def _daily_tick() -> None:
         logger.error("auto-arkgacha daily_queue_failed error_type={}", type(exc).__name__)
 
 
-async def _unseen_tick() -> None:
-    try:
-        await queue_unseen()
-    except Exception as exc:
-        logger.error("auto-arkgacha unseen_queue_failed error_type={}", type(exc).__name__)
-
-
 @on_start
 async def _start() -> None:
     global _queue, _stopping
@@ -575,7 +552,6 @@ async def _start() -> None:
     _stopping = False
     scheduler.add_job(_daily_tick, TRIGGER, id=DAILY_ID, replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=86400)
     scheduler.add_job(poll_queue, "interval", seconds=10, id=WORKER_ID, replace_existing=True, max_instances=1, coalesce=True)
-    scheduler.add_job(_unseen_tick, "interval", seconds=SEEN_SECONDS, id=SEEN_ID, replace_existing=True, max_instances=1, coalesce=True)
 
 
 @on_stop

@@ -26,7 +26,7 @@ from pydantic import BaseModel
 from plugins.skland.config import DATA_DIR, GACHA_DATA_PATH
 from plugins.skland.errors import RequestException
 
-CATALOG_FAILED = "加载干员目录失败，请尝试同步游戏数据: {}"
+CATALOG_FAILED = "明日方舟的干员资料还没准备好，请稍后再试"
 POOL_TABLE = "gacha_table.json"
 OPERATOR_TABLES = ("character_table.json", "char_patch_table.json", "uniequip_table.json", "handbook_info_table.json",
                    "handbook_team_table.json")
@@ -390,7 +390,8 @@ class ArkTables:
             operators = _operators({name: _read(GACHA_DATA_PATH / name) for name in OPERATOR_TABLES})
             catalog = _catalog(operators, self._profiles)
         except BROKEN as e:
-            raise RequestException(CATALOG_FAILED.format(type(e).__name__)) from e
+            logger.warning(f"Arknights operator tables not usable: {type(e).__name__}")
+            raise RequestException(CATALOG_FAILED) from e
         self._operators, self.operator_catalog = operators, catalog
         return catalog
 

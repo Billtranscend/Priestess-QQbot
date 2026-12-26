@@ -159,7 +159,7 @@ article > header em::before { content: ""; width: 2px; height: 12px; }
       <div>
         <div class="name">
           <h3>{{ role.nickname }}</h3>
-          {% if role.is_local_default %}<em>插件默认</em>{% endif %}
+          {% if role.is_local_default %}<em>指令默认</em>{% endif %}
           {% if not role.is_available %}<em>{{ role.unavailable_reason }}</em>{% endif %}
         </div>
         <div class="server">

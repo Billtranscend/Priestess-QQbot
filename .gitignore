@@ -9,7 +9,6 @@ __pycache__/
 !.env.example
 data/
 cache/
-config/
 backups/
 
 # 只在本机用的插件，bot.py 会自动加载这里的包

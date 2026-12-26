@@ -31,7 +31,7 @@ _BASE = """
   --ef-ink: #151515; --ef-sub: #66665f; --ef-faint: #96968e;
   --ef-yellow: #ffe100; --ef-yellow-2: #f2d500; --ef-dark: #1b1c1e; --ef-dark-2: #2b2c2f;
   --ef-silver: #b7bcc3; --ef-copper: #c2662c;
-  --ef-red: #e0452b; --ef-green: #2a9358;
+  --ef-red: #e0452b;
   --ef-cjk: "WenQuanYi Zen Hei", sans-serif;
   --ef-num: "EF Num", "Liberation Sans Narrow", "WenQuanYi Zen Hei", sans-serif;
 }

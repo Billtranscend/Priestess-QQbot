@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .events import Role
 
-SELF = "@self"  # 群成员里我自己的那一行，记着我在那个群的身份
+SELF = "@self"  # 更早的版本在成员表里记过我自己：现在不写了，留着的行要跳过
 
 # 改这里的表，已有的文件不会跟着变：要另外换成新的样子
 SCHEMA = """
@@ -271,7 +271,7 @@ class People:
         return [Member(row["openid"], row["name"]) for row in rows]
 
     def role_in(self, group: str, person: str) -> Role:
-        """他在群里的身份；退了群的、没见过的是空的。问我自己的时 person 用 SELF：有人 @ 过我才知道。"""
+        """他在群里的身份；退了群的、没见过的是空的。"""
         row = self._db.execute(f"SELECT role FROM members m WHERE m.group_openid = ? AND m.openid = ? AND {_STILL_IN}",
                                (group, person)).fetchone()
         return _role(row["role"]) if row is not None else ""

@@ -163,11 +163,11 @@ class _RoleQueue:
 
 
 class EchoStore:
-    def __init__(self, data_file: Path, optout_file: Path, frozen_file: Path | None = None) -> None:
+    def __init__(self, data_file: Path, optout_file: Path) -> None:
         self.data_file = data_file
         self.optout_file = optout_file
         self.layout_file = data_file.with_name("layout.json")
-        self.frozen_file = frozen_file or optout_file.with_name("frozen.json")
+        self.frozen_file = optout_file.with_name("frozen.json")
         self._frozen_stamp: tuple[int, int, int] | None = None
         self._frozen_index: dict[int, dict[str, dict]] = {}
         self.lock = asyncio.Lock()  # 通关记录（data_file）：全员采集和个人更新一次只能有一个在写
