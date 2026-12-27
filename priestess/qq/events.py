@@ -25,6 +25,7 @@ OPENID_LENGTH = 32
 MARKS = re.compile(r'(?P<everyone><@!?all>|<qqbot-at-everyone\s*/>)|<@!?(?P<at>\w+)>|<qqbot-at-user id="(?P<at2>\w+)"\s*/>'
                    r'|<#\w+>|<emoji:!?\w+>|<faceType=\d+,faceId="\d+",ext="[\w=]+">')
 KINDS = {"image": "picture", "voice": "voice", "audio": "voice", "video": "video"}
+NUDGE = 104  # 消息的种类：戳一戳。正文「某某戳了戳你」是平台写的，不是他说的话，不能当成他的回答
 
 
 # ── 人、文件、消息 ─────────────────────────────────────────────
@@ -190,7 +191,7 @@ def read(happened: Happened) -> Event | None:
         return None
     if not isinstance(happened.data, dict):
         raise Unreadable("data")
-    return reader(happened)
+    return None if happened.data.get("message_type") == NUDGE else reader(happened)
 
 
 # ── 取字段 ────────────────────────────────────────────────────
