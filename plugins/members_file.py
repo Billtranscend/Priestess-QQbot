@@ -46,6 +46,16 @@ def read(path: Path) -> dict:
         return data | {"members": _by_id(data.get("members") or {})}
 
 
+def one(path: Path, member: int) -> dict | None:
+    """只要一个成员的那份：别人的那些行不解析。没有他、读不了时是 None。"""
+    begins = f'"{member}": '
+    with contextlib.suppress(OSError, ValueError), path.open(encoding="utf-8", newline="\n") as file:
+        for line in file:
+            if line.startswith(begins):
+                return json.loads(line[len(begins):].removesuffix("\n").removesuffix(","))
+    return None
+
+
 def _by_id(members: dict[str, dict]) -> dict[int, dict]:
     """JSON 的键只能是文字：换回成员编号。"""
     return {int(text): member for text, member in members.items()}

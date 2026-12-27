@@ -30,6 +30,7 @@ PLUGINS = [
     "plugins.skland_sanity",
     "plugins.endfield_guide",
     "plugins.weekly_report",
+    "plugins.my_year",
     "plugins.game_calendar",
     "plugins.bans",
     "plugins.skland_health",

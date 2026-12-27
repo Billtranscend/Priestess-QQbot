@@ -86,6 +86,8 @@ plugins/
                                snapshot.json 是终末地的，arknights_snapshot.json 是明日方舟的
   heybox_import/               从小黑盒导入早期抽卡记录
   weekly_report/               本周任务（/本周任务，发指令时生成）
+  my_year/                     我的2026（/我的2026、/zmd2026、/mrfz2026）：两款游戏的名片和存下的记录各自变成同样的几件事
+                               （story.py，抽卡在 pulls.py），再用一个版式画（page.py）；每年十二月换一次年份
   game_calendar/               两款游戏的活动日历和活动开启通知：读游戏内的公告（api/），认出活动和卡池，
                                再和解包的游戏数据合在一起（services/）
   group_notice.py              一条通知发到各个群（活动开启、资料库更新）：能主动发言的群一起发，中途重启也不重复

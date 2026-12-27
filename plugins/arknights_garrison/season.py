@@ -127,6 +127,18 @@ class History:
             found.setdefault(role, {})[game_id] = [*row[:6], _bonds(row[6]), row[7]]
         return found
 
+    def played(self, uid: str, since: int, until: int) -> tuple[int, int]:
+        """一个角色在这段时间里开始的对局：（几局，一共几秒），不分赛季。库读不了时当作没有。"""
+        if not self.path.is_file():
+            return 0, 0
+        try:
+            with closing(self._connect()) as db:
+                return db.execute("SELECT count(*), coalesce(sum(max(ended - started, 0)), 0) FROM games "
+                                  "WHERE role = ? AND started >= ? AND started < ?", (role_key(uid), since, until)).fetchone()
+        except sqlite3.Error as e:
+            logger.warning(f"Arknights stronghold: season records not read ({type(e).__name__})")
+            return 0, 0
+
     def prune(self, uids: set[str]) -> int:
         """删掉不在 uids（还绑定着的明日方舟角色）里的角色的全部对局。
         uids 为空时什么也不删（多半是没读到角色表，不是真的没人了）。返回删掉了几个角色。"""

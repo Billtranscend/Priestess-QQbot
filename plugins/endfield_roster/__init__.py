@@ -90,7 +90,7 @@ async def _role_with_uid(session: AsyncSession, uid: str) -> tuple[SkUser, Chara
     return selected
 
 
-async def _load_card(
+async def load_card(
     session: AsyncSession, user: SkUser, character: Character, own: bool, model: type[EndfieldCard],
 ) -> EndfieldCard:
     await session.close()  # 问森空岛的时候不占着数据库连接；两个对象已经读出来的照样能用
@@ -185,5 +185,5 @@ async def show_card(asked: Asked, owner: MemberId, session: AsyncSession) -> Non
             return
         user, character = selected
     request = replace(request, words=tuple(word for word in request.words if word.casefold() not in EVERYONE))
-    card = await _load_card(session, user, character, own, TrainingCard if request.training else EndfieldCard)
+    card = await load_card(session, user, character, own, TrainingCard if request.training else EndfieldCard)
     await _send_page(box, card, request, own)

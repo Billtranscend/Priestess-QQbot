@@ -96,10 +96,10 @@ class SklandAPI:
 
     @staticmethod
     @retried()
-    async def ark_card(cred: CRED, uid: str) -> ArkCard:
+    async def ark_card(cred: CRED, uid: str, *, model: type[ArkCard] = ArkCard) -> ArkCard:
         failed = "获取明日方舟角色卡片失败"
         response = await _signed_get(cred, f"{V1}/game/player/info?uid={uid}")
-        return parsed(ArkCard, _data(response, failed), failed)
+        return parsed(model, _data(response, failed), failed)
 
     @staticmethod
     @retried()

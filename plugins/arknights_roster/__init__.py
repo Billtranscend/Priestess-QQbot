@@ -248,14 +248,16 @@ def render(card: ArkCard, catalog: dict[str, OperatorCatalogEntry], cards: list[
 
 
 @refresh_credentials
-async def _fetch_card(user: SkUser, char: Character) -> ArkCard:
-    return await SklandAPI.ark_card(CRED(cred=user.cred, token=user.cred_token), char.uid)
+async def _fetch_card(user: SkUser, char: Character, model: type[ArkCard]) -> ArkCard:
+    return await SklandAPI.ark_card(CRED(cred=user.cred, token=user.cred_token), char.uid, model=model)
 
 
-async def _load_card(session: AsyncSession, user: SkUser, character: Character, home: bool, own: bool) -> ArkCard:
+async def load_card(
+    session: AsyncSession, user: SkUser, character: Character, own: bool, model: type[ArkCard] = ArkCard, *, home: bool = True,
+) -> ArkCard:
     await session.close()  # 问森空岛的时候不占着数据库连接；两个对象已经读出来的照样能用
     try:
-        return await _fetch_card(user, character)
+        return await _fetch_card(user, character, model)
     except Exception as e:
         if text := await refused(e, user, character, own=own):
             await finish(text)
@@ -335,5 +337,5 @@ async def show_card(asked: Asked, owner: MemberId, session: AsyncSession) -> Non
     selected = await check_user_character(target, owner, session, app_code="arknights", role_index=request.role)
     if selected is None:  # 原因已经发出
         return
-    card = await _load_card(session, *selected, request.home, own)
+    card = await load_card(session, *selected, own, home=request.home)
     await _send_page(card, catalog, query, request, own)
