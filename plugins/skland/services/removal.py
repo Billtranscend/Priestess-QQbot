@@ -27,27 +27,18 @@ async def remove_role(char: Character, session, export: dict) -> None:
     records = (await session.scalars(select(GachaRecord).where(GachaRecord.character_id == char.id))).all()
     export["skland_gacha_record"] += [_row(r) for r in records]
     export["skland_characters"].append(_row(char))
-    # 显式删除：不管数据库是否执行 ON DELETE CASCADE 都正确。
-    await session.execute(delete(GachaRecord).where(GachaRecord.character_id == char.id))
-    await session.execute(delete(CharacterDefault).where(CharacterDefault.character_id == char.id))
-    await session.execute(delete(Character).where(Character.id == char.id))
-    await session.flush()
+    await erase_role(char, session)
 
 
 async def remove_user(user: SkUser, session, export: dict) -> None:
     """解绑一个森空岛账号，连同它的角色及其记录。"""
-    account_id = user.id
-    await lock_account(session, account_id)
-    role_ids = select(Character.id).where(Character.account_id == account_id)
+    await lock_account(session, user.id)
+    role_ids = select(Character.id).where(Character.account_id == user.id)
     records = (await session.scalars(select(GachaRecord).where(GachaRecord.character_id.in_(role_ids)))).all()
     export["skland_gacha_record"] += [_row(r) for r in records]
-    export["skland_characters"] += [_row(c) for c in await get_account_characters(account_id, session)]
+    export["skland_characters"] += [_row(c) for c in await get_account_characters(user.id, session)]
     export["skland_user"].append(_row(user))
-    await session.execute(delete(GachaRecord).where(GachaRecord.character_id.in_(role_ids)))
-    await session.execute(delete(CharacterDefault).where(CharacterDefault.character_id.in_(role_ids)))
-    await session.execute(delete(Character).where(Character.account_id == account_id))
-    await session.execute(delete(SkUser).where(SkUser.id == account_id))
-    await session.flush()
+    await erase_user(user, session)
 
 
 async def erase_role(char: Character, session) -> None:

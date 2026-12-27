@@ -170,6 +170,8 @@ async def start() -> None:
     global _connection
     await database.ready()
     scheduler.start(paused=True)
+    if bot.gateway is not None:  # 换 token、问网关地址要一秒多：趁别的还在准备先问好，重启时就少聋这么久
+        in_background(bot.gateway.find_address(), "Asking for the address of the platform")
     for hook in _starting:
         await _run(hook)
     scheduler.resume()

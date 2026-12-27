@@ -44,8 +44,6 @@ NOTICE_HOURS = 24  # 更新通知记下后最多补发这么久；之后还没�
 WHO = "Endfield wiki"  # 私聊超级用户失败时写日志用
 MANIFEST_FAILURES_BEFORE_ALERT = 3  # 数据站点暂时连不上不值得发消息
 ESSENCE_MAX = 3
-ESSENCE_COMMAND = "基质"
-ESSENCE_ALIASES = {"基质查询", "刷基质"}
 ESSENCE_NOT_FOUND = "没找到叫「{name}」的武器，换个名字试试，比如 /基质 寒夜幽影"
 ESSENCE_NONE = "{name} 没有基质词条（3 星武器装不了基质）"
 ESSENCE_TOO_MANY = "一次最多查 3 把武器"
@@ -162,9 +160,6 @@ def resolve_query(name: str, operators_only: bool = False) -> tuple[Result, str]
 def _look(message: Message) -> Work | None:
     text = message.text
     if not text.startswith("/") or len(text) > 30:
-        return None
-    # 名字匹配会去掉空格并容许错字，带参数的指令也可能误中。
-    if text.split(maxsplit=1)[0][1:] in {ESSENCE_COMMAND, *ESSENCE_ALIASES}:
         return None
     if (loaded := _resolver()) is None or (result := loaded[1].resolve(text[1:])) is None:
         return None
@@ -295,7 +290,7 @@ async def _essence_html(index: dict, selected: dict[str, str]) -> str:
 
     hits = [row for row in rows if row["hits"][0]]
     names = sorted({row["point"]["icon"] for row in hits if row["point"]["icon"]})
-    srcs = await asyncio.gather(*(_cached_image(data.enemy_icon_url(n), f"enemy_{n}.png") for n in names))
+    srcs = await asyncio.gather(*(_cached_image(data.enemy_icon_url(n), f"{n}.png") for n in names))
     icons = dict(zip(names, srcs))
     for row in hits:
         row["icon_src"] = icons.get(row["point"]["icon"], "")
@@ -304,7 +299,7 @@ async def _essence_html(index: dict, selected: dict[str, str]) -> str:
     return render.essence_weapon_html(weapon, icon, info["terms"], rows, version, selected[weapon["id"]])
 
 
-@command(ESSENCE_COMMAND, *ESSENCE_ALIASES)
+@command("基质", "基质查询", "刷基质")
 async def essence(asked: Asked) -> None:
     names = re.findall(r"[^\s，,、]+", asked.text)
     if not names:

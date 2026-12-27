@@ -55,6 +55,7 @@ async def _endfield(user: SkUser, role: Character) -> Sanity | None:
         raise RequestException(BAD_ANSWER) from None
 
 
+NO_ROLES = "没有找到已绑定的明日方舟或终末地角色"
 GAMES = {"arknights": ("明日方舟", _arknights), "endfield": ("终末地", _endfield)}
 
 
@@ -80,7 +81,7 @@ def _remaining(seconds: float) -> str:
 
 @command("理智")
 async def sanity(asked: Asked) -> None:
-    lines = []
+    lines, unread = [], False
     async with get_session(autoflush=False) as session:  # 刷新的 token 留到最后才提交：查下一个游戏时不占着写锁
         owner_id = await owner_id_of(session, asked.sender.id)
         if owner_id is None or not await get_accounts(owner_id, session):
@@ -93,8 +94,9 @@ async def sanity(asked: Asked) -> None:
                     lines.append(f"{label}：查询失败（{why}）")
                 continue
             if state is None:
+                unread = unread or await default_role(session, owner_id, game) is not None
                 continue
             note = "已回满" if state.is_full else f"约 {_remaining(state.full_ts - time.time())}后回满"
             lines.append(f"{label}：理智 {min(state.current, state.maximum)}/{state.maximum}，{note}")
         await keep_tokens(session, "Sanity")
-    await finish("\n".join(lines) or "没有找到已绑定的明日方舟或终末地角色", at_sender=True)
+    await finish("\n".join(lines) or (BAD_ANSWER if unread else NO_ROLES), at_sender=True)

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 
 from plugins.shared import write_json
 from plugins.skland.model import CharacterDefault, GachaRecord
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 MIN_UP = 4  # UP 少于这个数，样本太小，不参与排名（设成 2 时会让一对特别欧或特别非的人登顶）
 NAMELESS = "未命名"  # 不知道名字的游戏角色
 REFRESH_AFTER = 600  # 保存的数字用多少秒后，再去核对一次保存的记录
+LATE_ROWS = 20_000  # 先领了编号的事务可能后提交：找新记录时往回多看这么多行
 CHUNK = 4  # 一次读取并计算记录的成员数；中间机器人可以回应别人，设大了每次就占用得久
 
 Signature = tuple[int, int, int]  # 成员的数字是依据什么算的：默认角色、记录条数、最新一条记录
@@ -95,16 +96,15 @@ def luck_text(value: float) -> str:
     return "0.0" if text in ("+0.0", "-0.0") else text.replace("-", "−")
 
 
-def entries_of(stats: dict[int, Any], known: Collection[int], here: dict[int, str], roles: dict[int, str],
-               left: Collection[int], entry: type) -> list:
-    """要排名的成员：有数字、现在还是成员、且没有选择退出的所有人。
+def entries_of(stats: dict[int, Any], here: dict[int, str], roles: dict[int, str], left: Collection[int], entry: type) -> list:
+    """要排名的成员：有数字、现在还绑着这款游戏的角色、且没有选择退出的所有人。
 
-    known：现在的全部成员（封禁的人马上就不是了，保存的数字要过一会儿才没有）；here：本群的成员 -> 他在群里的名字，
-    私聊里没有；roles：每个成员的游戏角色名；left：退出了的成员；entry：这款游戏的 Entry。
+    here：本群的成员 -> 他在群里的名字，私聊里没有；roles：现在有默认角色的成员 -> 角色名，解绑、被封禁的人马上就不在里面，
+    保存的数字要过一会儿才没有；left：退出了的成员；entry：这款游戏的 Entry。
     """
-    return [entry(**asdict(stat), owner=owner, name=here.get(owner) or roles.get(owner, "").strip() or NAMELESS,
+    return [entry(**asdict(stat), owner=owner, name=here.get(owner) or roles[owner].strip() or NAMELESS,
                   local=owner in here)
-            for owner, stat in stats.items() if owner in known and owner not in left]
+            for owner, stat in stats.items() if owner in roles and owner not in left]
 
 
 # ---------------------------------------------------------------- 所有人的数字，在指令之间保存
@@ -133,9 +133,10 @@ def save_snapshot(kept: Kept, pools: str, path: Path, version: int) -> None:
     write_json(path, {"version": version, "pools": pools, "members": members})
 
 
-def stale(now: dict[int, Signature], kept: Kept) -> list[int]:
-    """需要（重新）计算数字的成员：新成员，以及角色或记录有变化的成员。"""
-    return [owner for owner, signature in now.items() if owner not in kept or kept[owner][0] != signature]
+def stale(roles: dict[int, int], latest: dict[int, int], kept: Kept) -> list[int]:
+    """需要（重新）计算数字的成员：新成员，换了角色的，有新记录的。roles：成员 -> 角色；latest：近来有新记录的角色 -> 最新一条。"""
+    return [owner for owner, role in roles.items()
+            if owner not in kept or kept[owner][0][0] != role or latest.get(role, 0) > kept[owner][0][2]]
 
 
 @dataclass(eq=False)
@@ -183,42 +184,48 @@ class Game:
             raise NotReady
         everyone = everyone or pools != self.kept_pools
         async with get_session() as session:
-            rows = (
-                await session.execute(
-                    self._of_default_roles(CharacterDefault.owner_id, CharacterDefault.character_id, func.count(GachaRecord.id), func.max(GachaRecord.id))
-                    .group_by(CharacterDefault.owner_id, CharacterDefault.character_id)
-                )
-            ).all()
-        now: dict[int, Signature] = {owner: (role, count, newest) for owner, role, count, newest in rows}
-        todo = list(now) if everyone else stale(now, self.kept)
-        gone = [owner for owner in self.kept if owner not in now]
+            roles = dict((await session.execute(
+                select(CharacterDefault.owner_id, CharacterDefault.character_id)
+                .where(CharacterDefault.app_code == self.app_code, exists().where(GachaRecord.character_id == CharacterDefault.character_id))
+            )).all())
+            since = max((newest for (_, _, newest), _ in self.kept.values()), default=0) - LATE_ROWS
+            latest = {} if everyone else dict((await session.execute(
+                select(GachaRecord.character_id, func.max(GachaRecord.id)).where(GachaRecord.id > since).group_by(GachaRecord.character_id)
+            )).all())
+        todo = [*roles] if everyone else stale(roles, latest, self.kept)
+        gone = [owner for owner in self.kept if owner not in roles]
         for owner in gone:
             del self.kept[owner]
         started = time.monotonic()
         for at in range(0, len(todo), CHUNK):
             chunk = todo[at : at + CHUNK]
-            query = self._of_default_roles(CharacterDefault.owner_id, *PULL_COLUMNS)
+            query = self._of_default_roles(CharacterDefault.owner_id, GachaRecord.id, *PULL_COLUMNS)
             async with get_session() as session:
                 found = (await session.execute(query.where(CharacterDefault.owner_id.in_(chunk)))).all()
             pulls: dict[int, list[Pull]] = {}
-            for owner, *pull in found:
+            newest: dict[int, int] = {}
+            for owner, number, *pull in found:
                 pulls.setdefault(owner, []).append(Pull(*pull))
+                newest[owner] = max(number, newest.get(owner, 0))
             for owner, theirs in pulls.items():
-                self.kept[owner] = (now[owner], self.count(theirs))
+                self.kept[owner] = ((roles[owner], len(theirs), newest[owner]), self.count(theirs))
             await asyncio.sleep(0)  # 长时间的计算不能让机器人没法回应
         self.checked_at = time.monotonic()
         if todo or gone or pools != self.kept_pools:
             save_snapshot(self.kept, pools, self.snapshot, self.version)
         self.kept_pools = pools
         if len(todo) > CHUNK:
-            logger.info(f"{self.log}: counted {len(todo)} of {len(now)} members in {time.monotonic() - started:.0f}s")
+            logger.info(f"{self.log}: counted {len(todo)} of {len(roles)} members in {time.monotonic() - started:.0f}s")
 
     async def stats(self, asker: int | None = None) -> dict[int, Any]:
         """每个成员的数字；保存的超过 REFRESH_AFTER 秒、或者查询的人（所有者 id）自己的记录或默认角色变了时，先核对一次。
 
         只看查询的人：别人的变化照旧最多晚 REFRESH_AFTER 秒，他自己刚同步、导入或换了角色，马上就能看到。"""
         async with self.lock:
-            if self.checked_at is None or time.monotonic() - self.checked_at > REFRESH_AFTER or await self._changed(asker):
+            if changed := await self._changed(asker):
+                if asker in self.kept:  # 只少了几条的（导入重建过）没有新记录，refresh 看不出来
+                    self.kept[asker] = (0, 0, 0), self.kept[asker][1]
+            if changed or self.checked_at is None or time.monotonic() - self.checked_at > REFRESH_AFTER:
                 await self.refresh()
             return {owner: stat for owner, (_, stat) in self.kept.items()}
 

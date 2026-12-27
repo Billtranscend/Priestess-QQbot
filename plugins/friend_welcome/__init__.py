@@ -9,12 +9,13 @@
 也发不了提醒。这段话作为对“被加进群”事件的回复发出——群里允许这样回复，即使还没允许机器人
 主动发言；之后不再重复，也不会发到机器人已经在的群。
 
-/抽卡记录 按钮发不出时用文字列出两个指令。
+/抽卡记录 按钮发不出时用文字列出两个指令。@ 了群友的，告诉他用哪一款游戏的指令：按钮里放不了 @，点了看到的是自己的。
 """
 
 from __future__ import annotations
 
-from priestess import answer, command, logger, on_event, send_buttons
+from plugins.command_words import glues, typed_mention
+from priestess import Asked, answer, command, finish, logger, on_event, send_buttons
 from priestess.buttons import send_hints
 from priestess.qq.events import Befriended, Invited
 from priestess.qq.outbox import NotSent
@@ -23,6 +24,7 @@ GACHA_COMMAND = "抽卡记录"
 SUGGESTED = ["/skl绑定", f"/{GACHA_COMMAND}", "/帮助"]
 WELCOME = "欢迎使用！先发送 /skl绑定 扫码绑定森空岛账号，之后就能查抽卡记录、看角色卡、每晚自动签到。下面三个指令可以直接点，在输入框输入 / 能看到更多。"
 GACHA_GAMES = [("明日方舟：终末地", "/zmd抽卡记录"), ("明日方舟", "/mrfz抽卡记录")]
+OF_OTHERS = "看群友的，发 /zmd抽卡记录 或者 /mrfz抽卡记录 再 @ 他"
 PUSHES = ["活动通知", "资料库更新通知"]  # 要群主打开主动发言才发得出来的
 own_pushes: list[str] = []  # 本机的插件可以换掉它：它还有哪些这样的推送
 # 两项设置用的是 QQ 显示给群主的名称。
@@ -59,6 +61,8 @@ def games_in_words() -> str:
     return "看哪一款的抽卡记录？\n" + "\n".join(f"{game}：{command}" for game, command in GACHA_GAMES)
 
 
-@command(GACHA_COMMAND)
-async def offer_games() -> None:
+@command(GACHA_COMMAND, rule=glues(mention=True))
+async def offer_games(asked: Asked) -> None:
+    if asked.mentions or typed_mention(asked):
+        await finish(OF_OTHERS, at_sender=True)
     await send_buttons("**抽卡记录** 看哪一款？", [GACHA_GAMES], fallback=games_in_words())

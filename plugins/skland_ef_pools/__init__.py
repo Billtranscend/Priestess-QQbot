@@ -2,8 +2,8 @@
 
 endfield_wiki 跟随 AKEData，在索引里构建 `gacha_pools`。这里的卡池表就是把它叠加在磁盘上保存的那份之上（同一个文件，
 所以游戏从自己表里去掉的卡池仍然认识）：名称、类型、UP 和阵容以 AKEData 为准，只有文件里才有的东西（横幅图、额外字段）
-保留。横幅图不在游戏的表里：没有图的卡池会去游戏的公开卡池页面查，最多每 ART_RETRY 秒查一次（页面不认识这个卡池、
-也就是还没开放时为 UNKNOWN_RETRY）。页面正常回答却没有横幅的（例如武器池只有 up6_banner 那张武器图）连同 up6_banner
+保留。横幅图不在游戏的表里：没有图的卡池会去游戏的公开卡池页面查，最多每 ART_RETRY 秒查一次，还没开放、
+页面不认识的卡池也一样：它什么时候开始认识，不一定正好是表里的开放时间。页面正常回答却没有横幅的（例如武器池只有 up6_banner 那张武器图）连同 up6_banner
 存进表里，并记下当时 wiki 索引的版本（CHECKED）：重启后也记得，资料库出了新版本才再问一次，那时真有新图也能补上。
 页面不认识已经结束的卡池，它们的图只有存过的表里才有，所以随代码带一份（banners.json），给表里还没有图的卡池用；
 其中大部分地址来自 GitHub 上的 FrostN0v0/EndfieldGachaPoolTable。
@@ -34,8 +34,6 @@ BANNER = "up6_banner"  # 武器自身的图（透明底），不是横幅
 SHIPPED_ART = Path(__file__).with_name("banners.json")  # 卡池 id -> 上面三样图里有的
 CHECKED = "art_checked"  # 卡池页正常回答但确实没有横幅时，当时 wiki 索引的版本
 ART_RETRY = 3600
-UNKNOWN_RETRY = 6 * 3600
-POOL_UNKNOWN = 40402  # 卡池页面对它不显示的卡池给出的回答
 REFRESH_MINUTES = 10
 ART_LIMIT = 600  # 秒：一轮要图的上限；httpx 的超时管不住一点一点发数据的服务器
 NO_INDEX = "终末地资料库还没有建好，建好后我会自动补上"
@@ -90,8 +88,6 @@ async def _add_art(pools: dict, version: str) -> None:
                 continue
             if not isinstance(answer, dict):  # 不是预期的回答：这个池的图下次再取
                 continue
-            if answer.get("code") == POOL_UNKNOWN:
-                _next_ask[pool_id] = time.time() + UNKNOWN_RETRY
             page = (answer.get("data") or {}).get("pool") or {}
             found = {f: page[f] for f in (*ART_FIELDS, BANNER)
                      if isinstance(page.get(f), str) and page[f].startswith("https://")}

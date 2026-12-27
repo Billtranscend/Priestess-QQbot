@@ -3,7 +3,8 @@
 表来自 yuanyan3060/ArknightsGameResource：活动用 activity_table.json，卡池用 gacha_table.json，时间是 unix 秒。
 表要等游戏更新后才有新活动，通常是开放当天，写的又常是维护前的整点：提前知道、开放时间写得准的是官方公告
 （services/ark_sources.py），两边由 services/ark_merge.py 合在一起。
-常驻的标准寻访和中坚寻访，UP 干员官方只画在图里，用 PRTS 保存的卡池详情（weedy.prts.wiki），这部分可有可无。
+常驻的标准寻访和中坚寻访，UP 干员官方只画在图里，用 plugins/ark_tables.py 里那份卡池详情（来自 weedy.prts.wiki），
+详情比新版本出得晚，所以画的时候现查。
 
 磁盘上保存一份小索引，仓库的版本文件变化时重建。
 
@@ -16,19 +17,21 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 
 import httpx
 from loguru import logger
 
+from plugins.ark_tables import gacha_table_data
 from plugins.shared import write_json
+from plugins.skland.services.gacha import ark_ups
 
-RAW = "https://raw.githubusercontent.com/yuanyan3060/ArknightsGameResource"
+REPO = "yuanyan3060/ArknightsGameResource"
+RAW = f"https://raw.githubusercontent.com/{REPO}"
 VERSION_URL = f"{RAW}/refs/heads/main/version"
-ACTIVITY_URL = f"{RAW}/main/gamedata/excel/activity_table.json"
-GACHA_URL = f"{RAW}/main/gamedata/excel/gacha_table.json"
-POOL_DETAIL_URL = "https://weedy.prts.wiki/gacha_table.json"
+COMMIT_URL = f"https://api.github.com/repos/{REPO}/git/ref/heads/main"
+TABLES = ("activity_table.json", "gacha_table.json")
 FETCH_LIMIT = 300  # 秒：一次请求从头到尾的上限，平时几秒
 # 连不上、太慢、回的不是 JSON，或者内容换了写法：坏的那一部分留着旧内容，别的部分照常更新
 BROKEN = (httpx.HTTPError, TimeoutError, ValueError, TypeError, LookupError, AttributeError)
@@ -36,7 +39,6 @@ SAME_MOMENT = 300  # 秒：数据表和公告给同一活动的时间通常相�
 SAME_DAY = 12 * 3600  # ……维护日除外：数据表写 07:00，公告写 12:00
 USER_AGENT = "QQBot-GameCalendar/1.0 (non-commercial QQ group bot; activity calendar)"
 KEEP_ENDED = 30 * 86400  # 结束超过这么久的活动不保留
-MAX_AGE = 12 * 3600  # 至少隔这么久重建一次：卡池详情的出现与游戏版本无关
 PERMANENT = 180 * 86400  # 开放时间比这更长的卡池（归航寻访……）不算限时
 NEW_MODE = 7 * 86400  # 持续一年的模式在开放后保留这么久（日历在开放前后一周内显示它）
 GENERIC_POOL_NAME = "适合多种场合的强力干员"
@@ -61,26 +63,24 @@ def _kind(activity_type: str, replicate: bool, activity_id: str = "") -> str:
     return f"{label}·复刻" if replicate and label == "活动" else label
 
 
-def _pool_note(row: dict, names: dict[str, str]) -> str:
-    """没有固定 UP 的卡池在 dynMeta 里列出的 6 星干员（2026 年感谢庆典卡池，规则类型 12）。
-    否则为空：这样的卡池不显示（中坚甄选和未公布的 UP 都不显示）。"""
-    listed = [names.get(char_id, "") for char_id in (row.get("dynMeta") or {}).get("charIdList") or []]
-    listed = [name for name in listed if name]
-    return f"6★：{'、'.join(listed)}" if listed else ""
+def _named(char_ids: Iterable[str]) -> list[str]:
+    """干员的名字，查大家共用的那张表；表里还没有的不算。"""
+    operators = gacha_table_data.operator_catalog.by_id
+    return [operators[char_id].name for char_id in char_ids if char_id in operators]
 
 
-def featured(pool_details: dict, names: dict[str, str]) -> dict[str, list[str]]:
-    """PRTS 的卡池详情里，每个卡池 id 的 6 星 UP 干员。"""
-    up = {}
-    for pool in pool_details.get("gachaPoolClient") or []:
-        groups = (((pool.get("gachaPoolDetail") or {}).get("detailInfo") or {}).get("upCharInfo") or {}).get("perCharList") or []
-        six = [names.get(char_id, "") for group in groups if group.get("rarityRank") == 5 for char_id in group.get("charIdList") or []]
-        up[pool.get("gachaPoolId")] = [name for name in six if name]
-    return up
+def featured() -> dict[str, list[str]]:
+    """每个卡池 id 的 6 星 UP 干员。"""
+    return {pool_id: _named(six) for pool_id, six in ark_ups().items()}
 
 
-def build(activity_table: dict, gacha_table: dict, up: dict[str, list[str]], names: dict[str, str],
-          now: float) -> tuple[list[dict], list[dict]]:
+def note_of(six: list[str]) -> str:
+    """没有固定 UP 的卡池自己列出的 6 星干员（2026 年感谢庆典卡池，规则类型 12）。没有的是空的。"""
+    names = _named(six)
+    return f"6★：{'、'.join(names)}" if names else ""
+
+
+def build(activity_table: dict, gacha_table: dict, now: float) -> tuple[list[dict], list[dict]]:
     """从游戏数据表得到 (活动, 卡池)：正在进行、即将开始或最近结束的。"""
     activities = [
         {"id": row["id"], "name": row["name"], "kind": _kind(row.get("type", ""), bool(row.get("isReplicate")), row["id"]), "start": row["startTime"], "end": row["endTime"]}
@@ -95,8 +95,8 @@ def build(activity_table: dict, gacha_table: dict, up: dict[str, list[str]], nam
         if not kind or not start or end <= now - KEEP_ENDED or end - start > PERMANENT:
             continue
         name = row.get("gachaPoolName") or ""
-        pools.append({"id": row["gachaPoolId"], "name": kind if not name or name == GENERIC_POOL_NAME else name, "kind": kind, "up": up.get(row["gachaPoolId"], []),
-                      "note": _pool_note(row, names), "start": start, "end": end})
+        pools.append({"id": row["gachaPoolId"], "name": kind if not name or name == GENERIC_POOL_NAME else name, "kind": kind,
+                      "six": (row.get("dynMeta") or {}).get("charIdList") or [], "start": start, "end": end})
     return sorted(activities, key=lambda a: a["start"]), sorted(pools, key=lambda p: p["start"])
 
 
@@ -118,48 +118,31 @@ def load(cache_file: Path) -> dict:
         return {}
 
 
-def _operator_names(character_table: Path) -> dict[str, str]:
-    """从本地保存的干员表得到 干员 id -> 名字；表不存在时为空。"""
-    try:
-        return {char_id: row.get("name", "") for char_id, row in json.loads(character_table.read_text("utf-8")).items()}
-    except (OSError, ValueError):
-        return {}
-
-
-async def refresh(cache_file: Path, character_table: Path, on_new_version: Callable[[], Awaitable[None]]) -> str:
+async def refresh(cache_file: Path, on_new_version: Callable[[], Awaitable[None]]) -> str:
     """把索引更新到最新。返回做了什么（什么都没做时为 "unchanged"）。
 
-    游戏数据出了新版本，先等 on_new_version 把别的页面用的那几张表也更新了：新干员的名字要从里面查，
-    卡池页、欧非榜、开盒也不用等到第二天早上的检查。"""
+    游戏数据出了新版本，先等 on_new_version 把大家共用的那几张表也更新了：
+    卡池页、欧非榜、开盒不用等到第二天早上的检查。"""
     cached = load(cache_file)
-    now, done = time.time(), []
     async with httpx.AsyncClient(timeout=httpx.Timeout(90, connect=20), follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         version = (await _fetch(client, VERSION_URL)).text.strip()
-        if cached.get("version") != version:
-            await on_new_version()
-        if cached.get("version") != version or "game_activities" not in cached or now - cached.get("fetched", 0) >= MAX_AGE:
-            names = _operator_names(character_table)
-            try:
-                up = featured((await _fetch(client, POOL_DETAIL_URL)).json(), names)
-            except BROKEN:
-                up = {}  # 卡池照样列出，只是没有 UP 干员
-            try:
-                tables = [(await _fetch(client, url)).json() for url in (ACTIVITY_URL, GACHA_URL)]
-                activities, pools = build(*tables, up, names, now)
-            except BROKEN as e:
-                logger.warning(f"Arknights calendar: game data not rebuilt, the old one is kept: {type(e).__name__}")
-            else:
-                # 一条都没有，多半是表换了字段名。真没有的话留着旧的也不碍事：过了结束时间就不会显示
-                if not activities or not pools:
-                    logger.warning(f"Arknights calendar: the new tables hold {len(activities)} activities and "
-                                   f"{len(pools)} pools, the old list is kept for the empty one")
-                activities = activities or cached.get("game_activities") or []
-                pools = pools or cached.get("pools") or []
-                cached.update(version=version, fetched=now, game_activities=activities, pools=pools)
-                done.append(f"game data {version}: {len(activities)} activities, {len(pools)} pools")
-    if not done:
-        return "unchanged"
-    kept = {name: cached[name] for name in ("version", "fetched", "game_activities", "pools") if name in cached}
+        if cached.get("version") == version:
+            return "unchanged"
+        await on_new_version()
+        try:
+            # 从认准的提交取：网址写 main 的话，CDN 可能还给几分钟前的旧表，配着新版本号存下来，到下个版本才会再取
+            commit = (await _fetch(client, COMMIT_URL)).json()["object"]["sha"]
+            tables = [(await _fetch(client, f"{RAW}/{commit}/gamedata/excel/{name}")).json() for name in TABLES]
+            activities, pools = build(*tables, time.time())
+        except BROKEN as e:
+            logger.warning(f"Arknights calendar: game data not rebuilt, the old one is kept: {type(e).__name__}")
+            return "unchanged"
+    # 一条都没有，多半是表换了字段名。真没有的话留着旧的也不碍事：过了结束时间就不会显示
+    if not activities or not pools:
+        logger.warning(f"Arknights calendar: the new tables hold {len(activities)} activities and "
+                       f"{len(pools)} pools, the old list is kept for the empty one")
+    activities = activities or cached.get("game_activities") or []
+    pools = pools or cached.get("pools") or []
     cache_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    write_json(cache_file, kept, ensure_ascii=False)
-    return "; ".join(done)
+    write_json(cache_file, {"version": version, "game_activities": activities, "pools": pools}, ensure_ascii=False)
+    return f"game data {version}: {len(activities)} activities, {len(pools)} pools"

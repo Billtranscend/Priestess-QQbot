@@ -149,8 +149,8 @@ class BuildStore:
             return {"members": {}}
 
     def current(self, data: dict | None = None) -> bool:
-        """采集时复用已加载的快照，启动检查时才单独读文件。"""
-        return (self.load() if data is None else data).get("schema") == BUILD_SCHEMA
+        """采集时复用已加载的快照，启动后检查时才单独读文件。"""
+        return ((members_file.head(self.data_file) or self.load()) if data is None else data).get("schema") == BUILD_SCHEMA
 
     @staticmethod
     def snapshot(members: dict) -> dict:
@@ -161,6 +161,8 @@ class BuildStore:
 
     def forget(self, owners: set[int]) -> int:
         """删掉这些成员的配装（封禁）；返回删了几个。调用方持有 EchoStore.builds_lock。"""
+        if not members_file.holds(self.data_file, owners):
+            return 0
         members = self.load().get("members") or {}
         gone = [owner for owner in owners if members.pop(owner, None) is not None]
         if gone:

@@ -157,15 +157,16 @@ class EchoStore:
             return
         write_json(self.layout_file, layout, ensure_ascii=False)
 
-    def load(self) -> dict:
+    def load(self, seen: dict[int, dict] | None = None) -> dict:
+        """整份通关记录；seen 见 members_file.read。"""
         try:
-            return members_file.read(self.data_file)
+            return members_file.read(self.data_file, seen)
         except (OSError, ValueError):
             return {"members": {}}
 
     def current(self) -> bool:
-        """存储的通关记录是否按当前规则提取。要把整个文件解析一遍，别放在启动时。"""
-        return self.data_file.exists() and self.load().get("schema") == ECHO_SCHEMA
+        """存储的通关记录是否按当前规则提取。"""
+        return (members_file.head(self.data_file) or self.load()).get("schema") == ECHO_SCHEMA
 
     def _save(self, data: dict, path: Path | None = None) -> None:
         """写临时文件时有人退出就重新过滤，未通过复核的文件不能发布。"""
@@ -191,7 +192,7 @@ class EchoStore:
     async def _persist(
         self, data: dict, *, builds: BuildStore | None = None, build_members: dict | None = None,
     ) -> None:
-        """快照交给写线程独占，两份文件之间不设取消点。"""
+        """整份保存：快照交给写线程独占，两份文件之间不设取消点。"""
 
         def save() -> None:
             self._save(data)
@@ -208,9 +209,32 @@ class EchoStore:
                 await task
                 raise
 
+    async def _put(self, owner: int, member: dict) -> None:
+        """只换一个人的那一行：整份有几十 MB，为一个人读写一遍要占住处理器两秒。"""
+
+        def save() -> None:
+            with self._writing:
+                try:
+                    tmp = members_file.put(self.data_file, owner, member)
+                except (OSError, ValueError):  # 还没有文件，或者不是一行一个成员的：整份写
+                    data = self.load()
+                    data["members"][owner] = member
+                    self._save({"schema": ECHO_SCHEMA, **data})
+                    return
+                try:
+                    with self._publish:
+                        if owner not in self.optout():  # 途中退出了的不写
+                            tmp.replace(self.data_file)
+                finally:
+                    tmp.unlink(missing_ok=True)
+
+        await asyncio.to_thread(save)
+
     def forget(self, owners: set[int]) -> int:
         """删掉这些成员的通关记录（封禁或退出）；返回删了几个。"""
         with self._writing:
+            if not members_file.holds(self.data_file, owners):  # 多半没有：为几个不在里面的人解析整份，启动要多等一秒
+                return 0
             data = self.load()
             gone = [owner for owner in owners if data["members"].pop(owner, None) is not None]
             if gone:
@@ -287,8 +311,8 @@ class EchoStore:
     async def _refresh(self, owner: int) -> tuple[str, dict, dict]:
         if owner in self.optout():
             return "optout", {}, {}
-        data, stats = await asyncio.to_thread(self.load), Counter()
-        before = dict((data["members"].get(owner) or {}).get("records") or {})
+        data, stats = {"members": {}}, Counter()
+        before = (await asyncio.to_thread(members_file.one, self.data_file, owner) or {}).get("records") or {}
         async with get_session(expire_on_commit=False, autoflush=False) as session:
             role = (await _load_roles(session, [owner])).get(owner)
             if role is None:
@@ -296,9 +320,9 @@ class EchoStore:
             await self._member(session, owner, data, stats, set(), None, role)
         if not stats["ok"]:
             return "failed", before, {}
-        data["schema"] = ECHO_SCHEMA
-        await self._persist(data)
-        return "ok", before, dict(data["members"][owner]["records"])
+        member = data["members"][owner]
+        await self._put(owner, member)
+        return "ok", before, member["records"]
 
     async def collect(self, builds: BuildStore, gated: bool = False) -> dict[str, int]:
         """把每位已绑定且未退出的群友拉取一遍；返回用于日志的计数。
@@ -394,7 +418,7 @@ class EchoStore:
         build_members: dict | None, role: _Role | None,
         paused: bool = False, again: list[int] | None = None,
     ) -> bool:
-        """拉取一位群友；返回这一轮是否没拉到他的通关记录。"""
+        """拉取一位群友；返回这一轮是否没拉到他的通关记录。build_members 是 None：只读他一个人（/竞速更新、刚绑定）。"""
         if owner in optout:
             data["members"].pop(owner, None)
             return False
@@ -407,6 +431,7 @@ class EchoStore:
             stats["paused"] += 1
             return False
         user = role.attach(session, owner)
+        gap = 0 if build_members is None else REQUEST_GAP  # 间隔是给全员采集的：只读一个人时他在等
         snapshot = None
         # API 返回错误 code 时不再重试；其他失败（网络、登录）重试一次。仍然失败的群友由 _settle_missed
         # 在这一轮结束时决定：删掉（免得过时的通关记录留在榜单上），或者像森空岛故障时留着上一轮的记录。
@@ -414,7 +439,7 @@ class EchoStore:
             try:
                 echoes = await _fetch(WAR_ECHOES_URL, user, role)
                 records = _extract(echoes["warEchoes"])
-                await asyncio.sleep(REQUEST_GAP)
+                await asyncio.sleep(gap)
                 monument = await _fetch(INDIE_HARD_URL, user, role)
                 records.update(_extract_monument(monument["indieHard"]))
                 if not stats["ok"]:  # 对每位群友都一样：每轮取一份就够了
@@ -441,7 +466,7 @@ class EchoStore:
                 stats["builds"] += 1
             elif isinstance(card, RETRYABLE) and again is not None:
                 again.append(owner)
-        await asyncio.sleep(REQUEST_GAP)
+        await asyncio.sleep(gap)
         return snapshot is None
 
     async def _card(self, user: SkUser, role: _Role, stats: Counter, what: str) -> dict | Exception:

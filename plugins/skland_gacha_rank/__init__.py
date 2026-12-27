@@ -129,7 +129,7 @@ async def _collect(game: Game, asked: Asked) -> tuple[list, int | None]:
         )
         roles = {owner: game.role_name(name or "") for owner, name in roles}
     here = names_here(asked, members)
-    return entries_of(stats, {*members.values()}, here, roles, lists.read(game.optout), game.entry), asker
+    return entries_of(stats, here, roles, lists.read(game.optout), game.entry), asker
 
 
 # ---------------------------------------------------------------- 指令

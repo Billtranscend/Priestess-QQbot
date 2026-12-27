@@ -273,6 +273,7 @@ async def _send_page(build: Callable[[], Awaitable[str]], fallback: str) -> None
 
 _partners_cache: dict = {"key": None, "value": {}}
 _echoes_cache: dict = {"key": None, "value": None}
+_echo_lines: dict[int, dict] = {}  # 通关记录文件的每一行解析出来的样子：只有几个人更新时，别人的不用再解析
 _reading, _counting = asyncio.Lock(), asyncio.Lock()  # 几个人同时要时，只读一遍、只算一遍
 
 
@@ -296,9 +297,9 @@ async def team_partners() -> dict[str, dict]:
 async def _load_echoes() -> Mapping:
     """已存的通关记录，森空岛的 md5(charId) 已还原成游戏里的干员 id。
 
-    竞速榜和队友搭配共用一份，文件或干员名单变了才重新解析：整份约 30 MB，在别的线程里要半秒多，不耽误别人。
+    竞速榜和队友搭配共用一份，文件或干员名单变了才重新读，只解析变了的行：整份几十 MB，全部解析在别的线程里要一秒左右。
     所以调用方绝不能改它：最外两层是只读的，更深的也不许改，要改先拷贝。
-    采集和 /竞速更新 要写文件，用 echo_store.load() 读新的。
+    采集要写文件，用 echo_store.load() 读新的。
     """
     operators = wiki._resolver()[0]["operators"]
     async with _reading:
@@ -308,7 +309,7 @@ async def _load_echoes() -> Mapping:
             return _read_only({"members": {}})
         key = (stat.st_mtime_ns, stat.st_size, frozenset(operators))
         if _echoes_cache["key"] != key:
-            data = await asyncio.to_thread(lambda: _with_game_ids(echo_store.load(), operators))
+            data = await asyncio.to_thread(lambda: _with_game_ids(echo_store.load(_echo_lines), operators))
             _echoes_cache.update(key=key, value=_read_only(data))
         return _echoes_cache["value"]
 
@@ -798,7 +799,7 @@ FIRST_RUN_DELAY = 120  # 启动后多少秒再看要不要采集
 async def _first_collect() -> None:
     """启动后不久：还没有数据或数据按旧规则提取时采集一次。
 
-    要不要采集到那时才看：两份数据文件都得整个解析，不该拖慢启动。
+    要不要采集到那时才看：以前格式的数据文件得整个解析，不该拖慢启动。
     新的采集完成前，现有（旧）数据继续给榜单使用。
     """
 

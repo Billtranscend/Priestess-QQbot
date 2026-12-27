@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
@@ -15,10 +15,6 @@ from .model import Character, CharacterDefault, SkUser
 
 async def get_accounts(owner_id: int, session: AsyncSession) -> list[SkUser]:
     return list(await session.scalars(select(SkUser).where(SkUser.owner_id == owner_id).order_by(SkUser.id)))
-
-
-async def select_all_accounts(session: AsyncSession) -> list[SkUser]:
-    return list(await session.scalars(select(SkUser).order_by(SkUser.owner_id, SkUser.id)))
 
 
 async def get_account_characters(account_id: int, session: AsyncSession) -> list[Character]:
@@ -75,4 +71,26 @@ async def keep_tokens(session: AsyncSession, who: str) -> None:
     try:
         await session.commit()
     except Exception as e:
+        logger.warning(f"{who}: refreshed token not saved ({type(e).__name__})")
+
+
+async def keep_renewed(
+    session: AsyncSession, account_id: int, began: tuple[str, str], renewed: tuple[str, str], who: str,
+) -> None:
+    """同 keep_tokens，账号已经不在会话里时用。began、renewed：开始请求时、续期之后的（cred，cred_token）。
+
+    库里还是开始时的那一份才换：这期间他重新扫过码，或者别处先续了期，留着新的那份。
+    """
+    if renewed == began:
+        return
+    try:
+        await session.execute(
+            update(SkUser)
+            .where(SkUser.id == account_id, SkUser.cred == began[0], SkUser.cred_token == began[1])
+            .values(cred=renewed[0], cred_token=renewed[1])
+            .execution_options(synchronize_session=False)
+        )
+        await session.commit()
+    except Exception as e:
+        await session.rollback()
         logger.warning(f"{who}: refreshed token not saved ({type(e).__name__})")

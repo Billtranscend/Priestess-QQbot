@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import re
 import time
 from typing import Literal
 
@@ -28,7 +27,7 @@ from plugins.skland.schemas.account import BANNED, DELETED, BindingAccountSnapsh
 from plugins.skland.services import login_check
 from plugins.skland.services.accounts import managing, nothing_usable, roles_card
 from plugins.skland.services.binding import Login, login_by_scan, rows_of, save_login, unbind
-from priestess import Asked, AsyncSession, Mention, Message, Work, answer, ask, blocked, bot, command, finish, logger, on_message
+from priestess import Asked, AsyncSession, Mention, Message, answer, ask, blocked, bot, command, finish, logger
 from priestess.database import get_session
 from priestess.qq.content import Content
 from priestess.qq.outbox import NotSent
@@ -83,21 +82,6 @@ UNBOUND = "解绑成功"
 ALL_UNBOUND = "解绑成功，已清除全部绑定数据"
 
 AVATAR = "https://q.qlogo.cn/qqapp/{}/{}/640"  # 机器人的 AppID，成员的 openid
-
-# ── 用凭据绑定：已关闭 ────────────────────────────────────────────
-
-# 贴到聊天里的凭据等于完整的登录，只能扫码绑定。这些写法完全不回应。
-TOKEN_COMMAND = re.compile(r"^\s*/\s*(?:(?:森空岛|skl|skd)\s*token\s*绑定|(?:skland|sk)\s+(?:-b|--bind|bind)(?=\s|$))", re.I)
-
-
-@on_message(0)
-def token_binding(message: Message) -> Work | None:
-    return _ignored() if TOKEN_COMMAND.match(message.text) else None
-
-
-async def _ignored() -> None:
-    logger.info("Skland binding by token is closed; the message was ignored")
-
 
 # ── 要不要发二维码 ────────────────────────────────────────────────
 
@@ -171,8 +155,8 @@ async def _bind(chat: Chat, session: AsyncSession) -> None:
 
 async def _scanned(chat: Chat) -> str | None:
     """发二维码，等到扫了为止；扫了或者过期了就撤回。没等到是 None。"""
-    scan_id = await SklandLoginAPI.get_scan()
-    picture = await fetch_user_avatar(AVATAR.format(bot.platform.app_id, chat.person))
+    scan_id, picture = await asyncio.gather(  # 两处各要新连一次，他在等：一起取
+        SklandLoginAPI.get_scan(), fetch_user_avatar(AVATAR.format(bot.platform.app_id, chat.person)))
     image = await asyncio.to_thread(render_qrcode_card, f"hypergryph://scan_login?scanId={scan_id}", picture)
     sent = await chat.send_qr(image)
     try:
@@ -235,9 +219,10 @@ def _is_blocked(login: Login) -> bool:
 async def _refuse_blocked(chat: Chat) -> None:
     """被封的森空岛账号：不保存，回一句，再把发指令的这个人也封上（之后机器人不再理他）。
 
-    二维码贴在群里的不封他：封过的人扫一下别人的码，不能害别人也被封。
+    二维码贴在群里的不封他：封过的人扫一下别人的码，不能害别人也被封。再加一个账号的也不封：他自己绑着的是好的，
+    一封就连他的记录都删了，也许只是替朋友扫一下。所有者自己更不能封。
     """
-    if not chat.open_to_all:
+    if not (chat.open_to_all or chat.adding or chat.person in bot.owners):
         with contextlib.suppress(OSError, ValueError, TypeError):  # 名单读不了、写不了：封不上他，该说的照说
             blocked.block([chat.person])
     logger.info("Skland binding: a blocked Skland account was refused")
@@ -246,6 +231,9 @@ async def _refuse_blocked(chat: Chat) -> None:
 
 
 async def _keep(chat: Chat, login: Login, snapshot: BindingAccountSnapshot) -> None:
+    if blocked.is_blocked(chat.person):  # 二维码还挂着的时候被封了
+        logger.info("Skland binding: whoever asked for the code has been banned meanwhile; not saved")
+        return
     kind, refusal = await _judge(chat.owner_id, login, snapshot, chat.adding)
     if refusal is not None:
         logger.info(f"Skland binding refused ({kind}): {refusal[:20]}")

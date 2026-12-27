@@ -95,11 +95,11 @@ SHOT_TIMEOUT = 30_000  # 毫秒：等图片和截图各自的上限
 WEBP_MAX_SIDE = 16383  # 格式上限
 
 
-def to_webp(data: bytes, quality: int = 55, scale: float = 1, *, tall_height: int | None = None, tall_scale: float = 1) -> bytes:
+def to_webp(data: bytes, quality: int = 55, *, tall_height: int | None = None, tall_scale: float = 1) -> bytes:
     """把渲染出的 PNG 重新编码为 WebP：同样清晰度下大小约为 JPEG 的 40%。
 
     上传慢时，每 100 KB 都要多花几秒。
-    比 tall_height 像素还高的页面再乘以 tall_scale：很长的页面（多页抽卡记录）多缩一点，少等一会。
+    比 tall_height 像素还高的页面缩到 tall_scale 倍：很长的页面（多页抽卡记录）小一点，少等一会。
     超出格式上限的长页面会缩小到能放下。
     """
     from io import BytesIO
@@ -108,13 +108,12 @@ def to_webp(data: bytes, quality: int = 55, scale: float = 1, *, tall_height: in
 
     with Image.open(BytesIO(data)) as image:
         image = image.convert("RGB")
-        if tall_height is not None and image.height > tall_height:
-            scale *= tall_scale
+        scale = tall_scale if tall_height is not None and image.height > tall_height else 1
         scale = min(scale, WEBP_MAX_SIDE / max(image.size))
         if scale < 1:
             image = image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.LANCZOS)
         out = BytesIO()
-        image.save(out, "WEBP", quality=quality, method=4)
+        image.save(out, "WEBP", quality=quality, method=2)  # 3、4 要慢一倍多，图只小 4%，看不出差别
     return out.getvalue()
 
 

@@ -70,7 +70,7 @@ from priestess.paths import data_dir
 from priestess.qq.outbox import NotSent
 
 from .ark_plan import UNRECORDED, GamePool, PoolIndex, build_ark_plan
-from .plan import Official, Plan, build_plan
+from .plan import PLACEHOLDER_NAME, Official, Plan, build_plan
 
 TOOL_URL = "https://www.xiaoheihe.cn/game/endfield/card_statistic?user_id={heybox_id}"
 OVERVIEW_PATH = "/game/endfield/player/overview"
@@ -328,40 +328,36 @@ def _endfield_official(*columns):
 
 
 async def _known_names(session, rows: list[dict]) -> tuple[dict[tuple[str, str], str], dict[str, str]]:
-    """从所有成员的官方行学到的 (item_type, name) -> 物品 id，以及 pool_id -> 卡池名称；只查 rows 里用到的名字和卡池。"""
-    ids = {
-        (item_type, name): item_id
-        for item_type, name, item_id in await session.execute(
-            _endfield_official(GachaRecord.item_type, GachaRecord.char_name, GachaRecord.char_id)
-            .where(GachaRecord.char_name.in_({row["name"] for row in rows}))
-            .group_by(GachaRecord.item_type, GachaRecord.char_name, GachaRecord.char_id)
-        )
-        if item_id
-    }
-    with contextlib.suppress(Exception):  # 最近没人抽到过的名字：退回到 wiki 索引
-        from plugins import endfield_wiki
+    """rows 用到的 (item_type, name) -> 物品 id，和 pool_id -> 卡池名称（只有卡池表里没有的）。
+
+    先看 wiki 索引，它不认识的名字才查所有成员的官方行：抽卡表上没有按名字的索引，查一次要整张扫一遍。"""
+    names, ids = {row["name"] for row in rows} - {PLACEHOLDER_NAME}, {}
+    with contextlib.suppress(Exception):
+        from plugins import endfield_wiki  # 用到时再取：不依赖插件的加载顺序
 
         loaded = endfield_wiki._resolver()
         index = loaded[0] if loaded else {}
         for item_type, table in (("char", index.get("operators", {})), ("weapon", index.get("weapons", {}))):
             for item_id, item in table.items():
-                if item.get("name") and not item_id.startswith("chr_9000"):
+                if item.get("name") in names and not item_id.startswith("chr_9000"):
                     ids.setdefault((item_type, item["name"]), item_id)
-    pools = dict(
-        (await session.execute(
-            _endfield_official(GachaRecord.pool_id, func.max(GachaRecord.pool_name))
-            .where(GachaRecord.pool_id.in_({row["pool_id"] for row in rows}))
-            .group_by(GachaRecord.pool_id)
-        )).all()
-    )
+    if unknown := names - {name for _, name in ids}:
+        found = await session.execute(
+            _endfield_official(GachaRecord.item_type, GachaRecord.char_name, GachaRecord.char_id)
+            .where(GachaRecord.char_name.in_(unknown))
+            .group_by(GachaRecord.item_type, GachaRecord.char_name, GachaRecord.char_id)
+        )
+        ids |= {(item_type, name): item_id for item_type, name, item_id in found if item_id}
+    pools = {}
+    for pool_id in {row["pool_id"] for row in rows if ef_gacha_pool_data.get_pool(row["pool_id"]) is None}:
+        if name := await session.scalar(_endfield_official(GachaRecord.pool_name).where(GachaRecord.pool_id == pool_id).limit(1)):
+            pools[pool_id] = name
     return ids, pools
 
 
 def _pool_name(pool_id: str, fallback: str, known: dict[str, str]) -> str:
-    if pool_id in known:
-        return known[pool_id]
     local = ef_gacha_pool_data.get_pool(pool_id)
-    return (local.pool_name if local and local.pool_name else fallback) or pool_id
+    return (local.pool_name if local else known.get(pool_id)) or fallback or pool_id
 
 
 _calendar_cache: tuple[object, dict[str, tuple[int, int]]] | None = None
@@ -433,7 +429,7 @@ async def _plan(session, character, result: dict) -> Plan:
 
 
 async def _rows(session, character, plan: Plan) -> list[dict]:
-    """计划对应的数据库行：补上物品 id 和卡池名称（终末地要查全部成员的官方行，所以只在真要写入时做）。"""
+    """计划对应的数据库行：补上物品 id 和卡池名称（终末地可能要查全部成员的官方行，所以只在真要写入时做）。"""
     if plan.error or not plan.rows:
         return []
     if character.app_code == "arknights":

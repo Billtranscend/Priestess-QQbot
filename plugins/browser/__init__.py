@@ -41,9 +41,11 @@ ANSWER_LIMIT = 15  # 秒：浏览器答一句话的上限；机器忙的时候�
 CLOSE_LIMIT = 10  # 秒：关浏览器时每一步的上限
 REPLY_LIMIT = 2  # 秒：要页面自己的进程答话时最多等这么久；它死了、卡住了、脚本停不下来，都只是不再用这一页
 KEEP_USES, KEEP_SECONDS = 50, 600  # 留着重复用的那一页：最多用多少次，空闲多少秒就关掉
+SLOTS = 3  # 最多同时画几张图，其余的排队：一起画并不更快，都占着 CPU 反而全超时，内存还一页多一百来 MB
 
 _cache = ImageCache(cache_dir("render_image_cache") / "pictures")  # 换个文件夹名，几千张图就要重下一遍
 _background: set[asyncio.Task[Any]] = set()
+_slots = {outside: asyncio.Semaphore(SLOTS) for outside in (False, True)}  # 要等外站图片的另排一队：图床慢的时候，别的图照画
 
 
 def _start(call: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
@@ -195,11 +197,13 @@ async def _guard() -> AsyncIterator[None]:
 
 
 @contextlib.contextmanager
-def _timed(stats: PageStats) -> Iterator[None]:
-    """页面用完时记一行；没有外站图片的页面不记。"""
+def _counted(stats: PageStats) -> Iterator[None]:
+    """页面用完时记一行，没有外站图片的页面不记；它用到的旧图片这时才换：早了，页面正要读的文件可能刚好没了。"""
     try:
         yield
     finally:
+        if stats.old:
+            _start(_cache.renew(stats.old))
         if stats.hits or stats.misses or stats.failed:
             logger.info(f"render page {time.monotonic() - stats.started:.1f}s, pictures: {stats.hits} from disk, "
                         f"{stats.misses} downloaded, {stats.passed} passed, {stats.failed} failed")
@@ -221,7 +225,7 @@ async def new_page(**options: Any) -> AsyncIterator[Page]:
     """开一页，用完就关；页面上的游戏图片先从磁盘取。options 是 Playwright 的 browser.new_page 的参数。"""
     stats = PageStats()
     async with _guard(), await (await _chromium()).browser.new_page(**options) as page:
-        with _timed(stats):
+        with _counted(stats):
             async with _cached_pictures(page, stats):
                 yield page
 
@@ -409,17 +413,19 @@ async def _draw(
 
     async def once(reuse: bool) -> tuple[bytes, bool]:
         async with _guard(), _sheet(scale, viewport, reuse=reuse) as sheet:
-            with _timed(stats):
+            with _counted(stats):
                 async with _cached_pictures(sheet.page, stats) if outside else contextlib.nullcontext():
                     return await sheet.draw(html, base, timeout)
 
-    try:
-        return await once(reuse=not outside)
-    except (TimeoutError, PageTimeout):
-        raise
-    except Exception as e:
-        logger.warning(f"Render browser: a picture was lost, drawing it again: {_said(e)}")
-        return await once(reuse=False)
+    async with _slots[outside]:  # 排队的时间不算在 timeout 里，也不算画了多久
+        stats.started = time.monotonic()
+        try:
+            return await once(reuse=not outside)
+        except (TimeoutError, PageTimeout):
+            raise
+        except Exception as e:
+            logger.warning(f"Render browser: a picture was lost, drawing it again: {_said(e)}")
+            return await once(reuse=False)
 
 
 # ── 启动和停机 ─────────────────────────────────────────────────
@@ -427,9 +433,14 @@ async def _draw(
 
 @on_start
 async def _open() -> None:
-    """浏览器先开好，第一张图不用等它。开不了只记下来：文字的指令照常用，要画图时再试。"""
+    """浏览器在后台先开好，第一张图不用等它，启动也不用等它：启动时每多等一刻，成员那时发的话就多丢几条。"""
     removed = _cache.prune()
     logger.info(f"render image cache ready: {len(_cache.index)} pictures on disk, {removed} old ones removed")
+    _start(_open_ahead())
+
+
+async def _open_ahead() -> None:
+    """开不了只记下来：文字的指令照常用，要画图时再试。"""
     try:
         await _chromium()
     except Exception as e:

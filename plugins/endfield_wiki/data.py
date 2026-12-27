@@ -21,7 +21,7 @@ import re
 import shutil
 from collections import Counter
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from html import escape
 from pathlib import Path
@@ -1098,6 +1098,16 @@ def activity_names(folder: Path) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
     return {str(key): value.strip() for key, value in raw.items() if isinstance(value, str) and value.strip()}
+
+
+def opens_at(row: dict) -> datetime | None:
+    """build_calendar 的一个活动或卡池什么时候开放；没写、写法不对时是 None。
+    和新版本一起开的，表里写的都是换版那天 07:00（别的都不在这个钟点）：那时还在停服维护，正午才进得去。"""
+    try:
+        start = datetime.strptime(row["open"], "%Y/%m/%d %H:%M:%S").replace(tzinfo=timezone(timedelta(hours=8)))
+    except (KeyError, TypeError, ValueError):
+        return None
+    return start.replace(hour=12) if start.hour == 7 else start
 
 
 def build_calendar(load, text, named: dict[str, str] | None = None) -> dict:

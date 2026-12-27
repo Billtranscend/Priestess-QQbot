@@ -26,7 +26,9 @@ PROBE_SECONDS = 5
 ANSWER_SECONDS = 60  # 一次请求从发出到收完的上限：httpx 的超时只管每次读，对方一点一点地发就永远等不完，整轮签到跟着卡住
 # 总数不设上限：各项采集自己限着同时几个。设了的话，刚分到连接就被取消的请求会让 httpcore 把那个连接永远当成占着，
 # 占满以后谁都等不到连接，只有重启才好。
-LIMITS = httpx.Limits(max_connections=None, max_keepalive_connections=10, keepalive_expiry=5)
+# 空闲的连接留 12 秒：下一条指令常常几秒到几十秒后就来，重连要多等一秒。不能更久：实测森空岛那边空闲满 15 秒就关掉
+# （14.5 秒还通，16 秒已断），那时再用它，发出去的请求会断在半路。
+LIMITS = httpx.Limits(max_connections=None, max_keepalive_connections=10, keepalive_expiry=12)
 MAX_POOLS = 32  # 每个出口对每个网站各一个客户端：换过出口以后，旧的不能一直留着。
 # 森空岛的防火墙按来源地址统计发往 /api/v1 的全部请求，刷新不单独计：每分钟 347 个持续一分钟未遇拦截，
 # 一分钟内的第 353 个被拦。余下的每分钟约 50 个留给成员自己的指令：最忙的一分钟也只有几条指令。

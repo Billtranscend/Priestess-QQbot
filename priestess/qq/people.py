@@ -96,6 +96,7 @@ class People:
         if used.exists() and not self._db.execute("SELECT 1 FROM sqlite_master WHERE name = 'users'").fetchone():
             raise RuntimeError(GONE.format(file=path.name, used=used.name))  # 机器人没停就复制的，表还在旁边的 -wal 里
         self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA synchronous=NORMAL")  # 不必每次提交都等硬盘：停电时最多少记最后几笔，库不会坏
         self._db.executescript(SCHEMA)
         used.touch()
 

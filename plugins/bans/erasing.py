@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from collections import Counter
 
@@ -37,8 +38,25 @@ async def _erase_account(account_id: int, owner_id: int, done: Counter) -> set[i
         return ark_roles
     except AccountOperationInProgress:
         done["busy"] += 1
-        logger.warning("Skland health check: one account is busy, left for the next start")
+        logger.warning("Skland blocked: one account is busy, left for the next night or start")
         return set()
+
+
+async def forget_backups(owners: set[int], accounts: set[int]) -> set[str]:
+    """体检删除前的备份里有他们的登录和抽卡记录，谁再绑同一个森空岛账号就补给谁：去掉，返回是哪些森空岛账号。
+
+    现在绑在别人那里的不算在内：进了封禁名单，那个人的也会被删掉。"""
+    health = sys.modules.get("plugins.skland_health.removing")
+    if health is None:
+        return set()
+    try:
+        found = await asyncio.to_thread(health.forget, owners, accounts)
+    except Exception as e:
+        logger.warning(f"Skland blocked: the removal backups still know them ({type(e).__name__})")
+        return set()
+    async with get_session() as session:
+        held = select(SkUser.skland_user_id).where(SkUser.skland_user_id.in_(found), SkUser.owner_id.not_in(owners))
+        return found - set(await session.scalars(held))
 
 
 async def _forget_locally(names: set[str]) -> None:

@@ -39,7 +39,7 @@ GATE_TIMEOUT = 120  # 定一个成员的档最多用多久（秒）；超时照�
 TOKEN_AGE = 3600  # 别的同步刚刷新过的 cred_token：这么久以内的才拿来用
 BRAKE_MIN, BRAKE_SHARE = 20, 0.1
 USABLE_ROLE = {"arknights": lambda char: bool(char.uid), "endfield": lambda char: bool(char.role_id)}  # 空的第二个绑定不问
-_night: dict[tuple[str, object], Counter] = {}  # （游戏, 哪一晚）-> 读了多少、读不到多少、是否刹住
+_night: dict[tuple[str, object], Counter] = {}  # （游戏, 哪一晚）-> 读了多少、读不到多少、是否刹住、有没有新内容
 _pruned: set[object] = set()
 _accounts: dict[int, asyncio.Lock] = {}  # 森空岛账号 -> 读它的状态时拿的锁（一个账号一把，不删：删的时候可能正有人在等）
 _tokens: dict[int, tuple[str, str, str, float]] = {}  # 森空岛账号 -> 最近一次刷新的 (cred, 刷新前的 token, 刷新后的 token, 时间)
@@ -101,6 +101,14 @@ def boosted(game: str, now: float) -> bool:
     )
 
 
+def _boosted_tonight(game: str, now: float) -> bool:
+    """有没有新内容对每个人都一样，一晚只读一次日历：给每个成员都读、都合并一遍的话，几千次加起来要占住事件循环十几秒。"""
+    counts = _counts(game, now)
+    if "boosted" not in counts:
+        counts["boosted"] = boosted(game, now)
+    return counts["boosted"]
+
+
 async def _openids(session: AsyncSession, owner: int) -> list[str]:
     """他的每个 QQ。"""
     return [*await session.scalars(select(Bind.platform_id).where(Bind.platform == OPENID, Bind.bind_id == owner))]
@@ -139,7 +147,7 @@ async def gate(game: str, owner: int, last_read: float | None) -> str:
     await _save_tokens({user.id: user for user, _ in pairs}, before)
     _tally(game, sum(s is None for s in fresh.values()), len(fresh), now)
     member = STORE.member(game, list(fresh), openids, now, fresh)
-    result = tiers.verdict(member, boosted(game, now), last_read, now)
+    result = tiers.verdict(member, _boosted_tonight(game, now), last_read, now)
     return tiers.READ if braked(game, now) else result
 
 
@@ -164,7 +172,7 @@ def stored_verdict(game: str, last_read: float | None, *, roles: list[int], open
     if braked(game, now):
         return tiers.READ
     member = STORE.member(game, roles, openids, now)
-    return tiers.verdict(member, boosted(game, now), last_read, now)
+    return tiers.verdict(member, _boosted_tonight(game, now), last_read, now)
 
 
 def _remember(module: str, about: Message) -> None:

@@ -298,10 +298,12 @@ async def _send_page(
         width = WIDTH
         if request.training:
             number, total, width = 1, 1, training_page.WIDTH
+            await _prepare_avatars(found, None)  # 新干员的立绘要晚一天才有，先用头像
             html = training_page.training_html(card, training.rank(found), query.summary if request.filters else "")
         else:
             await _prepare_avatars(cards, card if request.home else None)
-            html = render(card, catalog.by_id, cards, total) if request.home else operators.page_html(
+            known = catalog.by_id | {one.entry.char_id: one.entry for one in found}  # 图鉴还没收录的新干员也要有星级
+            html = render(card, known, cards, total) if request.home else operators.page_html(
                 card.status.name, query.summary, cards, count=len(found), number=number, total=total,
             )
         image = await ef_theme.render_page(html, width, height=1, scale=operators.SCALE, quality=operators.QUALITY)

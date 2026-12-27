@@ -18,6 +18,7 @@ from plugins.command_words import (
 )
 from plugins.members import MemberId, member_id
 from plugins.skland.api import SklandAPI
+from plugins.skland.db_handler import keep_tokens
 from plugins.skland.errors import SklandException
 from plugins.skland.model import Character, SkUser
 from plugins.skland.replies import check_user_character, refused, request_failed
@@ -309,7 +310,7 @@ async def _load(owner: int, asker: int, session: AsyncSession, role: int | None,
     except SklandException as e:
         why = await refused(e, user, character, own=owner == asker) or request_failed(e)
     session.add(user)  # 途中续期的 token 改在它上面
-    await session.commit()
+    await keep_tokens(session, "Arknights rogue")
     if why:
         await finish(why, at_sender=True)
     return data

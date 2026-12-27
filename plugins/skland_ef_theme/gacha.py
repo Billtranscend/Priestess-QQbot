@@ -39,7 +39,6 @@ from typing import Any
 
 import httpx
 from playwright.async_api import TimeoutError as PageTimeout
-from sqlalchemy import update as sql_update
 
 from plugins import browser, ef_theme
 from plugins.command_words import PullsAsked, asks_pulls, code_for, pulls_asked, role_index, with_role
@@ -47,8 +46,8 @@ from plugins.members import MemberId, member_id
 from plugins.shared import heybox_hint, heybox_hints_left
 from plugins.skland import render
 from plugins.skland.api import SklandAPI
+from plugins.skland.db_handler import keep_renewed
 from plugins.skland.errors import SklandException
-from plugins.skland.model import SkUser
 from plugins.skland.replies import OTHER_RESCAN, check_user_character, refused
 from plugins.skland.schemas.account import CRED
 from plugins.skland.services.auth import CredentialState, refresh_credentials
@@ -564,7 +563,7 @@ async def _avatar_of(role_card, key: tuple[int, str], fresh: bool = False) -> tu
 
 
 async def _role_card(
-    session: AsyncSession, credentials: CredentialState, account: tuple[int, int], remote_user_id: str, role_id: str,
+    session: AsyncSession, credentials: CredentialState, account_id: int, remote_user_id: str, role_id: str,
     server_id: str, character_id: int,
 ) -> tuple[str, float | None]:
     """（头像，建号时间），取自森空岛的角色卡，建号时间记下来；令牌刷新过就存回去。取不到时为（""，None）。"""
@@ -574,7 +573,7 @@ async def _role_card(
         return await SklandAPI.endfield_card(
             CRED(cred=state.cred, token=state.cred_token), user_id=remote_user_id, role_id=role_id, server_id=server_id)
 
-    original = (credentials.cred, credentials.cred_token)
+    began = (credentials.cred, credentials.cred_token)
     avatar_url, created = "", None
     try:
         if remote_user_id and role_id:
@@ -585,15 +584,7 @@ async def _role_card(
     except Exception as e:  # 头像只是装饰；成员要的是记录
         logger.warning(f"Endfield profile unavailable: {type(e).__name__}")
     finally:
-        if (credentials.cred, credentials.cred_token) != original:
-            account_id, owner_id = account
-            await session.execute(
-                sql_update(SkUser)
-                .where(SkUser.id == account_id, SkUser.owner_id == owner_id)
-                .values(cred=credentials.cred, cred_token=credentials.cred_token)
-                .execution_options(synchronize_session=False)
-            )
-            await session.commit()
+        await keep_renewed(session, account_id, began, (credentials.cred, credentials.cred_token), "Endfield gacha")
     if created is not None:
         _created[(character_id, role_id)] = created
     return avatar_url, created
@@ -647,7 +638,7 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, up
     # 小黑盒提醒只对看自己记录的人说，还没说满次数时要看建号时间（角色卡上，取到过就记着）
     hinting = own and not record.imported and heybox_hints_left(character_id)
     role_card = functools.partial(
-        _role_card, session, credentials, (account_id, owner_id), remote_user_id, role_id, server_id, character_id)
+        _role_card, session, credentials, account_id, remote_user_id, role_id, server_id, character_id)
     key = (character_id, role_id)
     created = _created.get(key)
     # 菜单只为提醒的建号时间取角色卡（那时现取）；画卡池页时头像 AVATAR_TTL 秒内取过就接着用

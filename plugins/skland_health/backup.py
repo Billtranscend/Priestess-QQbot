@@ -1,4 +1,4 @@
-"""体检删除前的备份：backups/skland-health/<UTC 时间>.jsonl，只追加，一行是一次删除（一个账号或一个角色）。
+"""体检删除前的备份：backups/skland-health/<UTC 时间>.jsonl，只追加，一行是一次删除（一个账号或一个角色）。只有封禁会改旧的行。
 每行三个键 skland_user / skland_characters / skland_gacha_record，各是一组删掉的整行（含登录凭证，所以目录 700、文件 600）。
 
 每次只追加这一次删的：整份重写的话，一次删几百个账号要累计写几十 GB，还一直占着数据库写锁。
@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 TABLES = ("skland_user", "skland_characters", "skland_gacha_record")
-_lock = threading.Lock()  # 追加在线程里做：两行不能交错，失败时截回的长度也不能被别的追加挪动
+lock = threading.Lock()  # 追加在线程里做：两行不能交错，失败时截回的长度也不能被别的追加挪动
 
 
 def empty() -> dict[str, list[dict]]:
@@ -30,7 +30,7 @@ def append(path: Path, removed: dict) -> None:
     """把一次删除写成一行并落盘。写不完整时把文件截回写之前的长度，异常照常抛出：调用方因此不提交这次删除。"""
     line = (json.dumps(removed, ensure_ascii=False, default=str) + "\n").encode("utf-8")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with _lock:
+    with lock:
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
         size = None
         try:

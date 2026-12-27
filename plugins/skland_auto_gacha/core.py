@@ -57,6 +57,10 @@ def _new_night(stored: str, now: datetime) -> bool:
         return True
 
 
+# 绑定后的排在每晚的前面。索引和 next() 要用一模一样的写法，否则索引用不上，每取一项都把整条队列扫一遍
+_BIND_FIRST = "CASE reason WHEN 'bind' THEN 0 ELSE 1 END"
+
+
 class Queue:
     def __init__(self, path: Path):
         self.path = path
@@ -83,12 +87,13 @@ class Queue:
         with self.connection() as db:
             if (found := db.execute("PRAGMA quick_check(1)").fetchone()) != ("ok",):
                 raise sqlite3.DatabaseError(found and found[0])
-            db.executescript("""
+            db.executescript(f"""
                 CREATE TABLE IF NOT EXISTS pending (
                     user_id INTEGER PRIMARY KEY, generation INTEGER NOT NULL,
                     reason TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
                     due REAL NOT NULL DEFAULT 0
                 );
+                CREATE INDEX IF NOT EXISTS pending_order ON pending({_BIND_FIRST});
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS results (
                     user_id INTEGER PRIMARY KEY, status TEXT NOT NULL,
@@ -148,7 +153,7 @@ class Queue:
         skip = f"AND user_id NOT IN ({','.join('?' * len(busy))})" if busy else ""
         with self.connection() as db:
             return db.execute(f"""SELECT user_id,generation,reason,attempts FROM pending
-                WHERE due<=? {skip} ORDER BY CASE reason WHEN 'bind' THEN 0 ELSE 1 END, rowid LIMIT 1""",
+                WHERE due<=? {skip} ORDER BY {_BIND_FIRST}, rowid LIMIT 1""",
                 (time.time(), *busy)).fetchone()
 
     def waiting(self, user_id: int, *, retries: bool = False) -> bool:

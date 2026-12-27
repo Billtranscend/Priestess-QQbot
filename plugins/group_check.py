@@ -1,6 +1,6 @@
 """向平台核对我记着的群和好友：叫什么，还在不在，开没开主动发言。平台不主动说群名和昵称，也不说群解散了。
 
-每天北京时间 0:00 查一遍，赶在夜里的签到之前；所有者发 /群检查 马上查。新进的群、新加的好友当场问一次。
+每天北京时间 0:00 查一遍，赶在夜里的签到之前；所有者发 /群检查 马上查。新进的群（连同开没开主动发言）、新加的好友当场问一次。
 """
 
 from __future__ import annotations
@@ -67,9 +67,12 @@ async def _tried(chat: Chat) -> str:
 
 @on_event(Invited)
 async def _(invited: Invited) -> None:
+    chat = invited.ticket.chat
     await asyncio.sleep(JOINED_FOR)
-    if await _tried(invited.ticket.chat) == "gone":
-        bot.inbox.gone(invited.ticket.chat)
+    if await _tried(chat) == "gone":
+        bot.inbox.gone(chat)
+    else:
+        await bot.switch.ask(chat)  # 新群多半没开主动发言：现在就记下，不等第一条推送去碰
 
 
 @on_event(Befriended)
@@ -132,10 +135,10 @@ async def _start() -> None:
 
 
 async def _catch_up() -> None:
-    """我不在的时候错过了什么：昨晚那次检查，或者只是哪个群主打开了主动发言。"""
+    """昨晚那次检查我不在的，补上。"""
     await asyncio.sleep(AFTER_START)
-    late = time.time() - float(bot.people.meta(CHECKED) or 0) > OVERDUE
-    await (_every_day() if late and datetime.now(scheduler.timezone).hour < TONIGHT else ask_closed())
+    if time.time() - float(bot.people.meta(CHECKED) or 0) > OVERDUE and datetime.now(scheduler.timezone).hour < TONIGHT:
+        await _every_day()
 
 
 @command("群检查", owners_only=True)

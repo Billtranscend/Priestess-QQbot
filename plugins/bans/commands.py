@@ -12,7 +12,7 @@ from plugins.skland.model import Character, GachaRecord, SkUser
 from priestess import Asked, ask, blocked, bot, command, finish
 from priestess.database import get_session
 
-from .erasing import erase_blocked
+from .erasing import erase_blocked, forget_backups
 
 BAN_USAGE = "用法：/封禁 @成员，或 /封禁 群名片（要和群名片一字不差）"
 TOO_MANY = "找到 {} 个号，太多了：请直接 @ 他"
@@ -60,12 +60,16 @@ async def _ban_lines(people: list[str]) -> list[str]:
 
 
 async def ban_people(people: list[str]) -> Counter:
-    """封禁这些人：我不再理会他们，他们绑着的森空岛账号进封禁名单，然后马上清除（erase_blocked）。"""
+    """封禁这些人：我不再理会他们，他们绑着的、最近被体检解绑的森空岛账号进封禁名单，然后马上清除（erase_blocked）。"""
     async with get_session() as session:
-        owners = select(Bind.bind_id).where(Bind.platform == OPENID, Bind.platform_id.in_(people))
-        skland = {s for s in (await session.scalars(select(SkUser.skland_user_id).where(SkUser.owner_id.in_(owners)))).all() if s}
+        owners = set(await session.scalars(select(Bind.bind_id).where(Bind.platform == OPENID, Bind.platform_id.in_(people))))
+        accounts = select(SkUser.id, SkUser.skland_user_id).where(SkUser.owner_id.in_(owners))
+        bound = dict((await session.execute(accounts)).tuples().all())
     blocked_skland()  # 读坏了在这里就抛出：两份名单要么都写，要么都不写
     blocked.block(people)
+    skland = {account for account in bound.values() if account}
+    block_skland(skland)  # 紧接着写，中间不等别的；翻备份要好一会儿，那时出了岔子，绑着的也已经封上了
+    skland |= await forget_backups(owners, set(bound))
     block_skland(skland)
     done = await erase_blocked()
     done["people"], done["skland"] = len(people), len(skland)
@@ -76,7 +80,7 @@ def ban_report(done: Counter) -> str:
     text = (f"已封禁 {done['people']} 个号，他们发什么我都不再理会；{done['skland']} 个森空岛账号以后谁也不能再绑定。"
             f"删掉了 {done['accounts']} 个森空岛账号、{done['roles']} 个角色、{done['records']} 条抽卡记录，榜单上的记录 {done['boards']} 份")
     if done["busy"]:
-        text += f"；还有 {done['busy']} 个账号正被别的操作占着，下次重启时删"
+        text += f"；还有 {done['busy']} 个账号正被别的操作占着，夜里再删"
     return text + "。"
 
 

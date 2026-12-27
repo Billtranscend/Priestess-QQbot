@@ -30,7 +30,7 @@ from types import SimpleNamespace
 
 import httpx
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 import plugins.skland_activity as activity
 from plugins import ef_theme, skland_ark_assets
@@ -39,6 +39,7 @@ from plugins.command_words import PullsAsked, asks_pulls, code_for, pulls_asked,
 from plugins.members import MemberId, member_id
 from plugins.shared import begin_write, heybox_hint, heybox_hints_left, insert_new, retry_deadlock
 from plugins.skland.api import SklandAPI, SklandLoginAPI
+from plugins.skland.db_handler import keep_renewed
 from plugins.skland.errors import RoleGone, SklandException
 from plugins.skland.model import Character, SkUser
 from plugins.skland.replies import OTHER_RESCAN, check_user_character, refused, rescan_text
@@ -232,17 +233,14 @@ async def _card(session: AsyncSession, user: SkUser, character: Character, *, te
     if key in _cards:
         return _cards[key][0]
     card = rescan = None
-    cred, token = user.cred, user.cred_token
+    began = user.cred, user.cred_token
     try:
         card = await _fetch_card(user, character)
         _cards[key] = card, time.monotonic()
     except Exception as error:
         logger.warning(f"Arknights role card unavailable: {type(error).__name__}")
         rescan = rescan_text(error) if tell else None
-    if (user.cred, user.cred_token) != (cred, token):  # 途中续期了；这期间他又扫过码的，不盖掉新的
-        await session.execute(update(SkUser).where(SkUser.id == user.id, SkUser.cred == cred)
-                              .values(cred=user.cred, cred_token=user.cred_token))
-        await session.commit()
+    await keep_renewed(session, user.id, began, (user.cred, user.cred_token), "Arknights gacha")
     if rescan:
         await answer(rescan, at_sender=True)
     return card

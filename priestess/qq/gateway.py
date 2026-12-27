@@ -75,13 +75,14 @@ class Gateway:
             if not self._session:
                 await asyncio.sleep(max(0.0, self._logins[0] + 2 * IDENTIFY_GAP - time.monotonic()))
             if not (self._session and opened):
-                await self._find_address()
-            opened, pause = False, RECONNECT_SECONDS
+                await self.find_address()
+            opened, pause, began = False, RECONNECT_SECONDS, time.monotonic()
             try:
                 async with connect(self._url, open_timeout=OPEN_SECONDS, close_timeout=RECONNECT_SECONDS,
                                    max_size=PAYLOAD_MAX) as socket:
                     opened = True
                     await self._serve(socket)
+                    pause = max(0.0, began + RECONNECT_SECONDS - time.monotonic())  # 平台叫我换一条线：马上换。刚连上又叫换的，隔开
             except ConnectionClosed as e:
                 self._closed(e.rcvd.code if e.rcvd else None)
             except PlatformError as e:  # 没有 token：会话留着，隔久一点再要
@@ -93,9 +94,11 @@ class Gateway:
                 self._gone()
             await asyncio.sleep(pause)
 
-    async def _find_address(self) -> None:
-        """问网关地址，刚问过的不再问。问不到就用上次的；从来没问到过、或者要重新鉴权而今天的次数用完了，等到行了为止。"""
-        if time.monotonic() - self._asked_at < IDENTIFY_GAP:
+    async def find_address(self) -> None:
+        """问网关地址，刚问过的不再问。问不到就用上次的；从来没问到过、或者要重新鉴权而今天的次数用完了，等到行了为止。
+
+        启动时提前问一次，和 run 可能同时在问：还没有地址的，刚问过也再问。"""
+        if self._url and time.monotonic() - self._asked_at < IDENTIFY_GAP:
             return
         while True:
             self._asked_at = time.monotonic()

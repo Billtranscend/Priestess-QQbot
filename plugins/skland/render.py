@@ -3,7 +3,6 @@
 截成 PNG 再编码一次成 WebP：上传到 QQ 可能很慢，图越小成员等得越短；同样清晰度下，体积远不到 JPEG 的一半。
 
 外站图片慢的时候页面会超时：再画一次，还不行就先告诉成员（每条指令只说一次），再抛 PageTimeout。
-同时画的页面有上限，其余的排队：几条指令一起截图会耗尽 CPU，大家都超时。
 """
 
 from __future__ import annotations
@@ -30,13 +29,11 @@ TEMPLATES = Path(__file__).with_name("templates")
 QUALITY = 60
 TALL_HEIGHT, TALL_SCALE = 9000, 0.8  # 长页面超过这么多像素（按设备缩放后算）就再缩小一点
 TRIES = 2
-SLOTS = 3
 TIMEOUT = 180_000  # 毫秒：等图片和截图各自的上限
 TIMEOUT_TEXT = "生成图片超时（图片素材加载太慢），请稍后再试"
 
 Filters = dict[str, Callable[..., Any]]
 
-_slots = asyncio.Semaphore(SLOTS)
 _told: deque[str] = deque(maxlen=100)  # 最近对哪些消息说过 TIMEOUT_TEXT
 
 
@@ -64,9 +61,8 @@ async def template_to_pic(
     html = fill(folder, name, filters, **values)
     for attempt in range(1, TRIES + 1):
         try:
-            async with _slots:  # 在这里等待不计入页面超时
-                image = await ef_theme.screenshot(
-                    html, width, height=1, scale=scale, template_path=folder.as_uri(), timeout=TIMEOUT)
+            image = await ef_theme.screenshot(
+                html, width, height=1, scale=scale, template_path=folder.as_uri(), timeout=TIMEOUT)
             break
         except (PageTimeout, TimeoutError) as e:
             if attempt < TRIES:

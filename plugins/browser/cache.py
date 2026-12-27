@@ -7,17 +7,21 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import os
 import re
 import time
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
 
+import httpx
+from loguru import logger
 from playwright.async_api import TimeoutError as FetchTimeout
 
-# 这些域名的图片按游戏内 id（角色、武器、物品、卡池横幅）固定不变；超过 MAX_AGE 后重新拉取
+# 这些域名的图片按游戏内 id（角色、武器、物品、卡池横幅）固定不变；超过 MAX_AGE 的照用，再在后台换新的
 HOSTS = (
     "web.hycdn.cn", "bbs.hycdn.cn", "torappu.prts.wiki", "media.prts.wiki", "data.akedata.wiki",
     "raw.githubusercontent.com",  # 网页里只有卫戍协议的 Boss 图从这里取
@@ -27,7 +31,7 @@ URL_RE = re.compile(r"^https?://(?:" + "|".join(re.escape(h) for h in HOSTS) + r
 _IMAGE_URL = re.compile(
     r"""(<img\b[^<>]*?\ssrc\s*=\s*["']|background-image:\s*url\(\s*["']?)(https?://[^"'<>\s)]+)(?=["')])""", re.I
 )
-MAX_AGE = 30 * 24 * 3600  # 比这更旧的副本会重新下载（新图是新地址，用到就下；这里只管同一地址换了图，一个月内跟上）
+MAX_AGE = 30 * 24 * 3600  # 比这更旧的副本用过以后换新的（新图是新地址，用到就下；这里只管同一地址换了图，一个月内跟上）
 PRUNE_AGE = 60 * 24 * 3600  # 这么久没用过的副本在启动时删除
 TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif", "image/svg+xml": ".svg"}
 FETCH_TIMEOUT_MS = 20000
@@ -37,15 +41,21 @@ FETCH_TIMEOUT_MS = 20000
 class PageStats:
     hits: int = 0
     misses: int = 0
-    passed: int = 0  # 不可缓存（错误状态码、不是图片）：原样交给浏览器，有过期的副本就用副本
+    passed: int = 0  # 不可缓存（错误状态码、不是图片）：原样交给浏览器
     failed: int = 0
+    old: list[str] = field(default_factory=list)  # 用了旧副本的地址，页面用完以后交给 renew
     started: float = field(default_factory=time.monotonic)
+
+
+def _kind(headers: Mapping[str, str]) -> str:
+    return headers.get("content-type", "").split(";")[0].strip().lower()
 
 
 class ImageCache:
     def __init__(self, folder: Path) -> None:
         self.folder = folder
         folder.mkdir(parents=True, exist_ok=True)
+        self.renewing: set[str] = set()  # 正在换新的地址：几页接连用到同一张旧图，只下载一次
         self.index: dict[str, Path] = {}
         for p in folder.iterdir():
             if p.suffix in TYPES.values():
@@ -69,19 +79,20 @@ class ImageCache:
     def key(url: str) -> str:
         return hashlib.sha256(url.encode()).hexdigest()
 
-    def _path(self, url: str, stale_ok: bool = False) -> Path | None:
+    def _path(self, url: str, stats: PageStats) -> Path | None:
+        """磁盘上的副本。旧的也给，记在 stats 里等用完再换：让人等着下载一张几乎总是没变的图不值得。"""
         p = self.index.get(self.key(url))
         if p is None:
             return None
         try:
-            if not stale_ok and time.time() - p.stat().st_mtime > MAX_AGE:
-                return None
+            if time.time() - p.stat().st_mtime > MAX_AGE:
+                stats.old.append(url)
             return p
         except OSError:
             return None
 
     def localize(self, html: str, stats: PageStats) -> str:
-        """只在 file 页面直读新鲜副本，重复 URL 按浏览器的一次请求计。"""
+        """只在 file 页面直读副本，重复 URL 按浏览器的一次请求计。"""
         files: dict[str, str] = {}
 
         def replace(match: re.Match[str]) -> str:
@@ -89,7 +100,7 @@ class ImageCache:
             if not URL_RE.match(url):
                 return match[0]
             if url not in files:
-                path = self._path(url)
+                path = self._path(url, stats)
                 if path is None:
                     return match[0]
                 files[url] = path.absolute().as_uri()
@@ -99,9 +110,8 @@ class ImageCache:
         stats.hits += len(files)
         return result
 
-    def get(self, url: str, stale_ok: bool = False) -> tuple[bytes, str] | None:
-        """磁盘上的副本；超过 MAX_AGE 的只在 stale_ok 时给（重新拉取失败时，旧图总比没有图强）。"""
-        p = self._path(url, stale_ok)
+    def get(self, url: str, stats: PageStats) -> tuple[bytes, str] | None:
+        p = self._path(url, stats)
         if p is None:
             return None
         try:
@@ -123,6 +133,26 @@ class ImageCache:
             old.unlink(missing_ok=True)
         self.index[key] = target
 
+    async def renew(self, urls: Iterable[str]) -> None:
+        """换掉旧的副本，一张接一张。取不到的留着旧的，下次用到时再试。"""
+        urls = set(urls) - self.renewing
+        if not urls:
+            return
+        self.renewing |= urls
+        renewed = 0
+        try:
+            async with httpx.AsyncClient(timeout=None, follow_redirects=True) as client:
+                for url in urls:
+                    with contextlib.suppress(Exception):
+                        # 不用 httpx 自己的时限：它只管每次读，对方一点一点地发就没个完
+                        async with asyncio.timeout(FETCH_TIMEOUT_MS / 1000):
+                            response = (await client.get(url)).raise_for_status()
+                        await asyncio.to_thread(self.put, url, response.content, _kind(response.headers))
+                        renewed += 1
+        finally:
+            self.renewing -= urls
+        logger.info(f"render image cache: {renewed} of {len(urls)} old pictures renewed")
+
     def handler(self, stats: PageStats):
         """URL_RE 的 Playwright 路由处理函数：磁盘上有副本就直接给，否则拉取、保存后再给。"""
 
@@ -132,29 +162,22 @@ class ImageCache:
                 await route.fallback()
                 return
             url = request.url
-
-            async def from_disk(stale_ok: bool = False) -> bool:
-                kept = self.get(url, stale_ok)
-                if kept is not None:
-                    await route.fulfill(status=200, body=kept[0], headers={
-                        "content-type": kept[1], "access-control-allow-origin": "*"})
-                return kept is not None
-
-            if await from_disk():
+            kept = self.get(url, stats)
+            if kept is not None:
+                await route.fulfill(status=200, body=kept[0], headers={
+                    "content-type": kept[1], "access-control-allow-origin": "*"})
                 stats.hits += 1
                 return
             try:
                 response = await route.fetch(timeout=FETCH_TIMEOUT_MS)
             except Exception as e:
                 stats.failed += 1
-                if await from_disk(stale_ok=True):  # 拉不到新的就先用过期的副本
-                    return
                 if isinstance(e, FetchTimeout):  # 等满了：再让浏览器自己去取会超过截图的期限，这一张就空着
                     await route.abort()
                 else:
                     await route.fallback()  # 交给浏览器自己去取，和不用缓存时一样
                 return
-            ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+            ctype = _kind(response.headers)
             if response.status == 200 and ctype in TYPES:
                 try:
                     body = await response.body()
@@ -165,8 +188,6 @@ class ImageCache:
                     stats.misses += 1
             else:
                 stats.passed += 1
-                if response.status != 200 and await from_disk(stale_ok=True):
-                    return
             await route.fulfill(response=response)
 
         return serve

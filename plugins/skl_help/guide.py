@@ -37,8 +37,7 @@ class Guide:
 
 def words(fragment: str) -> str:
     """页面片段去掉标记后的文字。"""
-    text = re.sub(r"</span>\s*<span class=\"time\">", "、", fragment)  # 并排的两个时间
-    text = re.sub(r"<br\s*/?>", "\n", text)
+    text = re.sub(r"<br\s*/?>", "\n", fragment)
     text = markup.unescape(re.sub(r"<[^>]+>", "", text))
     return "\n".join(line for line in (re.sub(r"\s+", " ", line).strip() for line in text.split("\n")) if line)
 
@@ -124,7 +123,6 @@ def menu(guide: Guide) -> list[tuple[str, str]]:
 
 BACK = [("返回分类", MENU_COMMAND), (PICTURE, f"{MENU_COMMAND} {PICTURE}")]
 PLACEHOLDERS = ("名", "序号", "ID")  # 页面里表示“自己填”的词，如 /干员名、/战绩详情 ID
-PAUSED = ("暂停", "已暂停")
 HELP_COMMANDS = {MENU_COMMAND, "/skl帮助", "/help"}
 BARE_ANSWERS = {"/导入小黑盒", "/公招"}  # 要带参数，但不带参数发送时会回复用法：按钮发不带参数的指令
 
@@ -135,15 +133,15 @@ def _bare(command: str) -> str:
     return head if head in BARE_ANSWERS else command
 
 
-def tappable(command: str, does: str) -> bool:
-    """能做成按钮的指令：以 / 开头、不带参数、不是要自己填的占位写法，也没有暂停。
+def tappable(command: str) -> bool:
+    """能做成按钮的指令：以 / 开头、不带参数、不是要自己填的占位写法。
 
     带参数的指令都有不带参数的入口可以点进去（/skl角色 里切换角色，/竞速榜 里选关卡），
     所以分类下面只放这些入口，行数不多。
     """
     command = _bare(command)
     return (command.startswith("/") and " " not in command and not any(word in command for word in PLACEHOLDERS)
-            and not does.startswith(PAUSED) and command not in HELP_COMMANDS)
+            and command not in HELP_COMMANDS)
 
 
 def words_by_page(text: str, pages: list) -> list[str]:
@@ -167,7 +165,7 @@ def words_by_page(text: str, pages: list) -> list[str]:
 
 def section_buttons(section: Section) -> list[tuple[str, str]]:
     """分类下面的按钮：该分类里能直接点的指令，再加返回和图片。"""
-    keys = (_bare(command) for command, does, _ in section.rows if tappable(command, does))
+    keys = (_bare(command) for command, _, _ in section.rows if tappable(command))
     return [(key, key) for key in keys] + BACK
 
 

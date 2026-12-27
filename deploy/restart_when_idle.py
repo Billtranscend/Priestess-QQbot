@@ -33,8 +33,8 @@ SIGN_RESULTS = [Path(__file__).resolve().parents[1] / "cache" / "nonebot_plugin_
                 for name in ("sign_result.json", "endfield_sign_result.json")]
 # 北京时间 [起, 止)，按实测起止加余量；起点比任务早一分钟，因为重启要约 20 秒。
 JOB_WINDOWS = (
-    ((0, 29), (0, 50), "nightly gacha sync (00:30)"),
-    ((1, 7), (1, 20), "War Echoes collection and board recount (01:08, 01:15)"),
+    ((0, 29), (0, 50), "nightly gacha sync and what is left of the banned (00:30, 00:45)"),
+    ((1, 7), (1, 30), "War Echoes collection and what is counted from it (01:08, 01:15, 01:25)"),
     ((2, 9), (2, 15), "Arknights operator stats (02:10)"),
     ((3, 49), (3, 55), "daily backup (03:50)"),
     ((3, 59), (4, 20), "daily Skland health check (04:00)"),

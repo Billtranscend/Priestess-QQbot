@@ -77,7 +77,7 @@ class ArkPool:
     pulls: list[Pull]
 
 
-def _ark_ups() -> dict[str, list[str]]:
+def ark_ups() -> dict[str, list[str]]:
     """卡池 id → UP 的六星。联合行动、甄选这些卡池没有 upCharInfo，只列出抽得到的干员：那不是 UP。"""
     return {
         detail.gachaPoolId: [
@@ -88,7 +88,7 @@ def _ark_ups() -> dict[str, list[str]]:
 
 def group_gacha_records(pulls: Iterable[Pull]) -> list[ArkPool]:
     """明日方舟的记录按卡池分开，最先存下的卡池在前。"""
-    known, ups, pools = {table.gachaPoolId: table for table in gacha_table_data.gacha_table}, _ark_ups(), []
+    known, ups, pools = {table.gachaPoolId: table for table in gacha_table_data.gacha_table}, ark_ups(), []
     for pool_id, own in _by_pool(pulls).items():
         table = known.get(pool_id)
         opened, closed, rule = (table.openTime, table.endTime, table.gachaRuleType) if table else (0, 0, 0)

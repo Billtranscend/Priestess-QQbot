@@ -155,7 +155,7 @@ class Synced:
     dropped: bool  # 有角色连同记录清掉了
 
 
-async def sync_account(account_id: int, expired: list[int] | None = None) -> Synced | None:
+async def sync_account(account_id: int, expired: list[int]) -> Synced | None:
     """重新读这个账号的角色并存下；没更新成为 None，其中登录过期的记进 expired。请求期间不占数据库连接。"""
     async with get_session() as session:
         account = await session.get(SkUser, account_id)
@@ -169,7 +169,7 @@ async def sync_account(account_id: int, expired: list[int] | None = None) -> Syn
         return await retry_deadlock(partial(_save_sync, account_id, snapshot, renewed))
     except Exception as e:  # 一个账号出什么错都只算它没更新：后面可能还有别的账号
         logger.warning(f"Skland roles not updated: {type(e).__name__}")
-        if expired is not None and isinstance(e, SklandException) and says_expired(str(e)):
+        if isinstance(e, SklandException) and says_expired(str(e)):
             expired.append(account_id)
         return None
 

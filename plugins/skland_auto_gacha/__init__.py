@@ -286,7 +286,10 @@ async def queue_daily():
     if not _queue.day_due(now):
         return
     async with get_session() as session:
-        users = list(await session.scalars(select(SkUser.owner_id).distinct()))
+        # 没有终末地角色的人不排：什么也读不到，却照样占着 worker。role_id 为空的不算角色（见 sync_user）
+        users = list(await session.scalars(
+            select(SkUser.owner_id).join(Character, Character.account_id == SkUser.id)
+            .where(Character.app_code == "endfield", Character.role_id != "").distinct()))
         away = await paused_owners(session)
     count = _queue.enqueue_day(now, [user for user in users if user not in away])
     logger.info("auto-efgacha daily_queued users={} of={}", count, len(users))

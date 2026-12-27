@@ -41,7 +41,7 @@ from .qq.outbox import NotSent
 FAILED = "处理这条指令时出错了，请稍后再试"
 COMMAND_ORDER = 5  # 旁听的里排在这前面的先于指令，排在后面的只听没有指令要的消息
 ROLE_WORD = re.compile(r"\s*角色\s*(\d+)(?=\s|$)")
-ACCOUNT_COMMANDS = re.compile(r"/\s*(?:森空岛|sk|切换)", re.I)  # 这些指令自己带着“角色”二字
+ROLE_WORD_KEPT = re.compile(r"/\s*(?:森空岛|sk|切换|图库)", re.I)  # 指令自己带着“角色”二字，或者后面跟的是图的标题
 
 Function = Callable[..., Awaitable[None]]
 Rule = Callable[["Asked"], bool]
@@ -187,7 +187,7 @@ def tidy(message: Message) -> None:
                 message.said = message.said[message.said.index(START) :]
                 break
     message.parts[0] = first
-    if first.startswith(START) and not ACCOUNT_COMMANDS.match(first):
+    if first.startswith(START) and not ROLE_WORD_KEPT.match(first):
         message.parts[:] = [ROLE_WORD.sub(r" -r \1", part) if isinstance(part, str) else part for part in message.parts]
 
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import os
 import sqlite3
 from collections import Counter
 from pathlib import Path
@@ -12,6 +14,7 @@ from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 
+from plugins.shared import prepare_text
 from plugins.skland.model import Character, SkUser
 from plugins.skland.services import removal
 
@@ -78,6 +81,30 @@ def prune(now: float) -> int:
     for path in old:
         path.unlink()
     return len(old)
+
+
+def forget(owners: set[int], accounts: set[int]) -> set[str]:
+    """封禁不留备份：这些成员的账号，和 accounts 名下单独删过的角色，从备份里去掉；返回去掉的是哪些森空岛账号。
+
+    原处留一个空的删除：别人的是第几条还是第几条，正照着补抽卡记录的（returning.py）不会拿错。"""
+    with backup.lock:
+        files = {path: [*backup.records(path)] for path in BACKUP_DIR.glob("*.jsonl")}
+        users = [user for records in files.values() for record in records if record
+                 for user in record["skland_user"] if user["owner_id"] in owners]
+        theirs = accounts | {user["id"] for user in users}
+        for path, records in files.items():
+            kept = [backup.empty() if record and _holds(record, theirs) else record for record in records]
+            if kept != records:
+                written = path.stat().st_mtime
+                new = prepare_text(path, (json.dumps(record, ensure_ascii=False) + "\n" for record in kept))
+                os.utime(new, (written, written))  # 留几天照旧从删的那天算
+                new.replace(path)
+    return {user["skland_user_id"] for user in users if user["skland_user_id"]}
+
+
+def _holds(record: dict, accounts: set[int]) -> bool:
+    return any(user["id"] in accounts for user in record["skland_user"]) or any(
+        role["account_id"] in accounts for role in record["skland_characters"])
 
 
 async def unchanged(session, user: SkUser) -> bool:

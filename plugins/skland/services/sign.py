@@ -59,7 +59,8 @@ def results_file(game: SignGame) -> Path:
 
 def write_sign_cache(game: SignGame, entries: list[SignCacheEntry]) -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    write_json(results_file(game), {"timestamp": f"{datetime.now(BEIJING):%Y-%m-%d %H:%M}", "data": entries}, indent=2)
+    # 不缩进：写缩进时 json 只有慢的那条路，一千多个角色的结果要卡住机器人几十毫秒
+    write_json(results_file(game), {"timestamp": f"{datetime.now(BEIJING):%Y-%m-%d %H:%M}", "data": entries})
 
 
 def read_sign_cache(game: SignGame) -> SignCache | None:

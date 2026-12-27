@@ -35,7 +35,6 @@ from plugins import endfield_wiki as wiki
 from plugins import group_notice
 from plugins.endfield_wiki import data as wiki_data
 from plugins.shared import write_json
-from plugins.skland.config import GACHA_DATA_PATH
 from plugins.skland_ef_theme.gacha import weapon_banner
 from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data
 from plugins.skland_resource_resilience import renew_data
@@ -67,7 +66,7 @@ OPEN_COUNT = "{count} 个活动 · 按截止时间排序"
 LIMITED_COUNT = "{count} 个限时活动 · 按截止时间排序"
 RENDER = "#render"  # 武器自身图片的 art 键
 POOL_ART_FILE = data_dir("game_calendar") / "endfield_pools.json"  # 卡池 id -> 官方卡池页返回的横幅 URL
-POOL_ART_AGE = 6 * 3600  # 一次结果（包括“还没有横幅”）保留多久
+POOL_ART_AGE, NO_ART_AGE = 6 * 3600, 3600  # 卡池页的一次结果保留多久；没有图的短一些：卡池可能刚开放，页面才认识它
 ART_DIR = data_dir("game_calendar") / "img"  # 已下载的活动和卡池横幅
 ART_ATTEMPTS = 3
 ART_SECONDS = 60  # 一次横幅请求从头到尾的上限：对方一点一点地发时 httpx 不算超时，出图和开放通知会一直等下去
@@ -134,7 +133,7 @@ def _raw_endfield() -> dict:
     calendar = index.get("calendar") or {}
     rows = []
     for row in calendar.get("activities") or []:
-        start = _parse(row.get("open", ""))
+        start = wiki_data.opens_at(row)
         if start and row.get("name"):
             lowered = row.get("id", "").lower()
             kind = next((label for prefix, label in ENDFIELD_KINDS if lowered.startswith(prefix)), "")
@@ -148,7 +147,7 @@ def _raw_endfield() -> dict:
             )
     pool_rows = []
     for row in calendar.get("pools") or []:
-        start, end = _parse(row.get("open", "")), _parse(row.get("close", ""))
+        start, end = wiki_data.opens_at(row), _parse(row.get("close", ""))
         if start:  # 限定武器池"于 3 次特许寻访后结束"：结束时间排定之前为 None
             pool_rows.append(
                 {"key": row.get("id", ""), "name": row["name"], "kind": "武器" if row.get("kind") == "weapon" else "角色", "up": row.get("up") or [], "start": start, "end": end, "link": row.get("link") or ""}
@@ -185,7 +184,7 @@ def _pair_reruns(pool_rows: list[dict]) -> list[dict]:
 
 
 def _arknights() -> dict:
-    index = arknights.load(ARKNIGHTS_FILE)
+    index, featured = arknights.load(ARKNIGHTS_FILE), arknights.featured()
     moment = lambda seconds: datetime.fromtimestamp(seconds, CN)
     rows = [
         {
@@ -194,11 +193,11 @@ def _arknights() -> dict:
         }
         for a in index.get("game_activities") or []
     ]
-    pool_rows = [
-        {"key": p["id"], "name": p["name"], "kind": p["kind"], "up": p["up"], "note": p.get("note", ""), "start": moment(p["start"]), "end": moment(p["end"]), "art": ""}
-        for p in index.get("pools") or []
-        if p["up"] or p.get("note")  # 没有固定 UP 也没列出任何内容（中坚甄选、UP 还没公布）：不显示
-    ]
+    pool_rows = []
+    for p in index.get("pools") or []:
+        up, note = featured.get(p["id"], []), arknights.note_of(p.get("six") or [])
+        if up or note:  # 没有固定 UP 也没列出任何内容（中坚甄选、UP 还没公布）：不显示
+            pool_rows.append({"key": p["id"], "name": p["name"], "kind": p["kind"], "up": up, "note": note, "start": moment(p["start"]), "end": moment(p["end"]), "art": ""})
     data = {"activities": _unique(rows), "pools": pool_rows, "source": ARKNIGHTS_SOURCE}
     return ark_merge.merge(data, sources.load(ARKNIGHTS_NOTICES_FILE, ArkSnapshot, ark_sources.WHO))
 
@@ -458,7 +457,7 @@ async def _endfield_pool_url(pool_id: str, render: bool = False) -> str:
         return known.up6_image or known.rotate_image
     cache = _pool_cache()
     answer = cache.get(pool_id)
-    if answer and time.time() - answer.get("ts", 0) < POOL_ART_AGE:
+    if answer and time.time() - answer["ts"] < (POOL_ART_AGE if answer.get("url") or answer.get("render") else NO_ART_AGE):
         return answer.get("render" if render else "url", "")
     url = render_url = ""
     try:
@@ -491,9 +490,9 @@ async def _pool_banners(game: Game, pool_rows: list[dict]) -> dict[str, str]:
         urls = [p.get("art", "") for p in pool_rows]
     keys, drawn = [p["key"] for p in pool_rows], {}
     for p, url in zip(pool_rows, list(urls)):
-        if game.key == "endfield" and p.get("weapon"):
-            keys.append(p["weapon"]["key"] + RENDER)
-            urls.append(await _endfield_pool_url(p["weapon"]["key"], render=True) or await _original_url(p["weapon"], render=True))
+        if game.key == "endfield" and (weapon := p.get("weapon")):
+            keys.append(weapon["key"] + RENDER)
+            urls.append(await _endfield_pool_url(weapon["key"], render=True) or await _original_url(weapon, render=True))
         elif game.key == "endfield" and not url and (cutout := await _endfield_pool_url(p["key"], render=True)):
             drawn[p["key"]] = await _weapon_banner(p["key"], cutout)
     wanted = [(key, url) for key, url in zip(keys, urls) if url and url.startswith("https://")]
@@ -651,7 +650,7 @@ async def _check() -> None:
 @scheduler.scheduled_job("interval", minutes=ARKNIGHTS_REFRESH_MINUTES, id="game_calendar_arknights")
 async def _refresh_arknights() -> None:
     try:
-        outcome = await arknights.refresh(ARKNIGHTS_FILE, GACHA_DATA_PATH / "character_table.json", renew_data)
+        outcome = await arknights.refresh(ARKNIGHTS_FILE, renew_data)
     except Exception as e:
         code = f" {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else ""  # 是限流还是服务器出错，看码才知道
         logger.warning(f"Arknights calendar data not refreshed: {type(e).__name__}{code}")

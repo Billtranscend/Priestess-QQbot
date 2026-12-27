@@ -140,8 +140,9 @@ class OperatorQuery:
 
 
 def _named(entry: OperatorCatalogEntry, word: str) -> bool:
-    """中文名、外文名、编号里有没有这个（小写的）词。"""
-    return any(word in name.casefold() for name in (entry.name, entry.appellation, entry.char_id))
+    """中文名、外文名、编号里有没有这个（小写的）词。只有一个字母时只看中文名，不然找 W 会列出几十位。"""
+    names = (entry.name,) if len(word) == 1 else (entry.name, entry.appellation, entry.char_id)
+    return any(word in name.casefold() for name in names)
 
 
 def _catalog_words(catalog: OperatorCatalog) -> dict[str, dict[str, str]]:

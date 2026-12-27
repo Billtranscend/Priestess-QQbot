@@ -6,11 +6,7 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import ipaddress
-import socket
 from io import BytesIO
-from urllib.parse import urlsplit
 
 import httpx
 import qrcode
@@ -27,26 +23,6 @@ BADGE, BADGE_TOP = 88, 24  # 圆形头像的直径和位置
 
 
 # ── 头像 ───────────────────────────────────────────────────────
-
-def _address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    """主机名写的就是地址时是那个地址，是域名时为 None。"""
-    for read in (socket.inet_aton, str):  # 前一个认 IPv4 的各种写法，127.1、2130706433 系统也都连得上；后一个认 IPv6
-        with contextlib.suppress(OSError, ValueError):
-            return ipaddress.ip_address(read(host))
-    return None
-
-
-def _is_public(url: str) -> bool:
-    """头像地址由平台给：只去公网上取，不碰本机和内网。"""
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower().rstrip(".")
-    if parts.scheme.lower() not in ("http", "https") or not host or parts.username or parts.password:
-        return False
-    if host == "localhost" or host.endswith(".localhost"):
-        return False
-    address = _address(host)
-    return address is None or address.is_global
-
 
 async def _download(url: str) -> bytes | None:
     """不跟随跳转：跳到哪里就管不住了。"""
@@ -66,11 +42,10 @@ async def _download(url: str) -> bytes | None:
     return bytes(body)
 
 
-async def fetch_user_avatar(url: str | None) -> Image.Image | None:
-    """成员的头像。它只是装饰：没有、不合要求、取不到都是 None，二维码照发。"""
+async def fetch_user_avatar(url: str) -> Image.Image | None:
+    """成员的头像。它只是装饰：不合要求、取不到都是 None，二维码照发。"""
     try:
-        body = await _download(url) if url and _is_public(url) else None
-        if body is None:
+        if (body := await _download(url)) is None:
             return None
         with Image.open(BytesIO(body)) as image:
             if image.width * image.height > AVATAR_PIXELS:

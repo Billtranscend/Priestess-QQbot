@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-from plugins import skland_exits as exits
 from plugins import skland_roles
 from plugins.command_words import alone
 from plugins.members import MemberId
@@ -13,7 +12,7 @@ from priestess import Asked, AsyncSession, answer, command, escaped, finish, log
 from priestess.buttons import Button, Rows, rows_fit, rows_of
 from priestess.database import get_session
 
-from ..db_handler import get_accounts, get_default_character, get_user_characters, select_all_accounts
+from ..db_handler import get_accounts, get_default_character, get_user_characters
 from ..errors import AccountOperationInProgress
 from ..model import Character
 from ..replies import BUSY, CANCELLED, DROPPED, NO_SUCH_ROLE, RESCAN, SHORT_NAMES, SWITCHES, not_bound, send_roles
@@ -21,7 +20,6 @@ from ..services.accounts import GAME_NAMES, managing, sync_account
 
 UPDATED = "角色更新完成\n成功: {}, 失败: {}"
 NOT_LISTED = f"森空岛这次没有列出你的{{}}角色，我先留着。{CANCELLED}"
-ALL_UPDATED = "全体角色更新完成\n成功: {}, 失败: {}"
 SWITCHED = "默认角色已切换为：{} / {} / {}"
 SWITCH_USAGE = "请在指令后面空一格写上角色序号，例如 {} 2。序号在 /skl角色 的卡片上，每个角色前面的数字就是"
 CHANGED = "角色数据已变化，请以 /skl角色 的最新卡片为准"
@@ -122,23 +120,6 @@ async def update(owner_id: MemberId, session: AsyncSession) -> None:
     offers = await switchable(owner_id, session) if lost else {}
     if offer := role_offer({game: roles for game, roles in offers.items() if game in lost}):
         await send_buttons(*offer)  # 无文字兜底：默认角色已经补了一个，图上看得到，想换别的才点
-
-
-@command("skl全体角色更新", "森空岛全体角色更新", "skd全体角色更新", "全体角色更新", rule=alone, owners_only=True)
-async def update_all(session: AsyncSession) -> None:
-    accounts = [(account.owner_id, account.id) for account in await select_all_accounts(session)]
-    await session.rollback()
-    exits.send_from(None, paced=True)
-    done = 0
-    for owner_id, account_id in accounts:
-        try:
-            with managing(owner_id):
-                done += await sync_account(account_id) is not None
-        except AccountOperationInProgress:
-            continue
-    if await skland_roles.ensure_defaults(session):
-        await session.commit()
-    await finish(ALL_UPDATED.format(done, len(accounts) - done), at_sender=True)
 
 
 # ── 换默认角色 ─────────────────────────────────────────────────
