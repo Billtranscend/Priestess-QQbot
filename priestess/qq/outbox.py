@@ -2,8 +2,8 @@
 
 - 回复：挂在成员的一条消息（或者加好友、拉进群的事件）上，一段时间里只能回几次，不占主动消息的份额；
 - 主动发：群里要开着「机器人主动发言」，每个聊天、整个机器人一分钟各有上限；
-- 平台不收的，照它的错误码办：它自己出错、说请求太多的，隔一会儿原样再来，序号不变，平台靠它去重；这条不能再回复了，
-  换一条或者主动发；别的，写得最简单再来一次。没等到回答的绝不再发。
+- 平台不收的，照它的错误码办：它自己出错、说请求太多的，隔一会儿原样再来（交图、撤回也是），序号不变，平台靠它去重；
+  这条不能再回复了，换一条或者主动发；别的，写得最简单再来一次。没等到回答的绝不再发。
 """
 
 from __future__ import annotations
@@ -12,10 +12,11 @@ import asyncio
 import random
 import time
 from collections import Counter, deque
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum, auto
+from functools import partial
 from typing import Any
 
 from loguru import logger
@@ -47,6 +48,8 @@ FINAL = {NO_UNPROMPTED, TOO_FAST, 11_255, 11_293, 40_011_026, 40_011_028, 40_034
          40_054_002, 40_054_003, 40_054_004, 40_054_008, 40_054_013, 40_054_016}
 PICTURE_INVALID = {304_080, 850_026, 40_034_032}  # 不认图的凭据：多半是在别的群交的那一份，得自己交
 TRY_AGAIN = {304_010, 40_034_004, 40_034_023, 40_034_141, 40_054_006}  # 图没转存成、没查成是不是好友：平台让再试一次
+# 平台的入口自己没查成（token、权限），还没办到正事：文档说再来一次一般会好，最多一次。11200 它没写，跟着 HTTP 500 来
+ONCE_MORE = {11_200, 11_242, 11_252, 11_263, 11_281}
 PLATFORM_BROKE = range(50_000_000, 60_000_000)  # 平台自己出错，也让再试；说不准这一条收没收下
 NOT_FETCHED = {408, 850_027, 40_093_001, 40_093_002, 40_093_007, 40_093_010, LINK_REFUSED}  # 平台自己没取到网址上的图
 POSTS_AT_MOST = 3  # 一条消息最多发这么多次：平台对反复被拒的调用会罚
@@ -72,13 +75,18 @@ class NotSent(Exception):
     def __init__(self, cause: PlatformError, sent: Sent, picture: bool = False) -> None:
         self.sent, self.code, self.picture = sent, cause.code, picture
         self.unclear = isinstance(cause, Unclear) and not picture
-        self.again = isinstance(cause, NotReached) or _busy(cause)
+        self.again = _passing(cause)
         self.too_fast, self.no_room = _too_fast(cause), isinstance(cause, NoRoom)
         super().__init__(f"code {cause.code}" if cause.code else str(cause) or type(cause).__name__)
 
 
+def _passing(cause: PlatformError) -> bool:
+    """一时的毛病：没连上，或者平台这会儿办不了。"""
+    return isinstance(cause, NotReached) or _busy(cause)
+
+
 def _busy(cause: PlatformError) -> bool:
-    return _too_fast(cause) or cause.code in TRY_AGAIN or _broke(cause.code)
+    return _too_fast(cause) or cause.code in TRY_AGAIN | ONCE_MORE or _broke(cause.code)
 
 
 def _too_fast(cause: PlatformError) -> bool:
@@ -88,6 +96,17 @@ def _too_fast(cause: PlatformError) -> bool:
 def _broke(code: int | None) -> bool:
     """平台说是它自己出错。没给错误码的先挡住：不是整数的，range 会拿一千万个数挨个去比，整个机器人停住三分之一秒。"""
     return isinstance(code, int) and code in PLATFORM_BROKE
+
+
+async def _twice[T](ask: Callable[[], Awaitable[T]]) -> T:
+    """一时的毛病隔一会儿再来一次。只给多来一次也没关系的事用：交图，撤回。"""
+    try:
+        return await ask()
+    except PlatformError as e:
+        if not _passing(e):
+            raise
+    await asyncio.sleep(PAUSES[POSTS_AT_MOST - 1] + random.random())
+    return await ask()
 
 
 @dataclass(slots=True)
@@ -205,7 +224,7 @@ class Outbox:
         """撤回这一次发的每一条。平台只让撤回约两分钟内的。"""
         for posted in sent.posted:
             if posted.id:
-                await self.platform.recall(sent.chat, posted.id)
+                await _twice(partial(self.platform.recall, sent.chat, posted.id))
 
     def everyone_used(self, to: Chat) -> bool:
         """平台一个群一天只让 @全体 一次。"""
@@ -224,9 +243,8 @@ class Outbox:
         except PlatformError as e:
             # 图交上去了，带着它的这一条平台说不收：在回答谁的话，去掉图还说得出。推送的不算，调用方会带着图再来；
             # 平台自己坏了的也不算，说不准收没收下，这时再说别的多半也不行
-            answering = on.ticket is not None or bool(on.person)
             words_go = not (isinstance(e, Unclear) or e.code in FINAL or _too_fast(e) or _broke(e.code))
-            raise NotSent(e, sent, picture=bool(picture and answering and words_go and not sent.posted)) from e
+            raise NotSent(e, sent, picture=bool(picture and on.answering and words_go and not sent.posted)) from e
         finally:
             self._give_back(on)
             self.sending[to] -= picture
@@ -249,7 +267,7 @@ class Outbox:
         begun = bool(sent.posted)
         if draft.piece is None or draft.piece.picture is None:
             return await self._one(draft, on, begun)
-        await self._attach_picture(draft, on, sent, shared=on.ticket is None and not on.person)
+        await self._attach_picture(draft, on, sent, shared=not on.answering)
         try:
             return await self._one(draft, on, begun)
         except Refused as e:
@@ -276,7 +294,7 @@ class Outbox:
                 if next_time is _Next.SAME and e.code in SEQ_USED:
                     return Posted("")  # 上一次说没收下，其实收下了
                 next_time = self._another_way(on.chat, e, hung, draft, begun)
-                if not left or next_time is _Next.NONE:
+                if not left or next_time is _Next.NONE or left == 1 and e.code in ONCE_MORE:
                     raise
                 logger.info(f"Outbox: refused ({e.code or e.status}), trying another way")
                 if next_time is _Next.SAME:
@@ -376,8 +394,9 @@ class Outbox:
 
     async def _attach_picture(self, draft: _Draft, on: _To, sent: Sent, shared: bool) -> None:
         self._hang_on(on)  # 不能发的先拦下，图就不用传了
+        upload = partial(self._upload, on.chat, draft.piece.picture, shared)
         try:
-            info = await self._upload(on.chat, draft.piece.picture, shared)
+            info = await (_twice(upload) if on.answering else upload())  # 推送的由调用方过一会儿再来
         except PlatformError as e:
             raise NotSent(e, sent, picture=True) from e
         draft.body["media"] = {"file_info": info}
@@ -452,6 +471,11 @@ class _To:
     person: str = ""
     waits: bool = True  # 只能主动说时，没有名额就等
     booked: bool = False
+
+    @property
+    def answering(self) -> bool:
+        """有人在等这句话；不是的话是推送。"""
+        return self.ticket is not None or bool(self.person)
 
 
 @dataclass(slots=True)
