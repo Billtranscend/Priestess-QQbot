@@ -1,8 +1,8 @@
-"""采集已绑定群友的战争回响和影拓丰碑最佳通关记录，供竞速榜、/干员统计 的出场率和资料卡上的常用队友使用。
+"""采集已绑定群友的战争回响和影拓丰碑最佳通关记录，供竞速榜和资料卡上的常用队友使用。
 
 每关每个难度只保存最佳记录的编队（干员 id、等级、潜能）和增辉标记，
 按成员编号（plugins/members）存放，一个人只有一份。退出统计的群友不会被拉取，已存数据里也会删除。
-采集时还读取名片，为 builds.py 保存干员配装和持有名单。
+采集时还读取名片，为 builds.py 保存干员配装和有哪些干员。
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import time
 from collections import Counter, deque
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from itertools import batched
 from pathlib import Path
 from typing import Any
@@ -40,7 +40,7 @@ from plugins.skland_activity.status import RecordError, Unreadable, signed_get
 from plugins.skland_away import paused_owners
 from priestess.database import get_session
 
-from .builds import CARD_URL, BuildStore, extract, role_roster
+from .builds import CARD_URL, BuildStore, extract, owned
 
 WAR_ECHOES_URL = "https://zonai.skland.com/api/v1/game/endfield/card/war-echoes"
 INDIE_HARD_URL = "https://zonai.skland.com/api/v1/game/endfield/card/indie-hard"  # 影拓丰碑
@@ -63,7 +63,7 @@ REFRESH_WAIT = 60  # /竞速更新 排在别人的个人更新后面时最多等
 
 @dataclass(slots=True, frozen=True, repr=False)
 class _Role:
-    """只保留请求用的普通值，批量查询的会话关闭后也能用。"""
+    """成员默认的终末地角色。只保留请求用的普通值，批量查询的会话关闭后也能用。"""
 
     id: int
     role_id: str
@@ -74,62 +74,30 @@ class _Role:
     cred_token: str
     access_token: str | None
 
-
-@dataclass(slots=True)
-class _Roles:
-    default: _Role | None = None
-    others: list[_Role] = field(default_factory=list)
-
-    def usable_ids(self) -> list[int]:
-        ids = [char.id for char in self.others if char.role_id]
-        if self.default and self.default.role_id:
-            ids.append(self.default.id)
-        return ids
-
-    def attach(self, session: AsyncSession, owner: int) -> list[tuple[SkUser, _Role]]:
-        """只在本人的会话跟踪令牌刷新，同账号的几个角色共用刷新结果。"""
-        if self.default is None:
-            return []
-        accounts: dict[int, SkUser] = {}
-        pairs = []
-        for char in (self.default, *self.others):
-            user = accounts.get(char.account_id)
-            if user is None:
-                user = SkUser(id=char.account_id, owner_id=owner, skland_user_id=char.skland_user_id,
-                              cred=char.cred, cred_token=char.cred_token, access_token=char.access_token)
-                # 已有行的完整快照，不能 INSERT，也不必 merge 再查一遍。
-                make_transient_to_detached(user)
-                session.add(user)
-                accounts[char.account_id] = user
-            pairs.append((user, char))
-        return pairs
+    def attach(self, session: AsyncSession, owner: int) -> SkUser:
+        """他的账号，只在本人的会话跟踪令牌刷新。"""
+        user = SkUser(id=self.account_id, owner_id=owner, skland_user_id=self.skland_user_id,
+                      cred=self.cred, cred_token=self.cred_token, access_token=self.access_token)
+        # 已有行的完整快照，不能 INSERT，也不必 merge 再查一遍。
+        make_transient_to_detached(user)
+        session.add(user)
+        return user
 
 
-async def _load_roles(session: AsyncSession, owners: list[int], all_roles: bool) -> dict[int, _Roles]:
-    """每批一次查询，默认标记必须同时匹配成员、游戏和角色。"""
+async def _load_roles(session: AsyncSession, owners: list[int]) -> dict[int, _Role]:
+    """每批一次查询；默认标记必须同时匹配成员、游戏和角色。没有默认角色的成员不在里面。"""
     if not owners:
         return {}
     statement = (
-        select(SkUser.owner_id, CharacterDefault.character_id, Character.id, Character.role_id,
-               Character.channel_master_id, SkUser.id, SkUser.skland_user_id, SkUser.cred,
-               SkUser.cred_token, SkUser.access_token)
+        select(SkUser.owner_id, Character.id, Character.role_id, Character.channel_master_id, SkUser.id,
+               SkUser.skland_user_id, SkUser.cred, SkUser.cred_token, SkUser.access_token)
         .join_from(SkUser, Character, Character.account_id == SkUser.id)
         .join(CharacterDefault, (CharacterDefault.character_id == Character.id)
               & (CharacterDefault.owner_id == SkUser.owner_id)
-              & (CharacterDefault.app_code == Character.app_code), isouter=all_roles)
+              & (CharacterDefault.app_code == Character.app_code))
         .where(SkUser.owner_id.in_(owners), Character.app_code == "endfield")
     )
-    index: dict[int, _Roles] = {}
-    for owner, default, *values in await session.execute(statement):
-        roles = index.get(owner)
-        if roles is None:
-            roles = index[owner] = _Roles()
-        char = _Role(*values)
-        if default is not None:
-            roles.default = char
-        else:
-            roles.others.append(char)
-    return index
+    return {owner: _Role(*values) for owner, *values in await session.execute(statement)}
 
 
 class _RoleQueue:
@@ -137,11 +105,11 @@ class _RoleQueue:
 
     def __init__(self, owners: list[int], workers: int, optout: set[int]) -> None:
         self.batches = batched(owners, max(1, workers * 2))
-        self.pending: deque[tuple[int, _Roles]] = deque()
+        self.pending: deque[tuple[int, _Role | None]] = deque()
         self.lock = asyncio.Lock()
         self.optout = optout
 
-    async def take(self) -> tuple[int, _Roles] | None:
+    async def take(self) -> tuple[int, _Role | None] | None:
         async with self.lock:
             if not self.pending:
                 batch = next(self.batches, None)
@@ -154,12 +122,12 @@ class _RoleQueue:
                     logger.warning(f"War Echoes: roles not read ({type(e).__name__}), again in {ROLES_RETRY} s")
                     await asyncio.sleep(ROLES_RETRY)
                     index = await self._read(owners)
-                self.pending.extend((owner, index.get(owner) or _Roles()) for owner in batch)
+                self.pending.extend((owner, index.get(owner)) for owner in batch)
             return self.pending.popleft()
 
-    async def _read(self, owners: list[int]) -> dict[int, _Roles]:
+    async def _read(self, owners: list[int]) -> dict[int, _Role]:
         async with get_session() as session:
-            return await _load_roles(session, owners, True)
+            return await _load_roles(session, owners)
 
 
 class EchoStore:
@@ -178,7 +146,7 @@ class EchoStore:
         self.collecting = False  # 正在全员采集通关记录（不只是某个人在更新自己）
 
     def layout(self) -> dict:
-        """森空岛对所有玩家都一样的内容：按游戏内顺序排列的丰碑和关卡，以及它们的图片。"""
+        """森空岛对所有玩家都一样的内容：按游戏内顺序排列的丰碑和关卡。"""
         try:
             return json.loads(self.layout_file.read_text("utf-8"))
         except (OSError, ValueError):
@@ -322,10 +290,10 @@ class EchoStore:
         data, stats = await asyncio.to_thread(self.load), Counter()
         before = dict((data["members"].get(owner) or {}).get("records") or {})
         async with get_session(expire_on_commit=False, autoflush=False) as session:
-            roles = (await _load_roles(session, [owner], False)).get(owner)
-            if roles is None:
+            role = (await _load_roles(session, [owner])).get(owner)
+            if role is None:
                 return "unbound", before, {}
-            await self._member(session, owner, data, stats, set(), None, roles)
+            await self._member(session, owner, data, stats, set(), None, role)
         if not stats["ok"]:
             return "failed", before, {}
         data["schema"] = ECHO_SCHEMA
@@ -379,16 +347,16 @@ class EchoStore:
             nonlocal done, saved
             exits.send_from(address, paced=True)
             while item := await queue.take():
-                owner, roles = item
+                owner, role = item
                 async with get_session(expire_on_commit=False, autoflush=False) as session:
                     skip = None
-                    if gated and owner not in away and owner not in optout:
-                        skip = _skip(_last_read(owner, data, build_members, roles.default),
-                                     roles.usable_ids(), openids.get(owner, []))
+                    if gated and role is not None and owner not in away and owner not in optout:
+                        skip = _skip(_last_read(owner, data, build_members, role),
+                                     [role.id] if role.role_id else [], openids.get(owner, []))
                     if skip is not None:
                         stats[skip] += 1
                     elif await self._member(session, owner, data, stats, optout, build_members,
-                                            roles, owner in away, again):
+                                            role, owner in away, again):
                         missed.add(owner)
                 done += 1
                 if done % 20 == 0:
@@ -423,7 +391,7 @@ class EchoStore:
 
     async def _member(
         self, session: AsyncSession, owner: int, data: dict, stats: Counter, optout: set[int],
-        build_members: dict | None, roles: _Roles,
+        build_members: dict | None, role: _Role | None,
         paused: bool = False, again: list[int] | None = None,
     ) -> bool:
         """拉取一位群友；返回这一轮是否没拉到他的通关记录。"""
@@ -432,28 +400,27 @@ class EchoStore:
             return False
         # 每位群友一条：其默认的终末地角色（上次之后解绑了，或没有这样的角色：
         # 榜单上就不留过时的通关记录）。
-        if roles.default is None:
+        if role is None:
             stats["dropped"] += data["members"].pop(owner, None) is not None
             return False
         if paused:  # 疑似已离开的人不去拉取：留着上次的记录
             stats["paused"] += 1
             return False
-        pairs = roles.attach(session, owner)
-        user, char = pairs[0]
+        user = role.attach(session, owner)
         snapshot = None
         # API 返回错误 code 时不再重试；其他失败（网络、登录）重试一次。仍然失败的群友由 _settle_missed
         # 在这一轮结束时决定：删掉（免得过时的通关记录留在榜单上），或者像森空岛故障时留着上一轮的记录。
         for attempt in range(2):
             try:
-                echoes = await _fetch(WAR_ECHOES_URL, user, char)
+                echoes = await _fetch(WAR_ECHOES_URL, user, role)
                 records = _extract(echoes["warEchoes"])
                 await asyncio.sleep(REQUEST_GAP)
-                monument = await _fetch(INDIE_HARD_URL, user, char)
+                monument = await _fetch(INDIE_HARD_URL, user, role)
                 records.update(_extract_monument(monument["indieHard"]))
                 if not stats["ok"]:  # 对每位群友都一样：每轮取一份就够了
                     self.save_layout(extract_layout(monument["indieHard"]))
                 records.update(self._frozen_for(owner))
-                snapshot = {"ts": time.time(), "character_id": char.id, "records": records}
+                snapshot = {"ts": time.time(), "character_id": role.id, "records": records}
                 break
             except Exception as e:
                 if isinstance(e, RecordError) or attempt:
@@ -463,7 +430,7 @@ class EchoStore:
         card = None
         if build_members is not None and snapshot is not None:
             await asyncio.sleep(REQUEST_GAP)
-            card = await self._card(owner, pairs, build_members, stats, "builds")
+            card = await self._card(user, role, stats, "builds")
         # 先提交刷新的令牌，失败时保留上一轮的快照，不把写库错误算成森空岛故障。
         if await _commit(session, stats):
             if snapshot is not None:
@@ -477,17 +444,11 @@ class EchoStore:
         await asyncio.sleep(REQUEST_GAP)
         return snapshot is None
 
-    async def _card(
-        self, owner: int, pairs: list[tuple[SkUser, _Role]], build_members: dict,
-        stats: Counter, what: str,
-    ) -> dict | Exception:
+    async def _card(self, user: SkUser, role: _Role, stats: Counter, what: str) -> dict | Exception:
         """返回待保存的名片快照，读取失败时按 what 计数并返回异常。"""
-        user, char = pairs[0]
         try:
-            detail = await _card_detail(user, char)
-            rosters = await self._other_rosters(pairs[1:], (build_members.get(owner) or {}).get("rosters") or {}, stats)
-            rosters[str(char.id)] = role_roster(detail)
-            return {"ts": time.time(), "chars": extract(detail), "rosters": rosters}
+            detail = await _card_detail(user, role)
+            return {"ts": time.time(), "chars": extract(detail), "owned": owned(detail)}
         except Exception as e:
             _count_failure(stats, what, e)
             return e
@@ -501,12 +462,11 @@ class EchoStore:
 
         async def worker() -> None:
             while item := await queue.take():
-                owner, roles = item
-                if roles.default is None:
+                owner, role = item
+                if role is None:
                     continue
                 async with get_session(expire_on_commit=False, autoflush=False) as session:
-                    pairs = roles.attach(session, owner)
-                    card = await self._card(owner, pairs, build_members, stats, "builds_again")
+                    card = await self._card(role.attach(session, owner), role, stats, "builds_again")
                     if await _commit(session, stats) and isinstance(card, dict):
                         build_members[owner] = card
                         stats["builds"] += 1
@@ -516,24 +476,6 @@ class EchoStore:
         async with asyncio.TaskGroup() as group:
             for _ in range(min(WORKERS, len(again))):
                 group.create_task(worker())
-
-    @staticmethod
-    async def _other_rosters(
-        others: list[tuple[SkUser, _Role]], previous: dict, stats: Counter,
-    ) -> dict:
-        """群友其他角色（任意账号）的持有名单；拉取失败的角色保留之前的名单，已解绑的角色去掉。"""
-        rosters = {}
-        for user, char in others:
-            key = str(char.id)
-            await asyncio.sleep(REQUEST_GAP)
-            try:
-                rosters[key] = role_roster(await _card_detail(user, char))
-                stats["other_roles"] += 1
-            except Exception as e:
-                _count_failure(stats, "other_roles", e)
-                if key in previous:
-                    rosters[key] = previous[key]
-        return rosters
 
 
 async def _with_accounts(session: AsyncSession) -> list[int]:
@@ -559,10 +501,10 @@ def _drop_unbound(members: dict[int, dict], bound: set[int], stats: Counter) -> 
         stats["unbound_dropped"] += 1
 
 
-def _last_read(owner: int, data: dict, build_members: dict, default: _Role | None) -> float | None:
+def _last_read(owner: int, data: dict, build_members: dict, default: _Role) -> float | None:
     """上次读这个人的时间：通关记录和配装里较早的那个（/竞速更新 只更新通关记录，名片也可能单独没读到）；缺一样就是 None。"""
     kept = data["members"].get(owner)
-    if not kept or default is None or kept.get("character_id", default.id) != default.id:  # 没记角色的是以前存的
+    if not kept or kept.get("character_id", default.id) != default.id:  # 没记角色的是以前存的
         return None
     built = build_members.get(owner)
     return min(kept["ts"], built["ts"]) if built else None
@@ -783,10 +725,7 @@ def _extract_monument(indie_hard: dict) -> dict:
 
 
 def extract_layout(indie_hard: dict) -> dict:
-    """按游戏里的顺序排列的丰碑和关卡，以及森空岛用的封面图。
-
-    游戏数据表里既没有影拓丰碑的关卡顺序，也没有丰碑封面。
-    """
+    """按游戏里的顺序排列的丰碑和关卡，游戏数据表里没有这个顺序；还有丰碑活动的起止时间。"""
 
     def stamp(value) -> int:
         return int(value) if str(value or "").isdigit() else 0
@@ -801,14 +740,11 @@ def extract_layout(indie_hard: dict) -> dict:
         same = next((entry for entry in monument if entry["name"] == series.get("name", "")), None)
         if same:  # 一个丰碑的几关登记成几个同名系列（暴君武装）
             same["stages"] += [stage for stage in dict.fromkeys(stages) if stage not in same["stages"]]
-            same["pic"] = same["pic"] or series.get("pic", "")
             continue
         monument.append(
             {
                 "name": series.get("name", ""),
-                "pic": series.get("pic", ""),
                 "stages": list(dict.fromkeys(stages)),  # 分级的丰碑每级一组，关卡名相同
-                "activity": series.get("activityName", ""),
                 "open": stamp(series.get("activityStartTs")),
                 "close": stamp(series.get("activityEndTs")),
             }
@@ -824,20 +760,6 @@ def speed_ranking(data: Mapping, group_members: set[int], stage_key: str) -> lis
         if owner in group_members and m.get("records", {}).get(stage_key, {}).get("time")
     ]
     return sorted(rows, key=lambda row: (row[1]["time"], row[1]["at"] or float("inf")))
-
-
-def usage_rates(data: Mapping, group_members: set[int], stage_keys: set[str] | None) -> tuple[int, Counter]:
-    """每个干员出现在多少条通关记录里（每条记录中一个干员只算一次）。"""
-    total, counts = 0, Counter()
-    for owner, member in data.get("members", {}).items():
-        if owner not in group_members:
-            continue
-        for key, record in member.get("records", {}).items():
-            if stage_keys is not None and key not in stage_keys:
-                continue
-            total += 1
-            counts.update({c["id"] for c in record["team"] if c["id"]})
-    return total, counts
 
 
 def partners(data: Mapping, same: dict[str, str] | None = None) -> dict[str, dict]:

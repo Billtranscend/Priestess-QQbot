@@ -1,4 +1,4 @@
-"""欧非榜的图：总览（每个榜前十和后十）和完整榜单，两款游戏同一套标记，各用自己的样式（Look）。"""
+"""欧非榜的图：每个榜前十和后十，两款游戏同一套标记，各用自己的样式（Look）。"""
 
 from __future__ import annotations
 
@@ -14,9 +14,7 @@ from .ranking import MIN_UP, Board, Luck, luck_text
 if TYPE_CHECKING:
     from .ranking import Game
 
-TOP = 10  # 总览里欧 / 非每张表的行数
-FULL_COLUMNS = 3  # 完整榜单按列从上往下读
-FULL_ENDS = 150  # 上榜人数超过这个数两倍的完整榜单，只从两端各列这么多人
+TOP = 10  # 欧 / 非每张表的行数
 HERE = "<s>本群</s>"
 
 
@@ -133,28 +131,12 @@ def _how(look: Look, boards: list[tuple[Board, Luck]]) -> str:
 <div class="nums">{numbers}</div></div>"""
 
 
-def _page(game: Game, code: str, title: str, subtitle: str, body: str, note: str, how: str = "") -> str:
-    """how：欧气算法那一块（_how），放在榜单之后、页脚之前。"""
-    look = game.look
-    return (
-        f'<!doctype html><html><head><meta charset="utf-8"><style>{look.css}</style></head><body class="{look.body}">'
-        + look.head(code, f"{game.name} · <em>{title}</em>", subtitle, f"{datetime.now(ZoneInfo('Asia/Shanghai')):%y-%m-%d}")
-        + body
-        + how
-        + look.foot(
-            f"{game.basis}<br>"
-            f"榜单不分群：本群成员显示群名片并标有「本群」，其他人显示游戏内的角色名<br>"
-            f"{note}不想上榜可发送 {game.command} 退出，重新加入发送 {game.command} 加入"
-        )
-        + "</body></html>"
-    )
-
-
 def render_overview(game: Game, entries: list, requester: int | None) -> str | None:
     """这款游戏的每个榜，各列前十和后十；主榜上一个能排名的人都没有时为 None。"""
     boards = [(b, ranked) for b in game.boards if (ranked := b.ranked(entries))]
     if not boards or boards[0][0] is not game.boards[0]:
         return None
+    look = game.look
     tiles = "".join(
         f'<div>{b.pool}上榜<b>{len(ranked)}</b></div><div class="hl">{b.pool}平均 UP 抽数<br><b>{_average(b, ranked):.1f}</b></div>'
         for b, ranked in boards
@@ -162,63 +144,19 @@ def render_overview(game: Game, entries: list, requester: int | None) -> str | N
     if len(boards) == 1:
         tiles += f"<div>有抽卡记录<b>{len(entries)}</b></div>"
     mine = "".join(_mine(b, ranked, entries, requester) for b, ranked in boards)
-    return _page(
-        game,
-        f"{game.code} · Headhunting Luck Board",
-        "欧非榜",
-        f"所有绑定用户一起排名，不分群；按欧气排：平均多少抽出一个 UP，同时看出过多少个 UP；每个榜只列前 {TOP} 名和后 {TOP} 名",
-        f'<div class="summary">{tiles}</div>'
+    subtitle = f"所有绑定用户一起排名，不分群；按欧气排：平均多少抽出一个 UP，同时看出过多少个 UP；每个榜只列前 {TOP} 名和后 {TOP} 名"
+    today = f"{datetime.now(ZoneInfo('Asia/Shanghai')):%y-%m-%d}"
+    return (
+        f'<!doctype html><html><head><meta charset="utf-8"><style>{look.css}</style></head><body class="{look.body}">'
+        + look.head(f"{game.code} · Headhunting Luck Board", f"{game.name} · <em>欧非榜</em>", subtitle, today)
+        + f'<div class="summary">{tiles}</div>'
         + (f'<div class="mine">{mine}</div>' if mine else "")
-        + "".join(_tables(game.look, b, ranked, requester) for b, ranked in boards),
-        f"完整榜单发送 {' 或 '.join(b.command for b in game.boards)}；",
-        _how(game.look, [(b, b.luck(ranked)) for b, ranked in boards]),
-    )
-
-
-def render_board(game: Game, board: Board, entries: list, requester: int | None) -> str | None:
-    """一个榜：榜上所有人，或者超过 FULL_ENDS 两倍时只列两端；榜上没人能排名时为 None。"""
-    ranked = board.ranked(entries)
-    if not ranked:
-        return None
-    numbered = list(enumerate(ranked, 1))
-    luck = board.luck(ranked)
-
-    def section(title: str, part: list[tuple[int, object]], from_worst: bool = False) -> str:
-        """part：（在整个榜上的名次，成员）。from_worst：非酋那一段，从最非的数起，第 1 就是最非的。"""
-        shown = list(enumerate((e for _, e in part[::-1]), 1)) if from_worst else part
-        cells = "".join(
-            f'<span class="{"me" if e.owner == requester else "top" if n <= 3 else ""}"><i>{n}</i><em>{escape(e.name)}</em>{HERE if e.local else ""}'
-            f"<u>{board.count(e)} {board.measure}</u><b>{board.avg(e):.1f}</b><q>{luck_text(luck.of(board.avg(e), board.count(e)))}</q></span>"
-            for n, e in shown
+        + "".join(_tables(look, b, ranked, requester) for b, ranked in boards)
+        + _how(look, [(b, b.luck(ranked)) for b, ranked in boards])
+        + look.foot(
+            f"{game.basis}<br>"
+            "榜单不分群：本群成员显示群名片并标有「本群」，其他人显示游戏内的角色名<br>"
+            f"不想上榜可发送 {game.command} 退出，重新加入发送 {game.command} 加入"
         )
-        rows = -(-len(part) // FULL_COLUMNS)
-        return (
-            f'<div class="{game.look.sec} rest"><h3>{title}<small class="cjk">名次 · 名字 · UP 数 · 平均抽数 · 欧气</small></h3>'
-            f'<div class="grid" style="grid-template-rows: repeat({rows}, auto)">{cells}</div></div>'
-        )
-
-    if len(ranked) > 2 * FULL_ENDS:
-        listing = (
-            section(f"欧皇榜 · 前 {FULL_ENDS} 名", numbered[:FULL_ENDS])
-            + f'<div class="skip">中间 {len(ranked) - 2 * FULL_ENDS} 人未列出</div>'
-            + section(f"非酋榜 · 最非的 {FULL_ENDS} 名", numbered[-FULL_ENDS:], from_worst=True)
-        )
-    else:
-        listing = section("完整榜单", numbered)
-    mine = _mine(board, ranked, entries, requester)
-    return _page(
-        game,
-        f"{game.code} · {board.english} Luck Board",
-        f"{board.pool}欧非榜",
-        f"所有绑定用户一起排名，不分群；按欧气排：{board.basis}，同时看出过多少个 UP",
-        f"""<div class="summary">
-    <div>参与排名<b>{len(ranked)}</b></div>
-    <div>最欧<b>{board.avg(ranked[0]):.1f}</b></div>
-    <div>最非<b>{board.avg(ranked[-1]):.1f}</b></div>
-    <div class="hl">平均 UP 抽数<br><b>{_average(board, ranked):.1f}</b></div>
-  </div>"""
-        + (f'<div class="mine">{mine}</div>' if mine else "")
-        + listing,
-        f"前后十名总览发送 {game.command}；",
-        _how(game.look, [(board, luck)]),
+        + "</body></html>"
     )

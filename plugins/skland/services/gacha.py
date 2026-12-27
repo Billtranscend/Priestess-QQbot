@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import NamedTuple
 
 from sqlalchemy import select
@@ -99,10 +100,27 @@ def group_gacha_records(pulls: Iterable[Pull]) -> list[ArkPool]:
 
 EF_SIX = 6
 EF_PITY = 80  # 角色池最多抽这么多，必出一个六星
+EF_CHANCE, EF_SOFT, EF_STEP, EF_UP = 0.008, 65, 0.05, 0.5  # 出六星的概率：平时，垫满这么多抽以后每抽加多少；六星有一半是 UP
+EF_SURE = 120  # 同一个角色池里抽满这么多，必得一次 UP
 WEAPON_PITY = 40  # 武器池的：存下的记录里，同一个池两个六星之间最多正好隔 40 抽
 LIMITED_KINDS = ("special", "rerun", "joint")  # 能出限定干员的卡池；id 以种类开头
 QUOTA_EARNED = {4: 20, 5: 200, 6: 2000}  # 角色池每抽到一个四、五、六星送多少武库配额，免费十连的也算
 QUOTA_PER_TEN = 1980  # 武器申领一次十连花的武库配额
+
+
+@lru_cache(maxsize=4096)
+def ef_pulls_to_up(pity: int, sure: int = EF_SURE) -> float:
+    """角色池里垫了 pity 抽，平均还要几抽拿到 UP；最多再抽 sure 次必得。和存着的记录对过：八百多次 UP，差不到百分之二。"""
+    waiting, left, average = {pity: 1.0}, 1.0, 0.0  # 垫了几抽、还没拿到 UP 的各有多大可能
+    for _ in range(sure):
+        average += left
+        after = {0: 0.0}
+        for missed, share in waiting.items():
+            six = 1.0 if missed + 1 >= EF_PITY else EF_CHANCE + EF_STEP * max(0, missed + 1 - EF_SOFT)
+            after[0] += share * six * (1 - EF_UP)
+            after[missed + 1] = share * (1 - six)
+        waiting, left = after, sum(after.values())
+    return average
 
 
 @dataclass(slots=True)

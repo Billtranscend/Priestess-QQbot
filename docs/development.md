@@ -73,19 +73,17 @@ plugins/
   ark_theme/                   共用的明日方舟风格样式
   endfield_wiki/               终末地资料库（AKEData 同步、检索、资料卡）
   arknights_wiki/              明日方舟干员资料卡（数据和图来自 PRTS）和练度统计；/干员 两款游戏一起查也在这里
-  endfield_guide/              高难关卡资料、竞速榜、干员统计
+  endfield_guide/              高难关卡资料、竞速榜
   endfield_roster/             终末地角色卡、分页干员列表和未拥有的干员（/zmd开盒）
   open_box.py                  两款游戏的开盒共用：读筛选词和页码，翻页和筛选按钮
   arknights_roster/            明日方舟角色卡和分页干员列表（/mrfz开盒，query.py 认筛选词，roster.py 选出干员）、
                                肉鸽战绩（rogue.py）
   arknights_recruit/           公开招募计算（/公招）
   arknights_garrison/          卫戍协议战绩（/卫，读到的对局存进 history.sqlite3，按整个赛季统计）
-                               和卫戍榜（每天 10:30 统计，结果在 data/arknights_garrison/board.json）；
-                               server.py 是 /卫戍统计
+                               和卫戍榜（每天 10:30 统计，结果在 data/arknights_garrison/board.json）
   skland_gacha_rank/           两款游戏的欧非榜，全部绑定用户一起排；统计结果缓存在 data/skland_gacha_rank/，
                                snapshot.json 是终末地的，arknights_snapshot.json 是明日方舟的
   heybox_import/               从小黑盒导入早期抽卡记录
-  weekly_report/               本周任务（/本周任务，发指令时生成）
   my_year/                     我的2026（/我的2026、/zmd2026、/mrfz2026）：两款游戏的名片和存下的记录各自变成同样的几件事
                                （story.py，抽卡在 pulls.py），再用一个版式画（page.py）；每年十二月换一次年份
   game_calendar/               两款游戏的活动日历和活动开启通知：读游戏内的公告（api/），认出活动和卡池，
@@ -166,8 +164,7 @@ Python 也只在 3.12 上跑过：`priestess/watch.py` 的垃圾回收阈值是�
 - 自己画的页面：`plugins/ef_theme/__init__.py` 的 `PAGE_SCALE` 和 `PAGE_QUALITY`
 - `/zmd开盒`、`/mrfz开盒`：`plugins/endfield_roster/page.py`、`plugins/arknights_roster/operators.py` 顶部的常量
 - `/skl角色`、`/zmd抽卡记录`：`plugins/skland/render.py` 的 `QUALITY`；两款游戏的抽卡记录按列数定清晰度，在 `plugins/skland_ef_theme/gacha.py` 的 `SCALE`
-- `/卫`、`/卫戍榜`、`/卫戍统计`：`plugins/arknights_garrison/render.py`；`/mrfz欧非榜`：`plugins/skland_gacha_rank/arknights.py`；肉鸽：`plugins/arknights_roster/rogue.py`；
-  关卡封面：`plugins/endfield_guide/stages.py`
+- `/卫`、`/卫戍榜`：`plugins/arknights_garrison/render.py`；`/mrfz欧非榜`：`plugins/skland_gacha_rank/arknights.py`；肉鸽：`plugins/arknights_roster/rogue.py`
 
 `/skl角色` 的图按 Akrobat 和 Bender 两种字体排，这两种字体不随仓库分发。把 `Akrobat-Bold.otf` 和 `Bender.otf` 放进
 `plugins/skland/templates/` 就会用上，没有时用自带的 Barlow Condensed。

@@ -51,12 +51,8 @@ class Shown:
 @dataclass(frozen=True)
 class Board:
     pool: str  # 角色池 / 武器池 / 限定寻访
-    command: str
-    english: str
-    basis: str
     target: str  # 一个 UP 指什么，带量词
     measure: str
-    empty: str
     avg: Callable[[Any], float]
     count: Callable[[Any], int]
 
@@ -150,8 +146,8 @@ class Game:
     app_code: str  # 默认角色表（skland_character_default）里的游戏
     name: str  # 终末地 / 明日方舟
     code: str  # 图上的英文名
-    command: str  # 总览的指令，也用来退出和加入
-    boards: tuple[Board, ...]  # 第一个是主榜：上面一个人都没有时总览不出图
+    command: str  # 也用来退出和加入
+    boards: tuple[Board, ...]  # 第一个是主榜：上面一个人都没有时不出图
     stat: type  # 一个成员的数字
     entry: type  # 数字加上显示用的部分（Shown）
     count: Callable[[list[Pull]], Any]  # 一个成员保存的记录 -> 他的数字
@@ -161,6 +157,7 @@ class Game:
     optout: Path  # 退出了这款游戏欧非榜的成员
     look: Look
     basis: str  # 图的页脚第一段：数据从哪来、怎么算
+    empty: str  # 主榜上还没有人时说的话
     log: str  # 日志里的名字
     role_name: Callable[[str], str]  # 游戏角色名在榜上显示的样子
     kept_pools: str = field(default="", init=False)  # 数字计算时所依据的卡池表指纹

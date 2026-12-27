@@ -7,7 +7,7 @@ from collections import Counter
 from sqlalchemy import func, select
 
 from plugins.members.model import OPENID, Bind
-from plugins.shared import block_skland
+from plugins.shared import block_skland, blocked_skland
 from plugins.skland.model import Character, GachaRecord, SkUser
 from priestess import Asked, ask, blocked, bot, command, finish
 from priestess.database import get_session
@@ -20,6 +20,7 @@ BAN_LIMIT = 10  # 一次最多列出这么多个人
 BAN_SECONDS = 120  # 等确认等多久；过了就当没发过
 BAN_EFFECT = "封禁后他们发什么我都不再理会，他们的森空岛账号谁也不能再绑定；绑定、角色、抽卡记录和榜单上的记录全部删除，不留备份。"
 FOUND = "找到 {} 个号：\n{}\n回复“确认”全部封禁；只封其中几个就回复序号（比如 1 2）；回复别的就不封。在群里回复要先 @我。\n" + BAN_EFFECT
+NOT_AN_ANSWER = "我在等你回“确认”或者序号，这句没有当指令办，谁也没封。要办的话再发一次"
 
 
 def ban_targets(asked: Asked) -> set[str]:
@@ -63,6 +64,7 @@ async def ban_people(people: list[str]) -> Counter:
     async with get_session() as session:
         owners = select(Bind.bind_id).where(Bind.platform == OPENID, Bind.platform_id.in_(people))
         skland = {s for s in (await session.scalars(select(SkUser.skland_user_id).where(SkUser.owner_id.in_(owners)))).all() if s}
+    blocked_skland()  # 读坏了在这里就抛出：两份名单要么都写，要么都不写
     blocked.block(people)
     block_skland(skland)
     done = await erase_blocked()
@@ -91,5 +93,7 @@ async def ban(asked: Asked) -> None:
     reply = await ask(question, lambda said: True, seconds=BAN_SECONDS, late="")
     if reply is None:
         return
+    if reply.startswith("/"):
+        await finish(NOT_AN_ANSWER)
     chosen = [found[index] for index in ban_choice(reply, len(found))]
     await finish(ban_report(await ban_people(chosen)) if chosen else "好的，没有封禁")

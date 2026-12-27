@@ -6,8 +6,6 @@
 常驻的标准寻访和中坚寻访，UP 干员官方只画在图里，用 PRTS 保存的卡池详情（weedy.prts.wiki），这部分可有可无。
 
 磁盘上保存一份小索引，仓库的版本文件变化时重建。
-一起生成的还有 /本周任务 用的每周内容（`weekly`）：周常任务（mission_table）、
-剿灭作战轮换（campaign_table，关卡名取自 stage_table）和保全派驻赛季（climb_tower_table）。
 
 持续一年的模式（集成战略、生息演算、卫戍协议·规程……）不显示，只在新开时显示：开放前一周和开放后
 NEW_MODE 时间内。只凭持续时间识别，所以以后再有这类模式也不用手动处理。
@@ -17,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -32,8 +29,7 @@ VERSION_URL = f"{RAW}/refs/heads/main/version"
 ACTIVITY_URL = f"{RAW}/main/gamedata/excel/activity_table.json"
 GACHA_URL = f"{RAW}/main/gamedata/excel/gacha_table.json"
 POOL_DETAIL_URL = "https://weedy.prts.wiki/gacha_table.json"
-WEEKLY_URLS = {name: f"{RAW}/main/gamedata/excel/{name}.json" for name in ("mission_table", "campaign_table", "climb_tower_table", "stage_table")}
-FETCH_LIMIT = 300  # 秒：一次请求从头到尾的上限；最大的表约 20 MB，平时几秒
+FETCH_LIMIT = 300  # 秒：一次请求从头到尾的上限，平时几秒
 # 连不上、太慢、回的不是 JSON，或者内容换了写法：坏的那一部分留着旧内容，别的部分照常更新
 BROKEN = (httpx.HTTPError, TimeoutError, ValueError, TypeError, LookupError, AttributeError)
 SAME_MOMENT = 300  # 秒：数据表和公告给同一活动的时间通常相同
@@ -115,37 +111,6 @@ def plain(name: str) -> str:
     return "".join(ch for ch in name if ch.isalnum() and not ch.isdigit()).lower()
 
 
-def build_weekly(missions: dict, campaigns: dict, towers: dict, stages: dict) -> dict:
-    """按类型分组的周常任务（每类一行，含档位和分数）、剿灭作战轮换和保全派驻赛季。"""
-    kinds: dict[str, dict] = {}
-    for row in sorted((m for m in missions.get("missions", {}).values() if m.get("type") == "WEEKLY"), key=lambda m: m.get("sortId", 0)):
-        text = row.get("description", "")
-        kind = kinds.setdefault(re.sub(r"\d+", "{}", text, count=1), {"counts": [], "points": 0})
-        if number := re.search(r"\d+", text):
-            kind["counts"].append(int(number.group()))
-        kind["points"] += row.get("periodicalPoint", 0)
-    lines = []
-    for template, kind in kinds.items():
-        counts = sorted(kind["counts"])
-        amount = f"{counts[0]}–{counts[-1]}" if len(counts) > 1 else str(counts[0]) if counts else ""
-        lines.append({"desc": template.format(amount) if "{}" in template else template, "points": kind["points"]})
-    now = time.time()
-    rewards = [r for r in missions.get("weeklyRewards", {}).values() if r.get("beginTime", 0) <= now <= r.get("endTime", 0)]
-    rotations = [
-        {"stage": (stages.get(r.get("stageId", "")) or {}).get("name", ""), "open": r.get("startTs", 0), "close": r.get("endTs", 0)}
-        for r in campaigns.get("campaignRotateStageOpenTimes", [])
-    ]
-    seasons = [{"name": s.get("name", ""), "open": s.get("startTs", 0), "close": s.get("endTs", 0)} for s in towers.get("seasonInfos", {}).values()]
-    return {
-        "missions": lines,
-        "mission_count": sum(len(k["counts"]) or 1 for k in kinds.values()),
-        "points": sum(line["points"] for line in lines),
-        "goal": sum(r.get("periodicalPointCost", 0) for r in rewards),
-        "annihilation": rotations,
-        "sss": seasons,
-    }
-
-
 def load(cache_file: Path) -> dict:
     try:
         return json.loads(cache_file.read_text("utf-8"))
@@ -192,21 +157,9 @@ async def refresh(cache_file: Path, character_table: Path, on_new_version: Calla
                 pools = pools or cached.get("pools") or []
                 cached.update(version=version, fetched=now, game_activities=activities, pools=pools)
                 done.append(f"game data {version}: {len(activities)} activities, {len(pools)} pools")
-        if (cached.get("weekly") or {}).get("version") != version:  # stage_table 约 20 MB：每个游戏版本只下一次
-            try:
-                tables = {name: (await _fetch(client, url)).json() for name, url in WEEKLY_URLS.items()}
-                weekly = build_weekly(tables["mission_table"], tables["campaign_table"], tables["climb_tower_table"], tables["stage_table"].get("stages", {}))
-                cached["weekly"] = {"version": version, **weekly}
-                done.append(f"weekly: {len(weekly['missions'])} mission kinds")
-            except (httpx.HTTPError, TimeoutError, ValueError) as e:  # 保留旧的每周部分；下次再请求
-                done.append(f"weekly unavailable ({type(e).__name__})")
-            except BROKEN as e:  # 表换了写法，再下一遍也一样读不懂：保留旧的，等下一个游戏版本
-                logger.warning(f"Arknights calendar: weekly tables of {version} not understood: {type(e).__name__}")
-                cached["weekly"] = {**(cached.get("weekly") or {}), "version": version}
-                done.append(f"weekly unreadable ({type(e).__name__})")
     if not done:
         return "unchanged"
-    kept = {name: cached[name] for name in ("version", "fetched", "game_activities", "pools", "weekly") if name in cached}
+    kept = {name: cached[name] for name in ("version", "fetched", "game_activities", "pools") if name in cached}
     cache_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_json(cache_file, kept, ensure_ascii=False)
     return "; ".join(done)

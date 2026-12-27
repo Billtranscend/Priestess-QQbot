@@ -1,28 +1,14 @@
-"""影拓丰碑和战争回响的关卡页：游戏内顺序、封面图、敌人资料卡（含领袖敌人）。
+"""影拓丰碑和战争回响的关卡：游戏内顺序，机制和敌人资料页（含领袖敌人）。
 
-AKEData 数据表里影拓丰碑各关的顺序与游戏内不同，也没有丰碑封面；
-这两样都取自 echoes.py 从森空岛保存的 layout。
-封面存为小尺寸 WebP 缩略图，因为每张关卡原图都是 20 MB 的 PNG。
+AKEData 数据表里影拓丰碑各关的顺序与游戏内不同，取自 echoes.py 从森空岛保存的 layout。
 """
 
 from __future__ import annotations
 
-import asyncio
-import io
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from html import escape
-from pathlib import Path
-
-import httpx
-from PIL import Image
 
 CN = timezone(timedelta(hours=8))
-USER_AGENT = "QQBot-EndfieldWiki/1.0 (non-commercial group bot; data from AKEData)"
-COVER_TIMEOUT = 180  # 关卡封面下载速度约 1 MB/s
-COVER_LIMIT = 600  # 秒：一张封面从头到尾的上限；对方一点一点地发时上面那个不算超时，夜间的采集会一直等着
-COVER_WAIT = 8  # 指令等待未缓存封面的秒数
-COVER_QUALITY = 82
-POSTER_WIDTH, STAGE_WIDTH, TOWER_WIDTH = 520, 760, 480
 
 
 # ── 顺序 ───────────────────────────────────────────────────────────────
@@ -45,8 +31,6 @@ def ordered(endgame: dict, layout: dict) -> dict:
             {
                 **series,
                 "groups": [{**group, "no": number} for number, group in enumerate(groups, 1)],
-                "pic": entry.get("pic", ""),
-                "activity": entry.get("activity", ""),
                 "open": entry.get("open", 0),
                 "close": entry.get("close", 0),
             }
@@ -57,69 +41,6 @@ def ordered(endgame: dict, layout: dict) -> dict:
 def live(series: dict, now: float) -> bool:
     """该丰碑的开放活动正在进行（活动结束后丰碑仍可游玩）。"""
     return bool(series.get("close")) and series.get("open", 0) <= now < series["close"]
-
-
-# ── 封面缩略图 ─────────────────────────────────────────────────────────
-
-
-class Covers:
-    def __init__(self, folder: Path) -> None:
-        self.folder = folder
-        self.tasks: dict[str, asyncio.Task] = {}
-
-    def path(self, name: str) -> Path:
-        return self.folder / f"cover_{name}.webp"
-
-    async def _fetch(self, url: str, name: str, width: int) -> None:
-        async with asyncio.timeout(COVER_LIMIT), httpx.AsyncClient(
-                headers={"User-Agent": USER_AGENT}, timeout=COVER_TIMEOUT, follow_redirects=True) as client:
-            response = await client.get(url)
-            response.raise_for_status()
-        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = self.path(name).with_suffix(".part")
-        await asyncio.to_thread(_thumbnail, response.content, width, tmp)
-        tmp.replace(self.path(name))
-
-    def start(self, url: str, name: str, width: int) -> asyncio.Task | None:
-        """开始下载缺失的封面；同一张封面同时只下载一次。"""
-        if not url or not name or self.path(name).exists():
-            return None
-        if name not in self.tasks:
-            task = asyncio.get_running_loop().create_task(self._fetch(url, name, width))
-            self.tasks[name] = task
-            task.add_done_callback(lambda done: (self.tasks.pop(name, None), done.cancelled() or done.exception()))
-        return self.tasks[name]
-
-    async def get(self, wanted: list[tuple[str, str, int]], wait: float = COVER_WAIT) -> dict[str, str]:
-        """对缺失的封面等待 `wait` 秒后，返回已有封面的 名字 -> 文件 URI。
-
-        仍在下载的封面不放进这次的图，在后台继续下载完。
-        """
-        pending = [task for url, name, width in wanted if (task := self.start(url, name, width))]
-        if pending and wait:
-            await asyncio.wait(pending, timeout=wait)
-        return {name: self.path(name).as_uri() for _, name, _ in wanted if name and self.path(name).exists()}
-
-
-def _thumbnail(data: bytes, width: int, out: Path) -> None:
-    image = Image.open(io.BytesIO(data))
-    image = image.convert("RGBA" if "A" in image.getbands() or image.mode == "P" else "RGB")
-    if image.width > width:
-        image = image.resize((width, round(image.height * width / image.width)), Image.LANCZOS)
-    image.save(out, "WEBP", quality=COVER_QUALITY, method=4)
-
-
-def poster(series: dict) -> tuple[str, str, int]:
-    return series.get("pic", ""), f"series_{series['id']}" if series.get("pic") else "", POSTER_WIDTH
-
-
-def stand_ins(series: dict) -> list[dict]:
-    """森空岛还没收录的丰碑没有封面：总览里用前两关的场景图代替。"""
-    return [] if series.get("pic") else [group for group in series["groups"] if group.get("cover")][:2]
-
-
-def stage_cover(group: dict, url: str) -> tuple[str, str, int]:
-    return url, group.get("cover", ""), TOWER_WIDTH if group.get("mode") == "战争回响" else STAGE_WIDTH
 
 
 # ── 页面 ───────────────────────────────────────────────────────────────
@@ -141,44 +62,8 @@ body { width: %dpx; padding: 24px; }
 .ef-head p span i { font-style: normal; font-family: var(--ef-num); font-weight: 600; font-size: 17px; letter-spacing: .3px; }
 .ef-head p span.live { border-color: var(--ef-yellow); color: var(--ef-yellow); }
 .dim { color: var(--ef-faint); }
-.grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 16px; }
-.card { background: var(--ef-panel); border: 1px solid var(--ef-line); border-bottom: 3px solid var(--ef-ink); }
-.card .art { position: relative; aspect-ratio: 4 / 5; background: var(--ef-dark); }
-.card .art img { display: block; width: 100%%; height: 100%%; object-fit: cover; }
-.card .art .duo { display: grid; grid-template-rows: 1fr 1fr; gap: 3px; height: 100%%; }
-.card .art .duo img { min-height: 0; }
-.card .art .tag { position: absolute; left: 0; top: 10px; padding: 2px 10px; font-size: 13px; font-weight: 700; background: var(--ef-yellow); color: var(--ef-ink); }
-.card h3 { padding: 10px 12px 8px; font-size: 21px; font-weight: 900; border-bottom: 2px solid var(--ef-ink); }
-.card ol { list-style: none; padding: 8px 12px 10px; }
-.card li { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 16px; }
 .no { flex: none; display: inline-block; min-width: 24px; height: 24px; line-height: 24px; text-align: center; font-family: var(--ef-num);
   font-weight: 700; font-size: 16px; background: var(--ef-ink); color: #f4f4f0; }
-.split { display: flex; gap: 16px; margin-top: 16px; align-items: flex-start; }
-.split .poster { flex: none; width: 250px; background: var(--ef-dark); border: 1px solid var(--ef-line); border-bottom: 3px solid var(--ef-ink); }
-.split .poster img { display: block; width: 100%%; }
-.split .poster p { padding: 8px 12px; font-size: 13px; line-height: 1.6; color: #b9b9b2; }
-.split .poster p b { color: var(--ef-yellow); font-weight: 700; }
-.rows { flex: 1; min-width: 0; }
-.st { display: flex; align-items: stretch; background: var(--ef-panel); border: 1px solid var(--ef-line); margin-bottom: 12px; }
-.st:last-child { margin-bottom: 0; }
-.st.me { box-shadow: inset 6px 0 0 var(--ef-yellow); background: #fbf7d2; }
-.st .ord { flex: none; width: 74px; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--ef-dark); color: #f4f4f0; }
-.st .ord b { font-family: var(--ef-num); font-weight: 700; font-size: 40px; line-height: 1; color: var(--ef-yellow); }
-.st .ord small { margin-top: 4px; font-size: 13px; letter-spacing: 2px; color: #b9b9b2; }
-.st .pic { position: relative; flex: none; width: 250px; min-height: 140px; background: var(--ef-dark-2); }
-.st .pic img { position: absolute; left: 0; top: 0; width: 100%%; height: 100%%; object-fit: cover; }
-.st .pic.tower { background: var(--ef-dark); min-height: 160px; }
-.st .pic.tower img { object-fit: contain; padding: 6px; }
-.st .inf { flex: 1; min-width: 0; padding: 12px 16px; }
-.st h3 { font-size: 26px; font-weight: 900; line-height: 1.2; }
-.st .lv { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.st .lv span { font-size: 13px; padding: 1px 8px; border: 1px solid var(--ef-ink); background: var(--ef-panel); }
-.st .lv span i { font-style: normal; font-family: var(--ef-num); font-weight: 600; font-size: 15px; }
-.st .foes { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-size: 15px; color: var(--ef-sub); }
-.st .foes span { display: inline-flex; align-items: center; gap: 6px; }
-.st .foes img { width: 30px; height: 30px; object-fit: contain; background: var(--ef-panel-2); border: 1px solid var(--ef-line); }
-.next { margin-top: 12px; padding: 10px 16px; background: var(--ef-panel); border: 1px solid var(--ef-line); font-size: 16px; }
-.next b { margin-right: 10px; } .next i { font-style: normal; font-family: var(--ef-num); font-weight: 600; color: var(--ef-sub); margin-left: 10px; }
 .ef-sec h3 .no { margin-right: 2px; }
 table { width: 100%%; border-collapse: collapse; font-size: 16px; table-layout: fixed; }
 col.c-df { width: 94px; } col.c-ei { width: 64px; } col.c-fe { width: 220px; } col.c-lv { width: 84px; } col.c-num { width: 124px; } col.c-po { width: 96px; }
@@ -242,127 +127,6 @@ def notes_html(foe: dict) -> str:
         if foe.get(key)
     ]
     return "".join(f'<span class="bs">{part}</span>' for part in parts)
-
-
-def _stamp(ts: float) -> str:
-    return datetime.fromtimestamp(ts, CN).strftime("%m/%d %H:%M")
-
-
-def _levels(group: dict) -> str:
-    """各难度的推荐等级；分级的关卡把推荐等级相同的相邻几级写成一段（Ⅰ–Ⅲ Lv60）。"""
-    runs: list[list[dict]] = []
-    for stage in group["stages"]:
-        if group.get("tiered") and runs and runs[-1][-1]["recommend_lv"] == stage["recommend_lv"]:
-            runs[-1].append(stage)
-        else:
-            runs.append([stage])
-    spans = []
-    for run in runs:
-        label = run[0]["difficulty"] + (f"–{run[-1]['difficulty']}" if len(run) > 1 else "")
-        spans.append(f'<span>{escape(label)} <i>Lv{run[0]["recommend_lv"]}</i></span>')
-    return "".join(spans)
-
-
-def tiered(series: dict) -> bool:
-    """分级的丰碑：每关分 Ⅰ、Ⅱ……若干级，没有普通、苦难。"""
-    return any(group.get("tiered") for group in series["groups"])
-
-
-def _foes_line(group: dict, icons: dict[str, str]) -> str:
-    """最高难度的敌人，按名字列出。"""
-    cells = []
-    for foe in group["stages"][-1]["enemies"]:
-        cells.append(f"<span>{_img(icons.get(foe.get('icon', ''), ''))}{escape(foe['name'])}</span>")
-    return "".join(dict.fromkeys(cells))
-
-
-def _row(group: dict, number: int, covers: dict[str, str], icons: dict[str, str], marked: bool = False) -> str:
-    cover = covers.get(group.get("cover", ""), "")
-    tower = " tower" if group.get("mode") == "战争回响" else ""
-    return (
-        f'<div class="st{" me" if marked else ""}"><div class="ord"><b>{number:02d}</b><small>第{number}关</small></div>'
-        f'<div class="pic{tower}">{_img(cover)}</div>'
-        f'<div class="inf"><h3>{escape(group["name"])}</h3><div class="lv">{_levels(group)}</div>'
-        f'<div class="foes">{_foes_line(group, icons)}</div></div></div>'
-    )
-
-
-def _art(series: dict, covers: dict[str, str]) -> str:
-    """总览卡片上的封面；没有时用关卡场景图，两张就上下排。"""
-    if art := covers.get(poster(series)[1], ""):
-        return _img(art)
-    tiles = [_img(covers[group["cover"]]) for group in stand_ins(series) if group["cover"] in covers]
-    return f'<div class="duo">{"".join(tiles)}</div>' if len(tiles) > 1 else "".join(tiles)
-
-
-def overview_html(theme, monument: list[dict], covers: dict[str, str], now: float, version: str) -> str:
-    cards = []
-    for series in monument:
-        tag = f'<span class="tag">活动中 · {_stamp(series["close"])} 截止</span>' if live(series, now) else ""
-        stages = "".join(f'<li><span class="no">{g["no"]}</span>{escape(g["name"])}</li>' for g in series["groups"])
-        cards.append(
-            f'<div class="card"><div class="art">{_art(series, covers)}{tag}</div>'
-            f'<h3>{escape(series["name"])}</h3><ol>{stages}</ol></div>'
-        )
-    total = sum(len(s["groups"]) for s in monument)
-    running = next((s for s in monument if live(s, now)), None)
-    chips = f"<span>共 <i>{len(monument)}</i> 个丰碑 · <i>{total}</i> 关</span><span>苦难模式全通即可为该丰碑的蚀刻章镀层</span>"
-    if running:
-        chips += f'<span class="live">{escape(running["activity"] or running["name"])} · <i>{_stamp(running["close"])}</i> 截止</span>'
-    example = monument[0]["name"] if monument else "幽影刻形"
-    return _page(
-        theme,
-        theme.head("Arknights: Endfield · 影拓丰碑", "影拓丰碑", chips),
-        f'<div class="grid">{"".join(cards)}</div>',
-        f"关卡按游戏内从上到下的顺序排列并标注序号 · 发 /影拓丰碑 {escape(example)} 查看单个丰碑的关卡封面<br>"
-        f"机制和敌人属性发 /敌人 关卡名 · 数据版本 {_version(version)}",
-    )
-
-
-def series_html(theme, series: dict, covers: dict[str, str], icons: dict[str, str], now: float, version: str, marked: str = "") -> str:
-    art = covers.get(poster(series)[1], "")
-    chips = f'<span>影拓丰碑</span><span>共 <i>{len(series["groups"])}</i> 关</span>'
-    if live(series, now):
-        chips += f'<span class="live">{escape(series["activity"] or "活动")}进行中 · <i>{_stamp(series["close"])}</i> 截止</span>'
-    rows = "".join(_row(g, g["no"], covers, icons, g["name"] == marked) for g in series["groups"])
-    first = series["groups"][0] if series["groups"] else {"name": "", "stages": []}
-    if tiered(series):  # 分级的丰碑没有苦难模式，镀层条件也还不知道
-        levels = f"{first['stages'][0]['difficulty']}–{first['stages'][-1]['difficulty']}" if first["stages"] else ""
-        side = f'<div class="poster">{_img(art)}<p>每关分<br><b>{levels}</b> {len(first["stages"])} 个难度</p></div>'
-        top, alt = f" {first['stages'][-1]['difficulty']} 难度", ""  # 关卡名可能也是领袖敌人的名字（三位一体）：只提丰碑名加序号
-        single = f"只看一个难度：/敌人 {escape(series['name'])} 1 {len(first['stages'])}级 · "
-    else:
-        side, top, single = f'<div class="poster">{_img(art)}<p>苦难模式全通<br>即可为<b>蚀刻章镀层</b></p></div>', "苦难模式", ""
-        alt = f"（或 /敌人 {escape(first['name'])}）"
-    return _page(
-        theme,
-        theme.head("Arknights: Endfield · 影拓丰碑", escape(series["name"]), chips),
-        f'<div class="split">{side}<div class="rows">{rows}</div></div>',
-        f"顺序与游戏内从上到下一致，图标为{top}的敌人 · 机制和敌人属性发 /敌人 {escape(series['name'])}{alt}<br>"
-        f"也可以用序号：/敌人 {escape(series['name'])} 1 · {single}本群用时排名发 /丰碑竞速 {escape(series['name'])} · 数据版本 {_version(version)}",
-    )
-
-
-def rotation_html(theme, season: dict, week: dict, groups: list[dict], upcoming: list[tuple[str, str, list[str]]], covers, icons, now: datetime, version: str) -> str:
-    end = datetime.strptime(week["close"], "%Y/%m/%d %H:%M:%S").replace(tzinfo=CN)
-    left = end - now
-    name = week["name"] or f"轮换{week['week']}"
-    chips = (
-        f"<span>{escape(season['name'])}</span><span>{escape(name)}</span>"
-        f'<span class="live">剩余 <i>{left.days}</i> 天 <i>{left.seconds // 3600}</i> 小时 · <i>{end:%m/%d %H:%M}</i> 轮换</span>'
-    )
-    rows = "".join(_row(g, number, covers, icons) for number, g in enumerate(groups, 1))
-    later = "".join(
-        f'<div class="next"><b>{escape(title)}</b>{"　".join(escape(n) for n in names)}<i>{escape(opens)} 开放</i></div>' for title, opens, names in upcoming
-    )
-    first = groups[0]["name"] if groups else "重伤之围"
-    return _page(
-        theme,
-        theme.head("Arknights: Endfield · 战争回响", "战争回响 · <em>本期轮换</em>", chips),
-        f'<div class="rows" style="margin-top:16px">{rows}</div>{later}',
-        f"顺序与游戏内一致，图标为残酷难度的敌人 · 机制和敌人属性发 /回响敌人（或 /敌人 {escape(first)}）<br>"
-        f"本群用时排名发 /回响竞速 · 数据版本 {_version(version)}",
-    )
 
 
 def _lines(feature: str) -> list[str]:
@@ -457,8 +221,6 @@ def enemies_html(theme, kicker: str, title: str, chips: str, groups: list[dict],
         "".join(sections) + f'<div class="note">{"；".join(notes)}</div>',
         ("多关一起看时只列出最高难度的机制，其他难度发 /敌人 关卡名 · " if brief else "")
         + f"关卡数据 AKEData · 数据版本 {_version(version)}",
-        ENEMY_NOTES,
-        "数值怎么读",
     )
 
 
@@ -492,7 +254,7 @@ def leader_html(theme, leader: dict, icon: str, version: str) -> str:
         f'<div class="note">{"；".join(notes)}</div>'
     )
     return _page(theme, theme.head("Arknights: Endfield · Leader Enemy", escape(leader["name"]), chips), body,
-                 f"敌人数据 AKEData · 数据版本 {_version(version)}", ENEMY_NOTES, "数值怎么读")
+                 f"敌人数据 AKEData · 数据版本 {_version(version)}")
 
 
 def _version(version: str) -> str:
@@ -506,21 +268,15 @@ ENEMY_NOTES = (
     "<b>失衡值上限</b>越高越难打进失衡；<b>抗性</b>越高，受到该属性的伤害越少",
     "「五种属性」指 物理、灼热、电磁、寒冷、自然；表里的数值已是最终值，不需要再自己乘加成",
 )
-MENU_NOTES = (
-    "<b>/影拓丰碑 丰碑名</b>　该丰碑各关的封面与顺序　　<b>/战争回响</b>　本期轮换",
-    "<b>/敌人 关卡名 [难度]</b>　机制和敌人属性，也可写丰碑名或 丰碑名 序号",
-    "<b>/丰碑竞速</b>　<b>/回响竞速</b>　本群最快通关排名",
-)
-
 
 RICH_CSS = ""  # 游戏的文字颜色和术语图标（endfield_wiki.rich_css），生成页面前设置
 
 
-def _page(theme, head: str, body: str, foot: str, notes: tuple[str, ...] = MENU_NOTES, title: str = "常用指令") -> str:
+def _page(theme, head: str, body: str, foot: str) -> str:
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{theme.css()}{CSS % WIDTH}{RICH_CSS}</style></head><body class="ef">'
         + head
         + body
-        + theme.foot(foot, notes=notes, title=title)
+        + theme.foot(foot, notes=ENEMY_NOTES, title="数值怎么读")
         + "</body></html>"
     )

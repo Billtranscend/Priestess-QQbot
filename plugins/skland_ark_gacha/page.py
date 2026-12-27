@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from html import escape
 from operator import itemgetter
 
@@ -66,6 +67,12 @@ def chain_of(pool_id: str, rule: int) -> str:
 def chance(missed: int) -> int:
     """连续 `missed` 抽没有六星时，下一抽出六星的概率（%）。"""
     return min(100, BASE + STEP * max(0, missed - SOFT_PITY + 1))
+
+
+@lru_cache(maxsize=HARD_PITY + 1)
+def pulls_to_six(missed: int) -> float:
+    """连续 `missed` 抽没有六星时，平均还要几抽出六星。"""
+    return 1 + (1 - chance(missed) / 100) * pulls_to_six(missed + 1) if missed + 1 < HARD_PITY else 1.0
 
 
 # ── 统计 ──────────────────────────────────────────────────────
@@ -289,6 +296,9 @@ img { display: block; }
 .pity-meter .pl span:last-child em { font-style: normal; font-size: 12px; color: var(--ak-sub); margin-left: 4px; }
 .meter { height: 7px; background: #1b1b1e; border: 1px solid var(--ak-line-2); }
 .meter u { display: block; height: 100%; }
+.ahead { display: flex; justify-content: space-between; gap: 8px; margin-top: 3px; font-size: 12px; line-height: 18px; color: var(--ak-sub); white-space: nowrap; }
+.ahead b { font-family: var(--ak-num); font-size: 15px; color: #fff; }
+.ahead span:last-child { color: var(--ak-faint); }
 .stat .rule { margin-top: 7px; font-size: 10px; line-height: 1.4; color: var(--ak-faint); }
 
 /* pool columns */
@@ -442,7 +452,8 @@ def pool_card(pool: PoolView, avatar, now: float) -> str:
 def _meter(pity: Pity) -> str:
     return (
         f'<div class="pity-meter"><div class="pl"><span>{escape(pity.label)}</span><span>{pity.missed}/{HARD_PITY}<em>下一抽 {pity.chance}%</em></span></div>'
-        f'<div class="meter"><u class="{_level(pity.missed)}" style="width: {min(100, pity.missed / HARD_PITY * 100):.0f}%"></u></div></div>'
+        f'<div class="meter"><u class="{_level(pity.missed)}" style="width: {min(100, pity.missed / HARD_PITY * 100):.0f}%"></u></div>'
+        f'<div class="ahead"><span>平均再抽 <b>{pulls_to_six(pity.missed):.0f}</b> 抽出六星</span><span>最多 {max(1, HARD_PITY - pity.missed)}</span></div></div>'
     )
 
 

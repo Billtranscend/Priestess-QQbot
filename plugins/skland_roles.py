@@ -2,7 +2,7 @@
 
 一个成员（plugins/members 的编号，即 `SkUser.owner_id`）可以绑定多个森空岛账号，每个账号下
 又有多个角色。本项目的排行榜、统计和理智查询按每个成员每个游戏只用一个角色：成员的默认角色
-（`skland_character_default`），由 `/skl切换终末地角色` 或 switch_default 修改。例外：持有统计统计每个账号的
+（`skland_character_default`），由 `/skl切换终末地角色` 或 switch_default 修改。例外：定活跃档时看
 每个角色（member_roles）；卫戍榜取每个成员奖杯最多的明日方舟角色。
 """
 

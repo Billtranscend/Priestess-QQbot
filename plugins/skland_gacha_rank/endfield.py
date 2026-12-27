@@ -13,7 +13,7 @@ from plugins import ef_theme
 from plugins.skland.services.gacha import Pull, group_ef_gacha_records, mark_ups
 from plugins.skland_pools import ef_gacha_pool_data
 
-from .pictures import FULL_COLUMNS, Look
+from .pictures import Look
 from .ranking import MIN_UP, Board, Shown
 
 WIDTH = 1000
@@ -38,23 +38,15 @@ class Entry(Shown, Stat):
 
 CHARACTERS = Board(
     pool="角色池",
-    command="/角色欧非榜",
-    english="Operator",
-    basis="限定池（含庆典、重构寻访）「平均多少抽出一个 UP 干员」，免费十连出的 UP 不计",
     target="一个 UP 干员",
     measure="个",
-    empty="还没有可统计的终末地限定池抽卡记录",
     avg=lambda e: e.up_avg,
     count=lambda e: e.up_count,
 )
 WEAPONS = Board(
     pool="武器池",
-    command="/武器欧非榜",
-    english="Weapon",
-    basis="武器池「平均多少抽出一把 UP 武器」",
     target="一把 UP 武器",
     measure="把",
-    empty="还没有可统计的终末地武器池抽卡记录",
     avg=lambda e: e.weapon_avg,
     count=lambda e: e.weapon_up,
 )
@@ -108,7 +100,7 @@ tr:nth-child(1) td.rk span { background: var(--ef-yellow); border-color: var(--e
 tr:nth-child(2) td.rk span { background: var(--ef-silver); color: var(--ef-ink); border-color: var(--ef-ink); } tr:nth-child(3) td.rk span { background: var(--ef-copper); color: #fff; border-color: var(--ef-ink); }
 td.nm div { display: flex; align-items: center; min-width: 0; }
 td.nm em { font-style: normal; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-td.nm s, .grid s { text-decoration: none; flex: none; margin-left: 7px; padding: 0 5px; font-size: 12px; font-weight: 400; line-height: 1.5;
+td.nm s { text-decoration: none; flex: none; margin-left: 7px; padding: 0 5px; font-size: 12px; font-weight: 400; line-height: 1.5;
   color: var(--ef-ink); background: var(--ef-panel); border: 1px solid var(--ef-ink); vertical-align: 2px; }
 td.val { width: 104px; text-align: right; font-family: var(--ef-num); font-weight: 700; font-size: 25px; line-height: 1; }
 td.val small { font-family: var(--ef-cjk); font-size: 14px; color: var(--ef-sub); font-weight: 400; margin-left: 3px; }
@@ -120,18 +112,6 @@ td.cnt b { font-family: var(--ef-num); font-weight: 600; font-size: 18px; color:
 tr.me td { background: rgba(255, 225, 0, .3); }
 tr.me td.nm { font-weight: 700; }
 tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ef-ink); }
-.grid { display: grid; grid-auto-flow: column; grid-template-columns: repeat(%d, 1fr); gap: 0 18px; padding: 8px 16px 10px; }
-.grid span { display: flex; align-items: center; gap: 10px; font-size: 17px; padding: 5px 6px; border-bottom: 1px solid var(--ef-line-2); overflow: hidden; }
-.grid span.me { background: var(--ef-yellow); box-shadow: inset 0 0 0 1px var(--ef-ink); }
-.grid i { font-style: normal; font-family: var(--ef-num); font-weight: 600; font-size: 17px; color: var(--ef-sub); width: 30px; flex: none; text-align: right; }
-.grid span.me i { color: var(--ef-ink); }
-.grid em { font-style: normal; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.grid s { margin-left: -3px; }
-.grid u { margin-left: auto; text-decoration: none; font-size: 13px; color: var(--ef-sub); flex: none; }
-.grid q { width: 52px; text-align: right; font-family: var(--ef-num); font-size: 14px; color: var(--ef-sub); flex: none; }
-.grid q:before, .grid q:after { content: none; }
-.grid b { width: 52px; text-align: right; font-family: var(--ef-num); font-weight: 700; font-size: 20px; flex: none; }
-.grid span.top i { color: var(--ef-ink); font-weight: 700; }
 .how { margin-top: 16px; padding-bottom: 14px; }
 .how .eq { padding: 8px 22px 0; font-size: 21px; }
 .how math[display="block"] { display: block; text-align: left; margin: 0; }
@@ -139,11 +119,10 @@ tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ef-ink); }
 .how p { margin: 12px 22px 0; font-size: 15px; line-height: 1.7; color: var(--ef-sub); }
 .how .nums { margin: 10px 22px 0; display: flex; gap: 28px; font-size: 16px; }
 .how .nums b { font-family: var(--ef-num); font-size: 20px; }
-.skip { margin-top: 16px; padding: 9px 16px; text-align: center; font-size: 16px; color: var(--ef-sub); background: var(--ef-panel-2); border: 1px dashed var(--ef-line); }
 """
 
 LOOK = Look(
-    css=ef_theme.css() + CSS % (WIDTH, FULL_COLUMNS),
+    css=ef_theme.css() + CSS % WIDTH,
     body="ef",
     sec="ef-sec",
     head=lambda code, title, subtitle, date: ef_theme.head(code, title, subtitle, f"DATE<b>{date}</b>"),

@@ -177,9 +177,6 @@ td.note { color: var(--ef-sub); font-size: 18px; }
       <tr><td class="cmd"><code>/zmd抽卡记录</code></td><td class="fn">查看已保存的抽卡记录</td><td class="at"><span class="yes">是</span></td><td class="note">加 @用户 可查看群友（对方需已在此绑定）；00:30–01:30 自动更新，不常玩的人隔几天</td></tr>
       <tr><td class="cmd"><code>/zmd抽卡记录更新</code></td><td class="fn">立即拉取最新抽卡记录</td><td class="at"><span class="no">否</span></td><td class="note">想马上看到新记录时使用</td></tr>
       <tr><td class="cmd"><code>/zmd欧非榜</code></td><td class="fn">全部绑定用户的欧非榜前 10 和后 10 名，不分群</td><td class="at"><span class="no">否</span></td><td class="note">群聊、私聊均可；发 <code>/zmd欧非榜 退出</code> 不上终末地的榜；<wbr/><code>/欧非榜</code> 先选游戏，<wbr/><code>/欧非榜 退出</code> 两款都不上榜</td></tr>
-      <tr><td class="cmd"><code>/角色欧非榜</code></td><td class="fn">角色池欧非榜，不分群</td><td class="at"><span class="no">否</span></td><td class="note">人多时只列前 150 名和后 150 名</td></tr>
-      <tr><td class="cmd"><code>/武器欧非榜</code></td><td class="fn">武器池欧非榜，不分群</td><td class="at"><span class="no">否</span></td><td class="note">人多时只列前 150 名和后 150 名</td></tr>
-      <tr><td class="cmd"><code>/干员统计</code></td><td class="fn">全部绑定玩家的 6★ 干员持有率、平均潜能和高难出场率（不分群）</td><td class="at"><span class="na">—</span></td><td class="note">可加 关卡名 / 战争回响 / 影拓丰碑，只改出场率</td></tr>
     </table>
   </div>
 
@@ -198,15 +195,14 @@ td.note { color: var(--ef-sub); font-size: 18px; }
   <div class="ef-sec sec hard">
     <h3>高难关卡<small class="cjk">战争回响 / 影拓丰碑</small></h3>
     <table>
-      <tr><td class="cmd"><code>/战争回响</code></td><td class="fn">本期轮换的三个关卡和封面</td><td class="at"><span class="na">—</span></td><td class="note">顺序与游戏内一致，显示剩余时间</td></tr>
-      <tr><td class="cmd"><code>/影拓丰碑</code></td><td class="fn">全部丰碑的封面和关卡序号</td><td class="at"><span class="na">—</span></td><td class="note">加丰碑名看该丰碑的关卡封面：<wbr/><code>/影拓丰碑 幽影刻形</code></td></tr>
       <tr><td class="cmd"><code>/敌人 领袖敌人名</code></td><td class="fn">领袖敌人的特性和各级默认属性</td><td class="at"><span class="na">—</span></td><td class="note">例：<wbr/><code>/敌人 祀</code>；<wbr/><code>/敌人 领袖</code> 看目录</td></tr>
-      <tr><td class="cmd"><code>/敌人 关卡名 难度</code></td><td class="fn">关卡机制和敌人属性</td><td class="at"><span class="na">—</span></td><td class="note">也可写丰碑名；<wbr/><code>/回响敌人</code> 本期轮换，<wbr/><code>/丰碑敌人</code> 当前丰碑</td></tr>
+      <tr><td class="cmd"><code>/回响敌人</code></td><td class="fn">本期战争回响三关的机制和敌人属性</td><td class="at"><span class="na">—</span></td><td class="note"><code>/丰碑敌人</code> 看当前丰碑</td></tr>
+      <tr><td class="cmd"><code>/敌人 关卡名 难度</code></td><td class="fn">指定关卡的机制和敌人属性</td><td class="at"><span class="na">—</span></td><td class="note">也可写丰碑名：<wbr/><code>/敌人 幽影刻形</code></td></tr>
       <tr><td class="cmd"><code>/竞速榜</code></td><td class="fn">竞速榜目录，引导到回响 / 丰碑竞速</td><td class="at"><span class="na">—</span></td><td class="note">记不清关卡名就从这里进</td></tr>
       <tr><td class="cmd"><code>/竞速更新</code></td><td class="fn">立即拉取自己的战争回响 / 影拓丰碑记录，榜单马上更新</td><td class="at"><span class="na">—</span></td><td class="note">不用等 00:30–01:30 的自动更新；每 5 分钟可更新一次</td></tr>
-      <tr><td class="cmd"><code>/回响竞速 关卡名</code></td><td class="fn">战争回响本群最快通关排名</td><td class="at"><span class="na">—</span></td><td class="note">不带关卡名显示本周全部关卡</td></tr>
+      <tr><td class="cmd"><code>/回响竞速 关卡名</code></td><td class="fn">战争回响本群最快通关排名</td><td class="at"><span class="na">—</span></td><td class="note">不带关卡名显示本周全部关卡和轮换日期</td></tr>
       <tr><td class="cmd"><code>/丰碑竞速 丰碑名</code></td><td class="fn">影拓丰碑本群最快通关排名</td><td class="at"><span class="na">—</span></td><td class="note">不带参数列出全部丰碑；也可写单关名</td></tr>
-      <tr><td class="cmd"><code>/攻略统计 退出</code></td><td class="fn">不参与阵容、干员统计和竞速榜</td><td class="at"><span class="na">—</span></td><td class="note">重新加入发 <code>/攻略统计 加入</code></td></tr>
+      <tr><td class="cmd"><code>/攻略统计 退出</code></td><td class="fn">不参与阵容、配装统计和竞速榜</td><td class="at"><span class="na">—</span></td><td class="note">重新加入发 <code>/攻略统计 加入</code></td></tr>
     </table>
   </div>
 
@@ -217,13 +213,11 @@ td.note { color: var(--ef-sub); font-size: 18px; }
       <tr><td class="cmd"><code>/mrfz开盒</code></td><td class="fn">明日方舟角色卡：账号概况、助战、基建和干员练度</td><td class="at"><span class="yes">是</span></td><td class="note">加 @用户 可查看群友（对方需已在此绑定）；<code>角色序号</code> 看自己的其他角色；干员每页 50 人，练度高的在前，可追加筛选词和页码，如 <code>/mrfz开盒 6星 近卫</code>、<wbr/><code>/mrfz开盒 第2页</code>；<wbr/><code>/mrfz开盒 养成统计</code> 看整个账号练得怎么样、谁快练满了</td></tr>
       <tr><td class="cmd"><code>/卫</code></td><td class="fn">卫戍协议战绩：奖杯、场次、常用策略与盟约、六维评价、最近对局</td><td class="at"><span class="yes">是</span></td><td class="note">加 @用户 可查看群友；后面加 <code>全部</code> 看全部对局（<code>第2页</code> 翻页），<code>收藏</code> 看收藏的对局，第几局（如 <code>/卫 3</code>）看单局阵容；也可发 <code>/卫戍战绩</code> <code>/mrfz卫戍</code></td></tr>
       <tr><td class="cmd"><code>/卫戍榜</code></td><td class="fn">卫戍协议奖杯榜，全部绑定用户，不分群</td><td class="at"><span class="no">否</span></td><td class="note">每天 10:30 刷新；发 <code>/卫戍榜 更新</code> 只更新自己（5 分钟一次），发 <code>/卫戍榜 退出</code> 可不上榜</td></tr>
-      <tr><td class="cmd"><code>/卫戍统计</code></td><td class="fn">卫戍协议全服统计：各策略的完成率、常用盟约，并和你自己的常用策略比</td><td class="at"><span class="no">否</span></td><td class="note"></td></tr>
       <tr><td class="cmd"><code>/mrfz签到</code></td><td class="fn">手动为自己的角色签到</td><td class="at"><span class="no">否</span></td><td class="note">每天 00:05 已自动签到</td></tr>
       <tr><td class="cmd"><code>/mrfz签到详情</code></td><td class="fn">查看自己的签到状态</td><td class="at"><span class="no">否</span></td><td class="note">只能查询自己</td></tr>
       <tr><td class="cmd"><code>/mrfz抽卡记录</code></td><td class="fn">查看已保存的抽卡记录</td><td class="at"><span class="yes">是</span></td><td class="note">加 @用户 可查看群友（对方需已在此绑定）；00:30–01:30 自动更新，不常玩的人隔几天</td></tr>
       <tr><td class="cmd"><code>/mrfz抽卡记录更新</code></td><td class="fn">立即拉取最新抽卡记录</td><td class="at"><span class="no">否</span></td><td class="note"></td></tr>
       <tr><td class="cmd"><code>/mrfz欧非榜</code></td><td class="fn">全部绑定用户的限定寻访欧非榜前 10 和后 10 名，不分群</td><td class="at"><span class="no">否</span></td><td class="note">群聊、私聊均可；发 <code>/mrfz欧非榜 退出</code> 不上明日方舟的榜</td></tr>
-      <tr><td class="cmd"><code>/mrfz限定欧非榜</code></td><td class="fn">限定寻访欧非榜，不分群</td><td class="at"><span class="no">否</span></td><td class="note">人多时只列前 150 名和后 150 名</td></tr>
       <tr><td class="cmd"><code>/公招 标签…</code></td><td class="fn">公开招募计算：哪些标签组合能保底高星</td><td class="at"><span class="na">—</span></td><td class="note">例：<wbr/><code>/公招 重装 防护 生存 近战位 输出</code>；按 9 小时计算</td></tr>
       <tr><td class="cmd"><code>/树海肉鸽</code></td><td class="fn">查看肉鸽战绩（黑流树海）</td><td class="at"><span class="yes">是</span></td><td class="note">另有 界园 / 萨卡兹 / 萨米 / 水月 / 傀影肉鸽</td></tr>
       <tr><td class="cmd"><code>/战绩详情 ID</code></td><td class="fn">查看单局肉鸽战绩详情</td><td class="at"><span class="no">否</span></td><td class="note">直接发编号，后面可加主题名，如 <code>/战绩详情 3 界园</code>。收藏用 <code>/收藏战绩详情 编号</code></td></tr>
@@ -234,7 +228,6 @@ td.note { color: var(--ef-sub); font-size: 18px; }
     <h3>其他</h3>
     <table>
       <tr><td class="cmd"><code>/我的2026</code></td><td class="fn">这一年的样子：谁在哪个月来的、今年的时装、练得怎么样，一张图</td><td class="at"><span class="no">否</span></td><td class="note">直接看一款发 <code>/zmd2026</code> 或 <code>/mrfz2026</code>，这两个后面可以 @群友</td></tr>
-      <tr><td class="cmd"><code>/本周任务</code></td><td class="fn">两款游戏的周常：方舟剿灭、周常任务、保全派驻，终末地每周事务、通行证周常</td><td class="at"><span class="na">—</span></td><td class="note">想看时发指令</td></tr>
       <tr><td class="cmd"><code>/理智</code></td><td class="fn">查看方舟和终末地当前理智</td><td class="at"><span class="no">否</span></td><td class="note">显示多久后回满</td></tr>
       <tr><td class="cmd"><code>/skl帮助</code></td><td class="fn">先选分类，也能看完整帮助图</td><td class="at"><span class="no">否</span></td><td class="note">也可发 <code>/帮助</code> <code>/help</code></td></tr>
       <!--own_rows-->

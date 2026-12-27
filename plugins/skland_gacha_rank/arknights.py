@@ -31,7 +31,7 @@ from plugins import ark_theme
 from plugins.ark_tables import gacha_table_data
 from plugins.skland.services.gacha import ARK_SIX, Pull
 
-from .pictures import FULL_COLUMNS, Look
+from .pictures import Look
 from .ranking import MIN_UP, Board, Shown
 
 WIDTH = 1000
@@ -60,19 +60,15 @@ class Entry(Shown, Stat):
 
 LIMITED = Board(
     pool="限定寻访",
-    command="/mrfz限定欧非榜",
-    english="Limited",
-    basis="限定寻访「平均多少抽出一个 UP 干员」，不在当期 UP 里的 6★（含往期限定）算歪",
     target="一个 UP 干员",
     measure="个",
-    empty="还没有可统计的明日方舟限定寻访抽卡记录",
     avg=lambda e: e.limited_avg,
     count=lambda e: e.limited_up,
 )
 
 
 def role_name(nickname: str) -> str:
-    """游戏里的名字去掉 # 后面的编号：带着编号，完整榜单的一格只放得下两三个字。"""
+    """游戏里的名字去掉 # 后面的编号：带着编号，榜上一格放不下几个字。"""
     return re.sub(r"#\d+$", "", nickname.strip())
 
 
@@ -177,7 +173,7 @@ tr:nth-child(3) td.rk span { background: #c8794a; color: #fff; border-color: #c8
 td.nm { color: #fff; font-weight: 700; }
 td.nm div { display: flex; align-items: center; min-width: 0; }
 td.nm em { font-style: normal; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-td.nm s, .grid s { text-decoration: none; flex: none; margin-left: 8px; padding: 0 6px; font-size: 12px; font-weight: 400; line-height: 1.5;
+td.nm s { text-decoration: none; flex: none; margin-left: 8px; padding: 0 6px; font-size: 12px; font-weight: 400; line-height: 1.5;
   color: #fff; background: var(--ak-blue-2); border: 1px solid var(--ak-blue); vertical-align: 2px; }
 td.val { width: 104px; text-align: right; font-family: var(--ak-num); font-weight: 700; font-size: 25px; line-height: 1; color: #fff; }
 td.val small { font-family: var(--ak-cjk); font-size: 13px; color: var(--ak-faint); font-weight: 400; margin-left: 3px; }
@@ -187,18 +183,6 @@ td.cnt small { display: block; font-size: 12px; color: var(--ak-sub); }
 td.cnt b { font-family: var(--ak-num); font-weight: 600; font-size: 18px; color: #fff; margin-right: 2px; }
 tr.me td { background: rgba(28, 167, 230, .16); }
 tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ak-blue); }
-.grid { display: grid; grid-auto-flow: column; grid-template-columns: repeat(%d, 1fr); gap: 0 18px; padding: 8px 16px 10px; }
-.grid span { display: flex; align-items: center; gap: 10px; font-size: 17px; padding: 5px 6px; border-bottom: 1px solid var(--ak-line); overflow: hidden; color: #fff; }
-.grid span.me { background: rgba(28, 167, 230, .22); box-shadow: inset 0 0 0 1px var(--ak-blue); }
-.grid i { font-style: normal; font-family: var(--ak-num); font-weight: 600; font-size: 17px; color: var(--ak-faint); width: 30px; flex: none; text-align: right; }
-.grid span.top i { color: var(--ak-yellow); font-weight: 700; }
-.grid span.me i { color: #fff; }
-.grid em { font-style: normal; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.grid s { margin-left: -3px; }
-.grid u { margin-left: auto; text-decoration: none; font-size: 13px; color: var(--ak-sub); flex: none; }
-.grid q { width: 52px; text-align: right; font-family: var(--ak-num); font-size: 14px; color: var(--ak-sub); flex: none; }
-.grid q:before, .grid q:after { content: none; }
-.grid b { width: 52px; text-align: right; font-family: var(--ak-num); font-weight: 700; font-size: 20px; flex: none; color: var(--ak-yellow); }
 .how { margin-top: 16px; padding-bottom: 14px; }
 .how .eq { padding: 8px 22px 0; font-size: 21px; color: #fff; }
 .how math[display="block"] { display: block; text-align: left; margin: 0; }
@@ -206,11 +190,10 @@ tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ak-blue); }
 .how p { margin: 12px 22px 0; font-size: 15px; line-height: 1.7; color: var(--ak-sub); }
 .how .nums { margin: 10px 22px 0; display: flex; gap: 28px; font-size: 16px; color: var(--ak-sub); }
 .how .nums b { font-family: var(--ak-num); font-size: 20px; color: var(--ak-yellow); }
-.skip { margin-top: 16px; padding: 9px 16px; text-align: center; font-size: 16px; color: var(--ak-faint); background: var(--ak-panel-2); border: 1px dashed var(--ak-line-2); }
 """
 
 LOOK = Look(
-    css=ark_theme.css() + CSS % (WIDTH, FULL_COLUMNS),
+    css=ark_theme.css() + CSS % WIDTH,
     body="ak",
     sec="ak-sec",
     head=head,

@@ -233,9 +233,13 @@ def _is_blocked(login: Login) -> bool:
 
 
 async def _refuse_blocked(chat: Chat) -> None:
-    """被封的森空岛账号：不保存，回一句，再把发指令的这个人也封上（之后机器人不再理他）。"""
-    with contextlib.suppress(OSError, ValueError, TypeError):  # 名单读不了、写不了：封不上他，该说的照说
-        blocked.block([chat.person])
+    """被封的森空岛账号：不保存，回一句，再把发指令的这个人也封上（之后机器人不再理他）。
+
+    二维码贴在群里的不封他：封过的人扫一下别人的码，不能害别人也被封。
+    """
+    if not chat.open_to_all:
+        with contextlib.suppress(OSError, ValueError, TypeError):  # 名单读不了、写不了：封不上他，该说的照说
+            blocked.block([chat.person])
     logger.info("Skland binding: a blocked Skland account was refused")
     with contextlib.suppress(Exception):
         await chat.say(BLOCKED_ACCOUNT)

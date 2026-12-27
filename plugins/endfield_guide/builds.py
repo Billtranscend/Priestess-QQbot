@@ -8,9 +8,7 @@
 6 星干员按潜能分组展示（POTENTIAL_GROUPS：低潜能的群友常把一个套装凑满四件，
 高潜能的会换掉一件来换更好的主属性），每组取最常用的套装；其他干员潜能大多本来就满了，按最常用的
 TOP_SETS 个套装展示。两种都在这里算好，由图鉴卡片按稀有度挑选。
-同一张名片还列出角色拥有的所有干员及潜能：群友的 `rosters` 为每个绑定账号的每个角色各存一份
-（上面的配装仍只取默认角色的），供 /干员统计 使用。权限等级低于 HOLDING_MIN_LEVEL 的角色会保存但不计入：
-这些大多是只试玩过终末地、主要玩明日方舟的群友。
+同一张名片还列出角色拥有的所有干员，记下名字：/zmd开盒 未拥有 靠它认出活动送的干员已经实装。
 """
 
 from __future__ import annotations
@@ -30,9 +28,8 @@ SET_PIECES = 3  # 激活套装效果所需件数
 MIN_SAMPLE = 3  # 配装数少于这个就没有参考意义
 TOP_SETS = 3  # 每个干员列出的套装数，最常用的在前
 REFINE_SLOTS = 3  # 每件装备的词条数；每个词条精锻 0-3 次
-BUILD_SCHEMA = 5  # 2：每件装备的精锻等级，3：已拥有干员名单，4：每个账号的每个角色各一份名单，5：附带角色等级
+BUILD_SCHEMA = 6  # 2：每件装备的精锻等级，3–5：每个角色的持有名单，6：只留默认角色有哪些干员
 POTENTIAL_GROUPS = (("0-3 潜", 0, 3), ("4 潜以上", 4, 5))  # （标签，最低潜能，最高潜能）
-HOLDING_MIN_LEVEL = 30  # 权限等级
 
 
 def extract(detail: dict) -> dict[str, dict]:
@@ -53,35 +50,14 @@ def extract(detail: dict) -> dict[str, dict]:
     return chars
 
 
-def roster(detail: dict) -> dict[str, int]:
-    """名片 `detail` 上所有干员（不限等级）的 干员名 -> 潜能（0-5）。男女管理员同名。"""
-    owned: dict[str, int] = {}
-    for char in detail.get("chars") or []:
-        name = (char.get("charData") or {}).get("name")
-        if name:
-            owned[name] = max(owned.get(name, 0), int(char.get("potentialLevel") or 0))
-    return owned
+def owned(detail: dict) -> list[str]:
+    """名片 `detail` 上所有干员（不限等级）的名字。"""
+    return sorted({name for char in detail.get("chars") or [] if (name := (char.get("charData") or {}).get("name"))})
 
 
-def role_roster(detail: dict) -> dict:
-    """角色名片中用于持有统计的内容：{"level": 权限等级, "owned": 持有名单}。"""
-    return {"level": int((detail.get("base") or {}).get("level") or 0), "owned": roster(detail)}
-
-
-def holdings(members: dict, exclude: set[int] = frozenset()) -> tuple[int, dict[str, tuple[int, float]]]:
-    """（计入的角色数，干员名 -> （持有它的角色数，这些角色的平均潜能））；空名单是隐藏了名片，不是没有干员的玩家。"""
-    rosters = [
-        role["owned"]
-        for owner, member in members.items()
-        if owner not in exclude
-        for role in (member.get("rosters") or {}).values()
-        if role.get("owned") and role.get("level", 0) >= HOLDING_MIN_LEVEL
-    ]
-    owners: dict[str, list[int]] = {}
-    for owned in rosters:
-        for name, potential in owned.items():
-            owners.setdefault(name, []).append(potential)
-    return len(rosters), {name: (len(levels), sum(levels) / len(levels)) for name, levels in owners.items()}
+def held(members: dict, exclude: set[int] = frozenset()) -> set[str]:
+    """至少有一个人拥有的干员。"""
+    return {name for owner, member in members.items() if owner not in exclude for name in member.get("owned") or []}
 
 
 def _set_block(rows: list[tuple], suit: str, out_of: int) -> dict:
@@ -194,8 +170,8 @@ class BuildStore:
     def wearers(self, names: set[str], exclude: set[int] = frozenset()) -> dict:
         return wearers(self.load().get("members") or {}, names, exclude)
 
-    def holdings(self, exclude: set[int] = frozenset()) -> tuple[int, dict[str, tuple[int, float]]]:
-        return self._sum(holdings, exclude)
+    def held(self, exclude: set[int] = frozenset()) -> set[str]:
+        return self._sum(held, exclude)
 
     def stats(self, exclude: set[int] = frozenset()) -> dict:
         return self._sum(aggregate, exclude)

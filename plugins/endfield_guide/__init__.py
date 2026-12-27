@@ -1,20 +1,15 @@
-"""终末地战争回响和影拓丰碑：关卡页、敌人资料、竞速榜和干员统计。
+"""终末地战争回响和影拓丰碑：关卡机制和敌人资料、竞速榜。
 
-/战争回响                 本期轮换：按游戏内顺序列出关卡及封面
-/影拓丰碑 [丰碑名]         所有丰碑及封面；指定丰碑时按游戏内顺序列出它的关卡及封面
 /敌人 <关卡|丰碑> [难度]   关卡机制和敌人属性（/回响敌人：本期轮换，/丰碑敌人：当前丰碑）；也可查领袖敌人
-/攻略统计 退出|加入        退出 / 重新加入数据统计（竞速榜、/干员统计、资料卡上的常用队友）
+/攻略统计 退出|加入        退出 / 重新加入数据统计（竞速榜、资料卡上的常用队友和配装）
 /竞速榜                   菜单 → /回响竞速 [关卡]  /丰碑竞速 [丰碑|关卡]
 /竞速更新                 立即拉取发送者自己的战争回响 / 影拓丰碑通关记录，榜单马上就能显示
                           （群友自己刷新，不必等定时采集）；
                           每位群友每 REFRESH_COOLDOWN 一次，采集进行中时不可用
-/干员统计 [关卡|战争回响|影拓丰碑]  一张 6 星干员表：已绑定角色（所有账号，权限等级 30+）的持有率、
-                          持有者平均潜能，以及已记录的高难通关中的出场率
-                          （/zmd持有率 和 /榜单角色出场率 是它的别名）
 
 关卡数据来自 endfield_wiki 的 AKEData 索引；通关记录和编队来自群友的森空岛战争回响记录
 （每晚和配装一起采集一次）。
-游戏内的关卡顺序和丰碑封面也来自森空岛（见 stages.py）。
+影拓丰碑在游戏里的顺序也来自森空岛（见 stages.py）。
 """
 
 from __future__ import annotations
@@ -25,7 +20,6 @@ import difflib
 import hashlib
 import re
 import time
-from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from html import escape
@@ -48,8 +42,8 @@ from priestess.paths import data_dir
 from priestess.qq.outbox import NotSent
 
 from . import stages
-from .builds import HOLDING_MIN_LEVEL, BuildStore
-from .echoes import EchoStore, partners, speed_ranking, usage_rates
+from .builds import BuildStore
+from .echoes import EchoStore, partners, speed_ranking
 
 DATA_DIR = data_dir("endfield_guide")
 DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -69,7 +63,6 @@ async def forget_members(owners: set[int]) -> int:
     return dropped
 
 
-covers = stages.Covers(wiki.IMAGE_DIR)
 CN = stages.CN
 DIFFICULTY_WORDS = {
     "普通": "普通", "简单": "普通", "困难": "困难", "残酷": "残酷", "增辉": "残酷",
@@ -99,7 +92,7 @@ NO_LEADERS = "领袖敌人数据尚未同步，请稍后再试"
 LEADER_NOT_DRAWN = "敌人资料图生成失败，请稍后再试"
 ENEMIES_NOT_DRAWN = "敌人属性图生成失败，请稍后再试"
 OPT_USAGE = ("用法：/攻略统计 退出  或  /攻略统计 加入\n"
-             "（竞速榜、/干员统计 和资料卡上的常用队友会使用已绑定用户的战争回响 / 影拓丰碑最佳记录和干员持有情况）")
+             "（竞速榜、资料卡上的常用队友和配装会使用已绑定用户的战争回响 / 影拓丰碑最佳记录和干员装备）")
 LEFT = "已退出统计，你的记录不会再被收集，也不会出现在竞速榜上"
 BACK = "已重新加入通关阵容统计，下次更新后生效"
 UPDATING = "正在更新你的记录，请稍等"
@@ -113,8 +106,7 @@ COLLECTING = "开始收集战争回响通关记录和干员配装，约需半小
 BOARD_NOT_DRAWN = "竞速榜生成失败，请稍后再试"
 WHICH_ECHO_BOARD = "请发 /回响竞速（本周全部关卡）或 /回响竞速 关卡名"
 NO_ECHO_BOARD = "当前没有开放中的战争回响轮换，请发 /回响竞速 关卡名"
-STATS_NOT_READY = "干员统计数据还在收集，请稍后再试"
-STATS_NOT_DRAWN = "干员统计生成失败，请稍后再试"
+NEXT_ECHO = "下期 {:%m/%d %H:%M} 开放：{}"
 
 REFRESH_COOLDOWN = 300  # 同一群友两次 /竞速更新 之间的秒数
 RETRY_AFTER_FAILURE = 60  # /竞速更新 失败后多少秒可以再试
@@ -125,7 +117,7 @@ _refreshing: set[int] = set()  # /竞速更新 正在进行中的群友
 
 
 def _endgame() -> dict:
-    """关卡索引，影拓丰碑按游戏内顺序排列（附上丰碑封面和关卡序号）。"""
+    """关卡索引，影拓丰碑按游戏内顺序排列，关卡带上序号。"""
     loaded = wiki._resolver()
     return stages.ordered(loaded[0].get("endgame", {}) if loaded else {}, echo_store.layout())
 
@@ -186,6 +178,16 @@ def _current_week(endgame: dict) -> tuple[dict, dict] | None:
     return None
 
 
+def _coming(endgame: dict) -> tuple[datetime, list[str]] | None:
+    """下期战争回响：什么时候开放，是哪几关；游戏数据里还没有时是 None。"""
+    now = datetime.now(CN)
+    weeks = [(start, week["groups"]) for season in endgame.get("tower_seasons", []) for week in season["weeks"]
+             if (start := _parse_time(week["open"])) and start > now]
+    start, groups = min(weeks, default=(now, []))
+    names = [endgame["tower"][g]["name"] for g in groups if g in endgame["tower"]]
+    return (start, names) if names else None
+
+
 def _week_groups(endgame: dict) -> list[dict]:
     """本期战争回响的各关；没有开放中的轮换时是空的。"""
     current = _current_week(endgame)
@@ -243,11 +245,6 @@ async def _foe_icons(groups: list[dict]) -> dict[str, str]:
     return dict(zip(ids, uris))
 
 
-def _cover_jobs(series: list[dict], groups: list[dict]) -> list[tuple[str, str, int]]:
-    stand_ins = [g for s in series for g in stages.stand_ins(s)]  # 没有丰碑封面时总览要用的关卡封面
-    return [stages.poster(s) for s in series] + [stages.stage_cover(g, wiki_data.stage_cover_url(g)) for g in [*groups, *stand_ins]]
-
-
 async def _rich_css() -> None:
     """为接下来生成的页面准备游戏的文字颜色和术语图标（与图鉴卡片相同）。"""
     with contextlib.suppress(Exception):
@@ -257,14 +254,14 @@ async def _rich_css() -> None:
 
 
 async def _send_page(build: Callable[[], Awaitable[str]], fallback: str) -> None:
-    """渲染并发送菜单页；`build` 返回其 HTML。画不出来、图没交上去时改发纯文本，指令到此为止。"""
+    """渲染并发送关卡页；`build` 返回其 HTML。画不出来、图没交上去时改发纯文本，指令到此为止。"""
     try:
         await _rich_css()
         image = await ef_theme.render_page(
             await build(), stages.WIDTH, height=300, template_path=wiki.DATA_DIR.as_uri(), cache=True,
         )
     except Exception as e:
-        logger.warning(f"Stage menu failed: {type(e).__name__}: {e}")
+        logger.warning(f"Stage page failed: {type(e).__name__}: {e}")
         await finish(fallback)
     try:
         await answer(image)
@@ -299,7 +296,7 @@ async def team_partners() -> dict[str, dict]:
 async def _load_echoes() -> Mapping:
     """已存的通关记录，森空岛的 md5(charId) 已还原成游戏里的干员 id。
 
-    竞速榜、干员统计和队友搭配共用一份，文件或干员名单变了才重新解析：整份约 30 MB，在别的线程里要半秒多，不耽误别人。
+    竞速榜和队友搭配共用一份，文件或干员名单变了才重新解析：整份约 30 MB，在别的线程里要半秒多，不耽误别人。
     所以调用方绝不能改它：最外两层是只读的，更深的也不许改，要改先拷贝。
     采集和 /竞速更新 要写文件，用 echo_store.load() 读新的。
     """
@@ -343,89 +340,6 @@ def _rotation(endgame: dict) -> tuple[dict, dict, list[dict]] | None:
     return season, week, [{**endgame["tower"][g], "no": n} for n, g in enumerate((g for g in week["groups"] if g in endgame["tower"]), 1)]
 
 
-def _upcoming(endgame: dict) -> list[tuple[str, str, list[str]]]:
-    """下一个尚未开放的轮换：（标题，开放时间，关卡名）。"""
-    now = datetime.now(CN)
-    for season in endgame.get("tower_seasons", []):
-        for week in season["weeks"]:
-            start = _parse_time(week["open"])
-            names = [endgame["tower"][g]["name"] for g in week["groups"] if g in endgame["tower"]]
-            if start and start > now and names:
-                return [(f"下期 · {week['name'] or '轮换' + str(week['week'])}", f"{start:%m/%d %H:%M}", names)]
-    return []
-
-
-@command("战争回响")
-async def show_rotation() -> None:
-    endgame = _endgame()
-    current = _rotation(endgame)
-    if not current:
-        await finish(NO_ROTATION)
-    season, week, groups = current
-    end = _parse_time(week["close"])
-    left = end - datetime.now(CN)
-    names = [g["name"] for g in groups]
-    lines = [f"战争回响 · {season['name']} · {week['name'] or '轮换' + str(week['week'])}",
-             f"剩余 {left.days} 天 {left.seconds // 3600} 小时（{end:%m/%d %H:%M} 轮换）", ""]
-    lines += [f"{i}. {n}" for i, n in enumerate(names, 1)]
-    lines += ["", "机制和敌人属性发 /回响敌人，单关发 /敌人 关卡名，例如 /敌人 " + (names[0] if names else "重伤之围") + " 残酷"]
-
-    async def build() -> str:
-        art, icons = await asyncio.gather(covers.get(_cover_jobs([], groups)), _foe_icons(groups))
-        return stages.rotation_html(ef_theme, season, week, groups, _upcoming(endgame), art, icons, datetime.now(CN), _version())
-
-    await _send_page(build, "\n".join(lines))
-    # 无文字兜底：图的页脚已写明 /回响竞速 和 /回响敌人
-    await send_buttons("**战争回响**", [[("本周竞速榜", "/回响竞速"), ("机制和敌人", "/回响敌人")]])
-
-
-def _monument_text(endgame: dict) -> str:
-    lines = ["影拓丰碑（苦难模式全通即可为该丰碑的蚀刻章镀层；关卡按游戏内顺序）"]
-    lines += [f"【{series['name']}】{_numbered(series)}" for series in endgame.get("monument", [])]
-    if endgame.get("monument"):
-        first = endgame["monument"][0]
-        group = first["groups"][0]
-        example = f"{first['name']} 1 {len(group['stages'])}级" if group.get("tiered") else f"{group['name']} {_top_difficulty(group)}"
-        how = "丰碑名 序号 级数" if group.get("tiered") else "关卡名"
-        lines.append(f"\n机制和敌人属性发 /敌人 {how}，例如 /敌人 {example}\n整个丰碑发 /敌人 {first['name']}")
-    return "\n".join(lines)
-
-
-@command("影拓丰碑")
-async def show_monuments(asked: Asked) -> None:
-    endgame = _endgame()
-    monument = endgame.get("monument", [])
-    query = asked.text.removesuffix("丰碑")
-    if not monument:
-        await finish(NO_MONUMENTS)
-    if not query:
-
-        async def overview() -> str:
-            art = await covers.get(_cover_jobs(monument, []))
-            return stages.overview_html(ef_theme, monument, art, time.time(), _version())
-
-        await _send_page(overview, _monument_text(endgame))
-        # 无文字兜底：图的页脚已写明 /影拓丰碑 丰碑名
-        await send_buttons("**影拓丰碑** 点丰碑名看它的关卡", _monument_buttons(endgame, "/影拓丰碑"))
-        return
-    found = _resolve(endgame, query)
-    if found and found[0] == "group" and found[1]["mode"] == "战争回响":
-        await finish(f"「{found[1]['name']}」是战争回响关卡，本期轮换发 /战争回响")
-    if not found or found[0] == "candidates":
-        hint = f"找到多个：{'、'.join(found[1])}" if found else f"没有找到丰碑「{query}」"
-        await finish(hint + "\n\n" + _monument_text(endgame))
-    marked = found[1]["name"] if found[0] == "group" else ""
-    series = found[1] if found[0] == "series" else next(s for s in monument if s["name"] == found[1]["series"])
-
-    async def page() -> str:
-        art, icons = await asyncio.gather(covers.get(_cover_jobs([series], series["groups"])), _foe_icons(series["groups"]))
-        return stages.series_html(ef_theme, series, art, icons, time.time(), _version(), marked)
-
-    await _send_page(page, f"影拓丰碑【{series['name']}】（按游戏内顺序）：{_numbered(series)}")
-    # 无文字兜底：图的页脚已写明 /丰碑竞速 丰碑名 和 /敌人 丰碑名（或关卡名）
-    await send_buttons(f"**{series['name']}**", [[("本群竞速榜", f"/丰碑竞速 {series['name']}"), ("机制和敌人", f"/敌人 {series['name']}")]])
-
-
 @command("敌人", "敌人属性", "敌人数值", "回响敌人", "丰碑敌人")
 async def show_enemies(asked: Asked) -> None:
     query, difficulty, numbers = _words(asked.text)
@@ -461,7 +375,7 @@ async def show_enemies(asked: Asked) -> None:
     else:
         found = _resolve(endgame, query.removesuffix("丰碑") or query)
         if not found:
-            await finish(f"没有找到「{query}」，发 /战争回响 或 /影拓丰碑 查看全部关卡名\n\n{ENEMY_USAGE}")
+            await finish(f"没有找到「{query}」\n\n{ENEMY_USAGE}")
         if found[0] == "candidates":
             await finish(f"找到多个关卡：{'、'.join(found[1])}\n请输入更完整的名字")
         if found[0] == "series":
@@ -565,7 +479,7 @@ async def collect_now() -> None:
     await finish(f"收集完成：{stats}")
 
 
-# ── 竞速榜和干员统计 ───────────────────────────────────────────────────
+# ── 竞速榜 ─────────────────────────────────────────────────────────────
 
 
 NAMELESS = "群友"  # 不知道名字的成员：绝不拿他的 openid 当名字显示
@@ -595,12 +509,6 @@ def _top_difficulty(group: dict) -> str:
     return "残酷" if group["mode"] == "战争回响" else "苦难"
 
 
-def _monument_tops(endgame: dict) -> str:
-    """丰碑榜和出场率统计用的难度：苦难，有分级的丰碑时再加上它的最高级（苦难 / Ⅷ）。"""
-    tops = list(dict.fromkeys(_top_difficulty(g) for s in endgame.get("monument", []) for g in s["groups"])) or ["苦难"]
-    return " / ".join(sorted(tops, key=lambda top: top != "苦难"))  # 苦难在前，其余按丰碑的顺序
-
-
 async def _icon(char_id: str) -> str:
     return await wiki._cached_image(wiki_data.char_icon_url(char_id), f"chr_{char_id}.png")
 
@@ -626,26 +534,19 @@ td.rk { width: 54px; text-align: center; }
 td.nm { width: 220px; max-width: 220px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 td.tm { width: 130px; font-family: var(--ef-num); font-weight: 700; font-size: 24px; letter-spacing: .3px; white-space: nowrap; line-height: 1.15; }
 td.tm small { display: block; font-size: 13px; color: var(--ef-sub); font-weight: 500; letter-spacing: .5px; }
+.turn { display: flex; margin-top: 14px; border: 1px solid var(--ef-ink); background: var(--ef-panel); }
+.turn div { padding: 10px 24px 12px; border-left: 1px solid var(--ef-line); }
+.turn div:first-child { border-left: 0; background: var(--ef-yellow); }
+.turn div:nth-child(3) { flex: 1; }
+.turn small { display: block; font-size: 17px; font-weight: 700; color: var(--ef-sub); }
+.turn div:first-child small { color: var(--ef-ink); }
+.turn p { font-size: 24px; font-weight: 900; line-height: 48px; white-space: nowrap; }
+.turn b { font-family: var(--ef-num); font-weight: 700; font-size: 46px; line-height: 48px; margin: 0 5px 0 0; vertical-align: -4px; }
+.turn b ~ b { margin-left: 8px; }
+.turn em { display: block; font-style: normal; font-size: 24px; line-height: 1.35; white-space: normal; padding-top: 7px; }
 .mini { display: inline-block; text-align: center; margin-right: 6px; vertical-align: top; }
 .mini img, .mini .ph { display: block; width: 46px; height: 46px; object-fit: contain; background: var(--ef-panel-2); border: 1px solid var(--ef-line); border-bottom: 2px solid var(--ef-ink); }
 .mini em { font-style: normal; font-family: var(--ef-num); font-weight: 500; font-size: 13px; color: var(--ef-sub); }
-.bar { height: 14px; background: var(--ef-ink); }
-tr:first-child .bar { background: var(--ef-yellow); box-shadow: inset 0 0 0 1px var(--ef-ink); }
-td.ic { width: 58px; } td.ic img { width: 42px; height: 42px; object-fit: contain; display: block; background: var(--ef-panel-2); border: 1px solid var(--ef-line); }
-td.pc { width: 100px; text-align: right; font-family: var(--ef-num); font-weight: 700; font-size: 22px; white-space: nowrap; }
-td.pt { width: 92px; text-align: right; font-family: var(--ef-num); font-weight: 700; font-size: 22px; white-space: nowrap; }
-tr.hd td { padding: 6px 10px; font-size: 13px; color: var(--ef-sub); border-top: 0; text-align: right; font-family: inherit; }
-tr.hd + tr td { border-top: 1px solid var(--ef-line-2); }
-table.stats { table-layout: fixed; }
-table.stats td.rk, table.stats td.ic, table.stats td.nm, table.stats td.pc, table.stats td.pt { width: auto; }
-table.stats td.nm { max-width: none; }
-table.stats td.g { border-left: 1px solid var(--ef-line); }
-table.stats td.bw { padding-right: 4px; }
-table.stats .bar.own { background: var(--ef-sub); box-shadow: none; }
-table.stats td.pt { text-align: center; }
-table.stats td.pc small { display: block; font-size: 13px; color: var(--ef-sub); font-weight: 500; font-family: inherit; }
-table.stats tr.hd td { text-align: center; font-size: 14px; font-weight: 700; color: var(--ef-ink); padding: 8px 10px; border-bottom: 2px solid var(--ef-ink); }
-table.stats tr.hd td.g { border-left: 1px solid var(--ef-line); }
 """
 
 BOARD_WIDTH = 1000
@@ -657,18 +558,15 @@ def _rank(n: int) -> str:
     return f'<span class="ef-rank{f" r{n}" if n <= 3 else ""}">{n}</span>'
 
 
-async def _board_page(
-    title: str, subtitle: str, body: str, foot: str = BOARD_FOOT, kicker: str = "Endfield · Speed Ranking",
-    *, cache: bool = False,
-) -> bytes:
+async def _board_page(title: str, subtitle: str, body: str) -> bytes:
     html = (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ef_theme.css()}{BOARD_CSS % BOARD_WIDTH}</style></head><body class="ef">'
-        + ef_theme.head(kicker, title, subtitle)
+        + ef_theme.head("Endfield · Speed Ranking", title, subtitle)
         + body
-        + ef_theme.foot(foot)
+        + ef_theme.foot(BOARD_FOOT)
         + "</body></html>"
     )
-    return await ef_theme.render_page(html, BOARD_WIDTH, height=600, template_path=wiki.DATA_DIR.as_uri(), cache=cache)
+    return await ef_theme.render_page(html, BOARD_WIDTH, height=600, template_path=wiki.DATA_DIR.as_uri())
 
 
 async def _speed_card(data, pool, names, group, difficulty, requester, limit) -> str:
@@ -703,8 +601,7 @@ SPEED_MENU = (
     "　/回响竞速 → 本周全部关卡\n"
     "　/回响竞速 关卡名 → 单关完整榜\n"
     "\n② 丰碑竞速（影拓丰碑 · 苦难，分级的丰碑为最高一级）\n"
-    "　/丰碑竞速 → 选择要查的丰碑\n"
-    "\n关卡名记不清？本周关卡发 /战争回响，丰碑关卡发 /影拓丰碑"
+    "　/丰碑竞速 → 选择要查的丰碑"
 )
 
 
@@ -714,18 +611,18 @@ def _parse_board_args(text: str) -> tuple[str, str | None]:
     return "".join(w for w in words if w not in DIFFICULTY_WORDS), difficulty
 
 
-def _monument_buttons(endgame: dict, command: str) -> Rows:
-    """每个丰碑一个按钮，按游戏内顺序：点一下就发送 `command` 加丰碑名。
+def _monument_buttons(endgame: dict) -> Rows:
+    """每个丰碑一个按钮，按游戏内顺序：点一下看它的榜。
 
     不管游戏以后有多少丰碑都能放下：一条消息放不下的行接到下一条，
     超过三条消息就改用文字菜单（priestess/buttons.py）。
     """
-    return rows_of([(series["name"], f"{command} {series['name']}") for series in endgame.get("monument", [])])
+    return rows_of([(series["name"], f"/丰碑竞速 {series['name']}") for series in endgame.get("monument", [])])
 
 
 def _speed_buttons(endgame: dict) -> Rows:
     """/竞速榜 能去的榜单：本周战争回响榜，以及每个丰碑的榜。"""
-    return [[("回响竞速 · 本周全部关卡", "/回响竞速")], *_monument_buttons(endgame, "/丰碑竞速")]
+    return [[("回响竞速 · 本周全部关卡", "/回响竞速")], *_monument_buttons(endgame)]
 
 
 def _monument_menu(endgame: dict) -> str:
@@ -750,7 +647,28 @@ def _stage_buttons(board: list[dict], difficulty: str | None) -> Rows:
     ])
 
 
-async def _send_speed(asked: Asked, groups: list[dict], difficulty: str | None, title: str, subtitle: str) -> None:
+def _foes_button(groups: list[dict], difficulty: str | None) -> tuple[str, str]:
+    """榜上这几关的机制和敌人。不用 /敌人：和领袖敌人同名的关卡，它会打开领袖的资料。"""
+    first, kind = groups[0], "回响敌人" if groups[0]["mode"] == "战争回响" else "丰碑敌人"
+    name = first["name"] if len(groups) == 1 else first.get("series")  # 本期战争回响是几关一起，后面不用写名字
+    return "机制和敌人", " ".join(filter(None, (f"/{kind}", name, difficulty)))
+
+
+def _turn(end: datetime, coming: tuple[datetime, list[str]] | None) -> str:
+    """标题下面的一条：本期还剩多久，什么时候轮换，下期是哪几关（不是接着就开放的，写上日期）。"""
+    left = end - datetime.now(CN)
+    days, hours, minutes = (left.days, "天"), (left.seconds // 3600, "小时"), (left.seconds % 3600 // 60, "分")
+    rest = (days, hours) if left.days else (hours, minutes) if hours[0] else (minutes,)
+    cells = [("本期还剩", "".join(f"<b>{number}</b>{unit}" for number, unit in rest)), ("轮换时间", f"<b>{end:%m/%d %H:%M}</b>")]
+    if coming:
+        start, names = coming
+        cells.append(("下期" if start == end else f"下期 {start:%m/%d %H:%M} 开放", f"<em>{escape('、'.join(names))}</em>"))
+    return f'<div class="turn">{"".join(f"<div><small>{label}</small><p>{text}</p></div>" for label, text in cells)}</div>'
+
+
+async def _send_speed(
+    asked: Asked, groups: list[dict], difficulty: str | None, title: str, subtitle: str, above: str = "",
+) -> None:
     try:
         pool, names, requester = await _member_pool(asked)
         data = await _load_echoes()
@@ -759,7 +677,7 @@ async def _send_speed(asked: Asked, groups: list[dict], difficulty: str | None, 
         for g in groups:
             diff = difficulty if difficulty and any(s["difficulty"] == difficulty for s in g["stages"]) else _top_difficulty(g)
             cards.append(await _speed_card(data, pool, names, g, diff, requester, limit))
-        image = await _board_page(title, subtitle, "".join(cards))
+        image = await _board_page(title, subtitle, above + "".join(cards))
     except Exception as e:
         logger.warning(f"Speed board failed: {type(e).__name__}: {e}")
         await finish(BOARD_NOT_DRAWN)
@@ -769,7 +687,7 @@ async def _send_speed(asked: Asked, groups: list[dict], difficulty: str | None, 
     # 无文字兜底：结果页后面不另发消息，按钮发不出就算了
     await send_buttons(
         SPEED_STAGES if board else SPEED_TITLE,
-        [*_stage_buttons(board, difficulty), [("更新我的记录", "/竞速更新"), ("其他榜单", "/竞速榜")]],
+        [*_stage_buttons(board, difficulty), [_foes_button(groups, difficulty)], [("更新我的记录", "/竞速更新"), ("其他榜单", "/竞速榜")]],
     )
 
 
@@ -805,17 +723,19 @@ async def speed_board(asked: Asked) -> None:
         await finish(hint + "\n\n" + SPEED_MENU)
 
 
-@command("回响竞速", "战争回响竞速")
+@command("回响竞速", "战争回响竞速", "战争回响")
 async def echo_speed(asked: Asked) -> None:
     query, difficulty = _parse_board_args(asked.text)
     endgame = _endgame()
     if not query:
-        groups = _week_groups(endgame)
+        groups, coming = _week_groups(endgame), _coming(endgame)
         if not groups:
-            await finish(NO_ECHO_BOARD)
+            later = "\n" + NEXT_ECHO.format(coming[0], "、".join(coming[1])) if coming else ""
+            await finish(NO_ECHO_BOARD + later)
         await _send_speed(
             asked, groups, difficulty,
             "回响竞速 · <em>本周战争回响</em>", "本群群友最快通关用时（每关前 5 名，单关完整榜发 /回响竞速 关卡名）",
+            _turn(_parse_time(_current_week(endgame)[1]["close"]), coming),
         )
         return
     found = _resolve(endgame, query)
@@ -825,11 +745,11 @@ async def echo_speed(asked: Asked) -> None:
         await finish(f"「{found[1]['name']}」是影拓丰碑，请发 /丰碑竞速 {found[1]['name']}")
     else:
         hint = f"找到多个关卡：{'、'.join(found[1])}" if found else f"没有找到战争回响关卡「{query}」"
-        await finish(hint + "\n本周关卡发 /战争回响；用法：/回响竞速 关卡名")
+        await finish(hint + "\n用法：/回响竞速 关卡名；只发 /回响竞速 看本周的全部关卡")
 
 
 async def _offer_monuments(endgame: dict) -> None:
-    buttons = _monument_buttons(endgame, "/丰碑竞速")
+    buttons = _monument_buttons(endgame)
     await send_buttons("**丰碑竞速** 请选择要查的丰碑", buttons, fallback=_monument_menu(endgame))
 
 
@@ -840,7 +760,7 @@ async def _send_monument_series(asked: Asked, series: dict, difficulty: str | No
     )
 
 
-@command("丰碑竞速", "影拓丰碑竞速")
+@command("丰碑竞速", "影拓丰碑竞速", "影拓丰碑")
 async def monument_speed(asked: Asked) -> None:
     query, difficulty = _parse_board_args(asked.text)
     endgame = _endgame()
@@ -860,102 +780,6 @@ async def monument_speed(asked: Asked) -> None:
         await finish(hint + "\n\n" + _monument_menu(endgame))
 
 
-STATS_RARITY = 6  # 低稀有度没什么参考意义
-STATS_LEFT_OUT = {"管理员"}  # 管理员人人开局就有，说明不了抽卡情况
-STATS_USAGE = "用法：/干员统计 [关卡名 | 战争回响 | 影拓丰碑]"
-STATS_FOOT = (
-    f"持有率 = 持有该干员的角色数 ÷ 已统计角色数；绑定的所有森空岛账号和角色都计入，一人多号算多个，权限等级 {HOLDING_MIN_LEVEL} 级起；平均潜能只算持有者，范围 0–5<br>"
-    "出场率 = 带该干员的通关记录数 ÷ 通关记录总数，每条记录为一位玩家在一关的最快编队；可加 关卡名 / 战争回响 / 影拓丰碑 只看这部分关卡；出场率的条以第一名为满格<br>"
-    "只代表绑定了机器人的玩家；持有率和出场率每天 00:30–01:30 更新；不想参与可发送 /攻略统计 退出"
-)
-
-
-def _usage_scope(endgame: dict, query: str) -> tuple[set[str], str] | None:
-    """出场率一栏统计哪些通关：（关卡键，标签）；查询词什么都没对上时为 None。"""
-    if not query:
-        return {f"{g['name']}|{_top_difficulty(g)}" for g in _stage_groups(endgame)}, f"全部关卡（战争回响残酷、影拓丰碑{_monument_tops(endgame)}）"
-    if query in ("战争回响", "本周"):
-        current = _current_week(endgame)
-        return ({f"{endgame['tower'][g]['name']}|残酷" for g in current[1]["groups"] if g in endgame["tower"]} if current else set()), "本周战争回响（残酷）"
-    if query == "影拓丰碑":
-        return {f"{g['name']}|{_top_difficulty(g)}" for s in endgame.get("monument", []) for g in s["groups"]}, f"影拓丰碑（{_monument_tops(endgame)}）"
-    found = _resolve(endgame, query)
-    if not found or found[0] != "group":
-        return None
-    g = found[1]
-    return {f"{g['name']}|{_top_difficulty(g)}"}, f"{g['name']}（{_top_difficulty(g)}）"
-
-
-async def _stats_body(roles: int, held: dict[str, tuple[int, float]], clears: int, used: Counter, scope: str, players: int) -> str:
-    """6 星干员，先按出场次数、再按持有数排序。没人持有也没人用的不列出：可能还没实装。"""
-    by_name: dict[str, str] = {}
-    for char_id, operator in sorted(wiki._resolver()[0]["operators"].items()):
-        if operator["rarity"] == STATS_RARITY and operator["name"] not in STATS_LEFT_OUT:
-            by_name.setdefault(operator["name"], char_id)  # 同一干员的不同 id 合并为一行
-    rows = []
-    for name, char_id in by_name.items():
-        owners, potential = held.get(name, (0, 0.0))
-        uses = used.get(name, 0)
-        if owners or uses:
-            rows.append((name, char_id, owners, potential, uses))
-    rows.sort(key=lambda row: (-row[4], -row[2], -row[3], row[0]))
-    top = max((row[4] for row in rows), default=0)  # 出场率的条以出场最多的干员为满格：一次通关有四名干员，谁都接近不了 100%
-    cols = '<colgroup><col style="width:6%"><col style="width:7%"><col style="width:14%"><col style="width:21%"><col style="width:10%"><col style="width:10%"><col style="width:20%"><col style="width:12%"></colgroup>'
-    cells = ['<tr class="hd"><td colspan="3">干员</td><td colspan="2" class="g">持有率</td><td class="g">平均潜能</td><td colspan="2" class="g">出场率</td></tr>']
-    for i, (name, char_id, owners, potential, uses) in enumerate(rows, 1):
-        src = await _icon(char_id)
-        own = owners / roles * 100 if roles else 0.0
-        use = uses / clears * 100 if clears else 0.0
-        cells.append(
-            f'<tr><td class="rk">{_rank(i)}</td><td class="ic">{f"<img src={chr(34)}{escape(src)}{chr(34)}>" if src else ""}</td><td class="nm">{escape(name)}</td>'
-            f'<td class="bw g"><div class="bar own" style="width:{max(1, own):.0f}%"></div></td><td class="pc">{f"{own:.1f}%" if roles else "—"}</td>'
-            f'<td class="pt g">{f"{potential:.2f}" if owners else "—"}</td>'
-            f'<td class="bw g"><div class="bar" style="width:{max(1, uses / top * 100) if top else 1:.0f}%"></div></td>'
-            f'<td class="pc">{f"{use:.1f}%" if clears else "—"}<small>{f"{uses} 次" if clears else ""}</small></td></tr>'
-        )
-    note = f"持有率 {roles} 个角色 · 出场率 {escape(scope)} {players} 位玩家 {clears} 条记录"
-    return f'<div class="ef-sec"><h3>{STATS_RARITY}★ 干员<small class="cjk">{note}</small></h3><table class="stats">{cols}{"".join(cells)}</table></div>'
-
-
-@command(
-    "干员统计", "zmd干员统计", "ef干员统计", "终末地干员统计", "榜单角色出场率", "角色出场率",
-    "zmd持有率", "ef持有率", "终末地持有率", "干员持有率", "持有率",
-)
-async def operator_stats(asked: Asked) -> None:
-    endgame = _endgame()
-    scope = _usage_scope(endgame, asked.text)
-    if scope is None:
-        await finish(f"没有找到「{asked.text}」\n{STATS_USAGE}")
-    keys, label = scope
-    try:
-        optout = echo_store.optout()
-        roles, held = await asyncio.to_thread(build_store.holdings, optout)
-        data = await _load_echoes()
-        pool = set(data.get("members", {})) - optout  # 所有绑定的玩家，不只本群
-        clears, raw = await asyncio.to_thread(usage_rates, data, pool, keys)
-        players = sum(1 for owner, m in data.get("members", {}).items()
-                      if owner in pool and any(k in keys for k in m.get("records", {})))
-        operators = wiki._resolver()[0]["operators"]
-        used = Counter()
-        for cid, n in raw.items():
-            used[operators.get(ENDMIN_IDS.get(cid, cid), {}).get("name", cid)] += n
-        if not roles and not clears:
-            await finish(STATS_NOT_READY)
-        body = await _stats_body(roles, held, clears, used, label, players)
-        image = await _board_page(
-            "终末地 · <em>6★ 干员统计</em>", "全部绑定玩家（不分群）的持有率、持有者平均潜能和高难关卡出场率",
-            body, STATS_FOOT, "Endfield · Operator Stats", cache=True,
-        )
-    except Exception as e:
-        logger.warning(f"Operator stats failed: {type(e).__name__}: {e}")
-        await finish(STATS_NOT_DRAWN)
-    await answer(image)
-    scopes = (("全部关卡", "/干员统计"), ("本周战争回响", "/干员统计 战争回响"), ("影拓丰碑", "/干员统计 影拓丰碑"))
-    shown = {"": scopes[0][1], "战争回响": scopes[1][1], "本周": scopes[1][1], "影拓丰碑": scopes[2][1]}.get(asked.text)
-    # 无文字兜底：结果页后面不另发消息，页脚已写明可加的范围（STATS_FOOT）
-    await send_buttons("**干员统计** 换个范围看出场率", [[scope for scope in scopes if scope[1] != shown]])
-
-
 # ── 定时采集 ───────────────────────────────────────────────────────────
 
 
@@ -965,22 +789,6 @@ async def _collect() -> None:
     所以晚几分钟开始。那时明日方舟的同步已经做完，同时问森空岛的不超过两个任务、10 个 worker（和以前两款抽卡同步一起跑时一样）。"""
     with contextlib.suppress(Exception):  # 开始、结束和失败的日志由 collect 自己记
         await echo_store.collect(build_store, gated=True)
-    await _warm_covers()
-
-
-async def _warm_covers() -> None:
-    """逐个下载尚未缓存的封面（一张关卡封面要下载 20 MB）。"""
-    endgame = _endgame()
-    fetched = 0
-    for url, name, width in _cover_jobs(endgame.get("monument", []), _stage_groups(endgame)):
-        if task := covers.start(url, name, width):
-            try:
-                await task
-                fetched += 1
-            except Exception as e:
-                logger.warning(f"Stage cover unavailable: {type(e).__name__}")
-    if fetched:
-        logger.info(f"Stage covers fetched: {fetched}")
 
 
 FIRST_RUN_DELAY = 120  # 启动后多少秒再看要不要采集
@@ -988,7 +796,7 @@ FIRST_RUN_DELAY = 120  # 启动后多少秒再看要不要采集
 
 @on_start
 async def _first_collect() -> None:
-    """启动后不久：还没有数据或数据按旧规则提取时采集一次，否则只下载仍缺的关卡封面。
+    """启动后不久：还没有数据或数据按旧规则提取时采集一次。
 
     要不要采集到那时才看：两份数据文件都得整个解析，不该拖慢启动。
     新的采集完成前，现有（旧）数据继续给榜单使用。
@@ -996,7 +804,7 @@ async def _first_collect() -> None:
 
     async def run() -> None:
         await asyncio.sleep(FIRST_RUN_DELAY)
-        current = await asyncio.to_thread(echo_store.current) and await asyncio.to_thread(build_store.current)
-        await (_warm_covers() if current else _collect())  # 采集结束时自己会预热封面
+        if not (await asyncio.to_thread(echo_store.current) and await asyncio.to_thread(build_store.current)):
+            await _collect()
 
     in_background(run(), "Endfield stage guide: the first look after the start")

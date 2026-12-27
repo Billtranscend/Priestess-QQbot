@@ -52,7 +52,9 @@ from plugins.skland.model import SkUser
 from plugins.skland.replies import OTHER_RESCAN, check_user_character, refused
 from plugins.skland.schemas.account import CRED
 from plugins.skland.services.auth import CredentialState, refresh_credentials
-from plugins.skland.services.gacha import EF_SIX, EfPool, EfRecord, Pull, group_ef_gacha_records, mark_ups, read_pulls
+from plugins.skland.services.gacha import (
+    EF_SIX, EF_SURE, EfPool, EfRecord, Pull, ef_pulls_to_up, group_ef_gacha_records, mark_ups, read_pulls,
+)
 from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data
 from priestess import Asked, AsyncSession, answer, command, escaped, finish, logger, send_buttons
 from priestess.buttons import PAGE_COMMANDS, PAGE_POSITION, page_row
@@ -82,6 +84,7 @@ NOT_ON_RECORD = "没有「{}」的抽卡记录，可以看的有：{}"
 # ── 卡池卡片上的各行 ─────────────────────────────────────────────
 
 FIVE = 5
+UNLISTED_OPEN = 14 * 86400  # 资料库里还没有的卡池：最后一抽在两周内就当它还开着
 
 
 def _gift_rules() -> dict[str, list[dict]]:
@@ -92,6 +95,35 @@ def _gift_rules() -> dict[str, list[dict]]:
         loaded = endfield_wiki._resolver()
         return ((loaded[0] if loaded else {}).get("calendar") or {}).get("gifts") or {}
     return {}
+
+
+def _closings() -> dict[str, float]:
+    """卡池 id -> 什么时候结束，来自 wiki 索引；还没排定的不在里面。"""
+    with contextlib.suppress(Exception):
+        from plugins import endfield_wiki  # 用到时才导入：不依赖插件的加载顺序
+
+        pools = (endfield_wiki._resolver()[0].get("calendar") or {}).get("pools") or []
+        return {pool["id"]: datetime.strptime(pool["close"], "%Y/%m/%d %H:%M:%S").replace(tzinfo=CN).timestamp() for pool in pools if pool.get("close")}
+    return {}
+
+
+def ahead(pools: list[EfPool], pity: int, closings: dict[str, float], now: float) -> tuple[str, int, int] | None:
+    """（说的是哪一期，平均再抽几次拿到 UP，最多几次）；不知道谁是 UP 时没有。
+
+    最近抽的这一期还开着、当期 UP 还没出的，已经抽了的算在必得的那 120 抽里；免费十连里出的不算，那次必得还在。
+    当期 UP 已经出了的，说的是下一期：必得一期只有一次。别的按新开的一期算，小保底接着算。
+    """
+    which, sure = "", EF_SURE
+    if pools:
+        latest = pools[0]
+        if not latest.up_six:
+            return None
+        if closings.get(latest.pool_id, latest.newest + UNLISTED_OPEN) > now:
+            if any(pull.item_id == latest.up_six[0] and not pull.is_free for pull in latest.pulls):
+                which = "下一期"
+            elif latest.paid < EF_SURE:
+                sure -= latest.paid
+    return which, round(ef_pulls_to_up(pity, sure)), sure
 
 
 def gifts_of(rules: list[dict], paid: int) -> dict[int, list[dict]]:
@@ -250,6 +282,7 @@ def _templates(
         "nickname": nickname,
         "role_id": role_id,
         "record": record,
+        "ahead": lambda pools, pity: ahead(pools, pity, _closings(), time.time()),
         "view": sheet,
         "rows": lambda pool: rows_of(pool, gifts.get(pool.pool_id, {})),
         "ef_fonts": ef_theme.fonts_css(),

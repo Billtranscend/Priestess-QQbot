@@ -55,7 +55,7 @@ def _held_by_members() -> set[str]:
     with contextlib.suppress(Exception):
         from plugins import endfield_guide  # 用到时再取：不依赖插件的加载顺序
 
-        return set(endfield_guide.build_store.holdings(endfield_guide.echo_store.optout())[1])
+        return endfield_guide.build_store.held(endfield_guide.echo_store.optout())
     return set()
 
 

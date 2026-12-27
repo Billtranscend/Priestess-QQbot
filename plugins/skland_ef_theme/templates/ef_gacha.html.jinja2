@@ -12,6 +12,13 @@
                         <div class="meter"><u style="width: {{ [(pity / limit * 100) | int, 100] | min }}%;"></u></div>
                     </div>
 {% endmacro %}
+{# 小保底下面的一行：平均再抽几次拿到 UP，最多几次 #}
+{% macro next_up(pools, pity) %}
+{% set found = ahead(pools, pity) %}
+{% if found %}
+                    <div class="ahead"><span>{{ found[0] }}平均再抽 <b>{{ found[1] }}</b> 抽拿到 UP</span><span>最多 {{ found[2] }}</span></div>
+{% endif %}
+{% endmacro %}
 
 <!DOCTYPE html>
 <html>
@@ -108,6 +115,9 @@ img { display: block; }
 .pity-meter .pl span:last-child { font-family: var(--ef-num); font-weight: 700; font-size: 15px; color: var(--ef-ink); }
 .meter { height: 7px; background: var(--ef-line-2); border: 1px solid var(--ef-line); }
 .meter u { display: block; height: 100%; background: var(--ef-yellow); box-shadow: inset -1px 0 0 var(--ef-ink); }
+.ahead { display: flex; justify-content: space-between; gap: 8px; margin-top: 3px; font-size: 12px; line-height: 18px; color: var(--ef-sub); white-space: nowrap; }
+.ahead b { font-family: var(--ef-num); font-size: 15px; color: var(--ef-ink); }
+.ahead span:last-child { color: var(--ef-faint); }
 .stat.arsenal .kv { margin-top: 8px; }
 .stat.arsenal .net { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--ef-line-2); }
 .stat.arsenal .net b { font-size: 26px; }
@@ -278,8 +288,10 @@ img { display: block; }
                         </div>
                     </div>
                     {{ meter("限定寻访小保底" if record.rerun else "小保底", record.special_pity) }}
+                    {{ next_up(record.special, record.special_pity) }}
                     {% if record.rerun %}
                     {{ meter("重构寻访小保底", record.rerun_pity) }}
+                    {{ next_up(record.rerun, record.rerun_pity) }}
                     {% endif %}
                 </div>
 {% endif %}

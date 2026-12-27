@@ -126,6 +126,7 @@ _listeners: list[tuple[int, Take]] = []
 _told: dict[type, list[Function]] = defaultdict(list)
 _providers: dict[Any, Callable[[Asked], Awaitable[Any]]] = {}
 before: list[Callable[[str, Message], None]] = []  # 每次办之前叫一声（插件，消息）；出错不挡
+after: list[Callable[[Job, Message, str, float], None]] = []  # 每次办完叫一声（哪件事，消息，怎么样了，用了几秒）；出错不挡
 
 
 def command(name: str, *aliases: str, rule: Rule = ends_cleanly, owners_only: bool = False,
@@ -272,7 +273,11 @@ async def run(job: Job, message: Message) -> None:
                 hook(job.plugin, message)
         how = await _done(job)
     finally:
-        logger.info(f"{job.name}: {how} after {time.monotonic() - began:.1f} s")
+        seconds = time.monotonic() - began
+        logger.info(f"{job.name}: {how} after {seconds:.1f} s")
+        for hook in after:
+            with contextlib.suppress(Exception):
+                hook(job, message, how, seconds)
 
 
 async def _done(job: Job) -> str:

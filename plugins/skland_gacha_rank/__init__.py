@@ -1,8 +1,7 @@
 """终末地和明日方舟的抽卡欧非榜，覆盖所有通过本机器人绑定了森空岛的人。
 
-/zmd欧非榜 列出终末地限定角色池和武器池各自最欧的十人和最非的十人；/角色欧非榜 和 /武器欧非榜
-各列出其中一个榜（榜很长时只列两端）。/mrfz欧非榜 列出明日方舟限定寻访最欧和最非的十人，
-/mrfz限定欧非榜 是它的完整榜单。只发 /欧非榜 时先问看哪一款（用按钮问；按钮发不出时写出两个指令）。
+/zmd欧非榜 列出终末地限定角色池和武器池各自最欧的十人和最非的十人，/mrfz欧非榜 列出明日方舟限定寻访的。
+只发 /欧非榜 时先问看哪一款（用按钮问；按钮发不出时写出两个指令）。
 
 榜不分群（小群单独一个榜意义不大）。凡是绑定了、没有选择退出、UP 不少于 MIN_UP 个的人都会上榜，
 在任何群和私聊里都一样；每款游戏用成员的默认角色。在显示榜单的这个群里的成员，用他在本群的名字显示，
@@ -29,8 +28,8 @@ from priestess.database import get_session
 from priestess.paths import data_dir
 
 from . import arknights, endfield
-from .pictures import render_board, render_overview
-from .ranking import Board, Game, NotReady, entries_of
+from .pictures import render_overview
+from .ranking import Game, NotReady, entries_of
 
 COLD_START_DELAY = 90  # 启动后多少秒做第一次计算（此时还没有保存的数字）
 CHOICE = "你要看哪个游戏的榜？"
@@ -55,6 +54,7 @@ ENDFIELD = Game(
     optout=data_dir("skland_gacha_rank") / "optout.json",
     look=endfield.LOOK,
     basis=endfield.BASIS,
+    empty="还没有可统计的终末地限定池抽卡记录",
     log="Endfield gacha leaderboard",
     role_name=str.strip,
 )
@@ -73,6 +73,7 @@ ARKNIGHTS = Game(
     optout=data_dir("skland_gacha_rank") / "arknights_optout.json",
     look=arknights.LOOK,
     basis=arknights.BASIS,
+    empty="还没有可统计的明日方舟限定寻访抽卡记录",
     log="Arknights gacha leaderboard",
     role_name=arknights.role_name,
 )
@@ -134,12 +135,11 @@ async def _collect(game: Game, asked: Asked) -> tuple[list, int | None]:
 # ---------------------------------------------------------------- 指令
 
 
-async def _show(game: Game, asked: Asked, board: Board | None = None) -> None:
-    """总览；写了 board 就是那一个榜的全部。"""
+async def _show(game: Game, asked: Asked) -> None:
     image = None
     try:
         entries, asker = await _collect(game, asked)
-        html = render_board(game, board, entries, asker) if board else render_overview(game, entries, asker)
+        html = render_overview(game, entries, asker)
         if html is not None:
             look = game.look
             image = await ef_theme.render_page(html, look.width, height=600, scale=look.scale, quality=look.quality)
@@ -148,7 +148,7 @@ async def _show(game: Game, asked: Asked, board: Board | None = None) -> None:
     except Exception as e:  # 至少告诉他没成功，不能一声不响
         logger.warning(f"{game.log} failed: {type(e).__name__}")
         await finish(NOT_DRAWN)
-    await finish(image or (board or game.boards[0]).empty)
+    await finish(image or game.empty)
 
 
 async def _opt(asked: Asked, *games: Game) -> None:
@@ -183,18 +183,3 @@ async def ef_overview(asked: Asked) -> None:
 async def ark_overview(asked: Asked) -> None:
     await _opt(asked, ARKNIGHTS)
     await _show(ARKNIGHTS, asked)
-
-
-@command("zmd角色欧非榜", "ef角色欧非榜", "终末地角色欧非榜", "角色欧非榜")
-async def characters(asked: Asked) -> None:
-    await _show(ENDFIELD, asked, endfield.CHARACTERS)
-
-
-@command("zmd武器欧非榜", "ef武器欧非榜", "终末地武器欧非榜", "武器欧非榜")
-async def weapons(asked: Asked) -> None:
-    await _show(ENDFIELD, asked, endfield.WEAPONS)
-
-
-@command("mrfz限定欧非榜", "方舟限定欧非榜", "明日方舟限定欧非榜")
-async def limited(asked: Asked) -> None:
-    await _show(ARKNIGHTS, asked, arknights.LIMITED)

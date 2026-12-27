@@ -86,10 +86,6 @@ TABLES = (
     "GachaCharPoolContentTable",
     "GachaWeaponPoolContentTable",
     "RewardTable",
-    "BattlePassTaskTable",
-    "BattlePassConditionTable",
-    "ActivityWeeklyTaskTable",
-    "ActivityWeeklyTaskMileStoneTable",
 )
 INDEX_SCHEMA = 35  # 索引结构变化时加一以强制重建（35：基质蚀刻折合的理智；34：养成折合的理智；33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
 ENDMIN = "chr_9000_endmin"  # 管理员的公用条目，游戏现在的文字和数值在这里
@@ -183,7 +179,7 @@ def build_monument(series: dict, dungeons: dict, text, stage) -> list[dict]:
             if tier and stage_name in tiered:
                 tiered[stage_name]["stages"].append(stage(base, tier))
                 continue
-            group = {"id": base, "name": stage_name, "mode": "影拓丰碑", "series": name, "cover": dungeon.get("dungeonPicPath", "")}
+            group = {"id": base, "name": stage_name, "mode": "影拓丰碑", "series": name}
             if tier:
                 group.update(tiered=True, stages=[stage(base, tier)])
                 tiered[stage_name] = group
@@ -867,7 +863,6 @@ def build_endgame(load, text, maps: dict, table_dir: Path) -> dict:
             "id": group_id,
             "name": base_name(first),
             "mode": "战争回响",
-            "cover": group.get("icon", ""),
             "stages": [stage(stars[k]["gameId"], TOWER_DIFFICULTIES.get(k, k)) for k in sorted(stars) if stars[k].get("gameId")],
         }
 
@@ -1083,12 +1078,6 @@ def build_leaders(load, text) -> list[dict]:
     return leaders
 
 
-def stage_cover_url(group: dict) -> str:
-    """关卡封面图：影拓丰碑用场景图（20 MB 的 PNG），战争回响用敌人立绘。"""
-    folder = "seasontower" if group.get("mode") == "战争回响" else "dungeon"
-    return f"{IMAGE_BASE}/{folder}/{group['cover']}.png" if group.get("cover") else ""
-
-
 def enemy_icon_url(enemy_id: str) -> str:
     return f"{IMAGE_BASE}/monstericonbig/{enemy_id}.png"
 
@@ -1188,52 +1177,8 @@ def build_calendar(load, text, named: dict[str, str] | None = None) -> dict:
             up = [text(names.get(i, {}).get("name")) or i for i in row.get(up_key) or []]
             pools.append({"id": pool_id, "kind": kind, "name": text(row.get("name")), "up": up, "open": span[0], "close": span[1], "link": link if link in char_pools else ""})
 
-    tasks, conditions = load("BattlePassTaskTable"), load("BattlePassConditionTable")
-    passes = []
-    for time_id in sorted(k for k in ranges if re.fullmatch(r"time_bp_\d+", k)):
-        bp, span = time_id.removeprefix("time_"), window(time_id)
-        if not span:
-            continue
-        weeks = []
-        for week in range(1, 13):
-            rows = sorted((t for t in tasks.values() if t.get("groupId") == f"{bp}_taskgroup_weekly_{week}"), key=lambda t: t.get("sortId", 0))
-            if not rows:
-                break
-            opened = span[0] if week == 1 else (window(f"time_{bp}_sublabel_week_{week}") or ("", ""))[0]
-            names = []
-            for row in rows:
-                goal = (conditions.get((row.get("conditionIds") or [""])[0]) or {}).get("progressToCompare", "")
-                names.append(re.sub(r"<[^<>]*>", "", text(row.get("name")).replace("%d", str(goal))))
-            weeks.append({"week": week, "open": opened, "tasks": names})
-        passes.append({"id": bp, "open": span[0], "close": span[1], "weeks": weeks})
-    # 每周事务（activity_weekly_task_1）：任务 id 形如 "week{N}_..."；第 N 周从开始时间 + (N-1) * 7 天起。
-    weekly_activity = load("ActivityTable").get("activity_weekly_task_1", {})
-    weekly_span = window(weekly_activity.get("timeId", ""))
-    weekly_weeks: dict[str, list] = {}
-    for row in sorted(load("ActivityWeeklyTaskTable").values(), key=lambda r: r.get("sortId", 0)):
-        week = re.match(r"week(\d+)_", str(row.get("taskId", "")))
-        if row.get("activityId") != "activity_weekly_task_1" or not week:
-            continue
-        factor = row.get("displayFactor")
-        target = (row.get("progressToCompare") or 0) * (1 if factor is None else factor)
-        target_text = str(int(target)) if float(target).is_integer() else f"{target:g}"
-        desc = re.sub(r"<[^<>]*>", "", re.sub(r"%[-+0-9.]*[dfs]", target_text, text(row.get("desc"))))
-        weekly_weeks.setdefault(week.group(1), []).append({"desc": desc, "score": row.get("score", 0)})
-    milestones = (load("ActivityWeeklyTaskMileStoneTable").get("activity_weekly_task_1") or {}).get("mileStones") or {}
-    weekly = {
-        "name": text(weekly_activity.get("name")) or "每周事务",
-        "open": weekly_span[0] if weekly_span else "",
-        "weeks": weekly_weeks,
-        "milestones": sorted(m.get("score", 0) for m in milestones.values()),
-    }
-    versions = []
-    for time_id in ranges:
-        match = re.fullmatch(r"time_version_v(\d+)d(\d+)", time_id)
-        span = window(time_id) if match else None
-        if span:
-            versions.append({"name": f"{match.group(1)}.{match.group(2)}", "open": span[0], "close": span[1]})
     return {
-        "activities": activities, "pools": pools, "passes": passes, "weekly": weekly, "versions": versions, "named": dict(named or {}),
+        "activities": activities, "pools": pools, "named": dict(named or {}),
         "gifts": build_gacha_gifts(load, text),
     }
 

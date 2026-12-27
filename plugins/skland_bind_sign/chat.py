@@ -27,6 +27,7 @@ class Chat:
         self.due = due  # 发二维码之前查出来要重新扫码的账号（森空岛的用户 id）
         self.person = asked.sender.id
         self.private = False  # 群里发的指令，接下来的回答走私聊
+        self.open_to_all = False  # 二维码贴在群里了，谁都能扫：扫码的不一定是发指令的人
 
     async def send_qr(self, image: bytes) -> Sent:
         """发二维码；返回的留着撤回。"""
@@ -36,6 +37,7 @@ class Chat:
                 self.private = not self.adding
                 await self._point_to_private()
                 return sent
+            self.open_to_all = True
             parts.append(QR_ADD_FRIEND)
         return await answer(parts, at_sender=True, reply_to=True)
 

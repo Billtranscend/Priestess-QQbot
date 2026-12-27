@@ -13,10 +13,6 @@
 每个出口最多 WORKERS 个成员同时读，只保存榜单要用的几个数字；网络出错没读到的成员，等其他人都读完、隔 RETRY_PAUSE 秒再读一遍；
 还是一个角色也没读到时沿用他上一次的数字。成员可以发 /卫戍榜 更新 只更新自己（5 分钟一次）；超级用户可以发 /卫戍榜 刷新 立即统计一次（在服务器上则是放一个 recount 文件再重启）。
 本群成员显示群名片并标“本群”，其他人显示游戏内的名字；/卫戍榜 退出 / 加入 控制自己是否上榜。
-
-/卫戍统计：本赛季全服的合计（server.py，数据就是 HISTORY 里存的对局，不发战绩请求）：多少人、多少局、完成率、平均一局多长，
-每个策略的局数、人数、完成率、Boss 击杀，完成的对局里最常见的盟约；发指令的人绑了明日方舟角色时，加上他自己常用的策略和全服比。
-所有绑定用户都算在内、没有退出选项（退出卫戍榜只是不上榜），图上不出现任何人。
 """
 
 from __future__ import annotations
@@ -47,7 +43,6 @@ from plugins.skland.schemas.account import CRED
 from plugins.skland.schemas.garrison import GarrisonData, GarrisonResources
 from plugins.skland.services.auth import refresh_credentials
 from plugins.skland_away import paused_owners
-from plugins.skland_roles import default_role
 from priestess import Asked, AsyncSession, answer, command, finish, logger, send_buttons
 from priestess.app import in_background, on_start, scheduler
 from priestess.buttons import Rows, page_row, rows_fit, rows_of
@@ -55,10 +50,10 @@ from priestess.database import get_session
 from priestess.paths import data_dir
 from priestess.qq.outbox import NotSent
 
-from . import render, server
-from .season import History, role_key
+from . import render
+from .season import History
 from .stats import Standing, ranked, standing
-from .view import Record, View, build, covenant, listed, strategy
+from .view import Record, View, build
 
 RESOURCE_MAX_AGE = 86400  # 资源表缓存多久；换赛季后一天内用上新赛季
 BOARD_FILE = data_dir("arknights_garrison") / "board.json"
@@ -777,89 +772,3 @@ async def _show_board(asked: Asked, asker: int) -> None:
     if any(s.owner == asker for s in rows):  # 只给榜上有他的人（没打过、退出了的不给）
         # 无文字兜底：图后附带的下一步，按钮发不出就算了
         await send_buttons("**卫戍榜**", [[("更新我的成绩", "/卫戍榜 更新")]])
-
-
-# ---------------------------------------------------------------- /卫戍统计
-
-STATS_USAGE = "用法：/卫戍统计"
-NOTHING_YET = "还没有记录到{}的对局"
-TOO_FEW = "{}记录到的人还太少，过几天再来看"
-STATS_NOT_DRAWN = "卫戍统计生成失败，请稍后再试"
-STATS_CACHE = 600  # 全服合计缓存多久（秒）：对局只在有人发 /卫 和每天 10:30 统计时增加，算一次要把整个库读一遍
-FALLBACK_USERS = 3  # 发指令的人没绑明日方舟（或他的登录用不了）时，最多再试几个绑定用户的登录取资源表
-_server_cache: tuple[float, str, server.Server] | None = None
-_server_lock = asyncio.Lock()  # 两个人同时没赶上缓存时只读一遍库
-
-
-async def _any_resources(mine: tuple[SkUser, Character] | None, session) -> GarrisonResources:
-    """资源表（名字、图标、当前赛季）：缓存着就用；否则先用发指令的人的登录取，不行再用几个别的绑定用户的
-    （资源表人人一样；停着任务的人不用）。"""
-    if _resources and time.time() - _resources[0] < RESOURCE_MAX_AGE:
-        return _resources[1]
-    failure: Exception = LookupError("nobody has an Arknights role")
-    if mine:
-        try:
-            return await _resources_with(mine[0], session)
-        except Exception as e:
-            failure = e
-    paused = await paused_owners(session)  # 只在要用别人的登录时才查
-    query = select(SkUser).where(SkUser.id.in_(select(Character.account_id).where(Character.app_code == "arknights")))
-    if paused:
-        query = query.where(SkUser.owner_id.not_in(paused))
-    for user in await session.scalars(query.order_by(SkUser.id.desc()).limit(FALLBACK_USERS)):
-        if mine and user.id == mine[0].id:
-            continue
-        try:
-            return await _resources_with(user, session)
-        except Exception as e:
-            failure = e
-    raise failure
-
-
-async def _resources_with(user: SkUser, session) -> GarrisonResources:
-    res = await resources_for(user)
-    await session.commit()  # 途中刷新的 token
-    return res
-
-
-async def _server_totals(activity: str, session) -> server.Server:
-    """全服合计，缓存 STATS_CACHE 秒；读库和合计在另一个线程里做，不卡住机器人。"""
-    global _server_cache
-    async with _server_lock:
-        if _server_cache and _server_cache[1] == activity and time.time() - _server_cache[0] < STATS_CACHE:
-            return _server_cache[2]
-        rows = (await session.execute(select(Character.uid, SkUser.owner_id).join(SkUser, SkUser.id == Character.account_id)
-                                      .where(Character.app_code == "arknights"))).all()
-        owner_of = {role_key(str(uid)): owner for uid, owner in rows}
-        totals = await asyncio.to_thread(lambda: server.summarize(HISTORY.everyone(activity), owner_of))
-        if totals.games:  # 还没有对局时不留：下一局一存进来就该看得到
-            _server_cache = (time.time(), activity, totals)
-        return totals
-
-
-@command("卫戍统计", "mrfz卫戍统计", "方舟卫戍统计", "明日方舟卫戍统计", "卫戍协议统计")
-async def statistics(asked: Asked, asker: MemberId, session: AsyncSession) -> None:
-    """回复一次 /卫戍统计。"""
-    if asked.text:
-        await finish(STATS_USAGE)
-    try:
-        mine = await default_role(session, asker, "arknights")
-        uid = str(mine[1].uid) if mine else None  # 先取出来：取资源表时会提交，之后这两个对象的属性都过期了
-        res = await _any_resources(mine, session)
-        activity = res.current_activity_id
-        totals = await _server_totals(activity, session)
-        if not totals.games:
-            await finish(NOTHING_YET.format(season_title(res)))
-        if totals.players < server.MIN_PLAYERS:
-            await finish(TOO_FEW.format(season_title(res)))
-        own = await asyncio.to_thread(HISTORY.load, activity, uid) if uid else None
-        stats = server.compare(totals, own)
-        bands = {b: strategy(listed(res, "bandInfo", b), b) for b in {x.band for x in [*stats.bands, *stats.mine]}}
-        bonds = {b: covenant(listed(res, "bondInfo", b), b) for b, _ in stats.bonds}
-        page = render.server_page(stats, bands, bonds, season=season_title(res))
-        image = await ef_theme.render_page(page, render.BOARD_WIDTH, scale=render.SCALE, quality=render.QUALITY)
-    except Exception as e:
-        logger.opt(exception=e).warning(f"Arknights stronghold statistics failed: {type(e).__name__}")
-        await finish(STATS_NOT_DRAWN)
-    logger.info(f"Arknights stronghold statistics: {stats.players} players, {stats.games} games, {len(image) // 1024} KB")
-    await answer(image, reply_to=True)
