@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from html import unescape
 from typing import NamedTuple
@@ -26,7 +27,8 @@ from .season import Season, official_bands, summarize
 PREFERENCES = 5  # 常用策略、常用盟约各列几个
 MODES = {"SINGLE": "独立", "MULTI": "联合", "LOCAL": "教学模拟"}
 SERVERS = {"1": "官服", "2": "bilibili服"}
-BADGES = {True: "大师标识", False: "胜利标识"}
+PLATED, PLAIN = "彩标", "普通标"
+PLATED_AT, PLAIN_AT = 6, 3  # 同一个策略完成几次模拟得镀层的、普通的标识
 RATINGS = {"COIN": "资金管理", "KILL": "补救能力", "DAMAGE": "领袖挑战", "BOND": "盟约理解", "CHAR": "人力调度", "EQUIP": "装备活用"}
 NORMAL_TITLES, SPECIAL_TITLES, OTHER_TITLES = "普通称号", "特殊称号", "其他称号"
 BOSS_NAMES = {
@@ -95,6 +97,16 @@ class Strategy:
     badge: str
     games: int
     win_percent: float | None  # 只按记录到的对局算，一局也没记录到时为 None
+
+
+@dataclass(slots=True)
+class Badge:
+    """一个策略的标识。"""
+
+    name: str
+    icon_url: str
+    kind: str  # 彩标、普通标，还没有的是空的
+    left: int  # 再完成几次到下一种，已经是彩标的是 0
 
 
 @dataclass(slots=True)
@@ -179,6 +191,8 @@ class View:
     hidden_kills: int | None
     play_time: str
     strategies: list[Strategy]
+    badges: list[Badge]  # 当前版本的每个策略
+    recorded_all: bool  # 本赛季的对局都记录到了，“再完成几次”是准的
     covenants: list[Covenant]
     titles: dict[str, list[Title]]
     ratings: dict[str, int | None]
@@ -215,6 +229,7 @@ def build(
     version = current.versionInfo if record_index is None else _version(games[record_index - 1], resources)
     later = after_official(data.history.records, career.totalTrophyCnt, current.versionInfo.activityId, now)
     season = summarize(kept, official_bands(career))
+    modes, done = _modes(career, later), _completed(season, career)
     return View(
         nickname=plain(player.name) or plain(uid),
         server_name=plain(SERVERS.get(channel_master_id, server_name)),
@@ -224,12 +239,14 @@ def build(
         trophies=later[-1].trophyAfter if later else career.totalTrophyCnt,
         likes=career.totalBeLikeCnt,
         best=plain(career.mode) or NO_BEST,
-        modes=_modes(career, later),
+        modes=modes,
         scope=SCOPE.format(season.games) if season.games else NO_RECORDS,
         boss_kills=season.boss if season.games else None,
         hidden_kills=season.hidden if season.games else None,
         play_time=_play_time(season.seconds),
-        strategies=_strategies(season, career, resources),
+        strategies=_strategies(season, done, resources),
+        badges=[_badge(strategy(current, band), done[band]) for band in current.bandInfo],
+        recorded_all=season.games >= sum(mode.total for mode in modes),
         covenants=_covenants(season, resources),
         titles=_titles(career, current),
         ratings={label: career.titleTypeCnt.get(key) for key, label in RATINGS.items()},
@@ -290,11 +307,23 @@ def _play_time(seconds: int | None) -> str:
     return f"{hours}时{minutes}分" if hours else f"{minutes}分"
 
 
-def _strategies(season: Season, career: GarrisonCareer, resources: GarrisonResources) -> list[Strategy]:
-    badges = {badge.id: BADGES[badge.masterVictor] for badge in career.bandBadges}
+def _completed(season: Season, career: GarrisonCareer) -> Counter[str]:
+    """每个策略至少完成过几次：记录到的，和官方给的标识说明的，取多的。官方每天刷新一次，记录里有当天刚打的。"""
+    done = Counter({band: wins for band, _, _, wins in season.bands})
+    for badge in career.bandBadges:
+        done[badge.id] = max(done[badge.id], PLATED_AT if badge.masterVictor else PLAIN_AT)
+    return done
+
+
+def _badge(label: Label, done: int) -> Badge:
+    kind = PLATED if done >= PLATED_AT else PLAIN if done >= PLAIN_AT else ""
+    return Badge(*label, kind=kind, left=max((PLATED_AT if kind else PLAIN_AT) - done, 0))
+
+
+def _strategies(season: Season, done: Counter[str], resources: GarrisonResources) -> list[Strategy]:
     return [
-        Strategy(*strategy(listed(resources, "bandInfo", band), band), badge=badges.get(band, ""), games=shown,
-                 win_percent=100 * wins / recorded if recorded else None)
+        Strategy(*(label := strategy(listed(resources, "bandInfo", band), band)), badge=_badge(label, done[band]).kind,
+                 games=shown, win_percent=100 * wins / recorded if recorded else None)
         for band, shown, recorded, wins in season.bands[:PREFERENCES]
     ]
 

@@ -5,8 +5,8 @@
 （season.py，一个 SQLite 库，长期保存），常用策略、常用盟约、Boss 击杀和游戏时长按本赛季记录到的对局算；每天统计卫戍榜后
 删掉不再绑定的角色的记录。官方的奖杯和场次只算到当天 0 点，之后结束的对局由 live.py 补上，/卫 和卫戍榜都是最新的。
 
-/卫 的选项用中文：全部（全部记录）、收藏（收藏的对局）、详情 [第几局]（不带数字时列出各局供点选）。
-查自己时下面跟着这些选项的按钮。
+/卫 的选项用中文：全部（全部记录）、收藏（收藏的对局）、详情 [第几局]（不带数字时列出各局供点选）、标识（哪些策略有彩标）。
+图下面跟着这些选项的按钮；看群友时按钮带编号认人（plugins/command_words.py 的 code_for），和看自己的一样翻页。
 
 /卫戍榜 不分群（与 /zmd欧非榜 相同）：每天 10:30（官方每天 10:00 刷新之后，避开夜间签到）
 用每个成员自己的森空岛登录读取他每个明日方舟角色的战绩，奖杯最多的角色上榜（/卫 仍查默认角色），
@@ -22,8 +22,8 @@ import contextlib
 import json
 import re
 import time
-from collections import Counter, deque
-from collections.abc import AsyncIterator, Iterable
+from collections import Counter
+from collections.abc import Awaitable, Iterable
 from dataclasses import asdict
 from pathlib import Path
 
@@ -32,7 +32,7 @@ from sqlalchemy import select
 from plugins import ef_theme
 from plugins import skland_exits as exits
 from plugins.arknights_roster.tiles import AVATAR_TIMEOUT, _avatar, fill_avatars
-from plugins.command_words import MENTION_NOT_SEEN, glues, typed_mention
+from plugins.command_words import CODE_EXPIRED, MENTION_NOT_SEEN, code_for, glues, member_of, typed_mention
 from plugins.members import MemberId, lists, member_id, members_by_openid, names_here
 from plugins.shared import write_json
 from plugins.skland.api import SklandAPI
@@ -67,7 +67,10 @@ RETRY_PAUSE = 30  # 统计时网络出错的成员，全部读完后隔多少秒
 NETWORK = "网络请求失败"  # 战绩或刷新凭证的请求超时、连不上：最后再读一遍
 DETAIL = re.compile(r"^(?:详情|第)\s*(\d+)?\s*局?$")
 PAGE = re.compile(r"^第\s*(\d+)\s*页$")
-USAGE = "用法：/卫 [@用户]，后面可加 全部（翻页：第2页）、收藏、第几局（如 /卫 3），看别的角色加 角色序号（如 /卫 角色2）"
+CODE = re.compile(r"#(\d{4})")  # 看群友时按钮带的编号
+CODES = "garrison"  # 编号是哪几条指令共用的
+BADGE_WORDS = ("标识", "彩标", "策略标识")
+USAGE = "用法：/卫，后面可加 全部（翻页：第2页）、收藏、标识、第几局（如 /卫 3）；看群友的在最后 @ 他，看别的角色加 角色序号（如 /卫 角色2）"
 NO_GAMES = "还没有{}的记录"
 OTHER_NO_GAMES = "对方" + NO_GAMES
 NEVER_PLAYED = "这个角色还没有{}的对局记录"
@@ -129,7 +132,7 @@ async def view_of(user: SkUser, character: Character, **choice) -> View:
 
 
 def parse_choice(text: str) -> dict | str | None:
-    """/卫 后面的中文选项 -> {"show_all"/"page"/"favored"/"record_index"/"role"}（单独一个数字也是第几局；"角色2"
+    """/卫 后面的中文选项 -> {"show_all"/"page"/"favored"/"badges"/"record_index"/"role"/"code"}（单独一个数字也是第几局；"角色2"
     在认指令之前已经换成 "-r 2"）；"详情" 不带数字时为 "menu"；认不出时为 None。"""
     words = text.split()
     choice: dict = {}
@@ -147,6 +150,10 @@ def parse_choice(text: str) -> dict | str | None:
             choice.update(show_all=True, page=int(page.group(1)))
         elif word == "收藏":
             choice["favored"] = True
+        elif word in BADGE_WORDS:
+            choice["badges"] = True
+        elif code := CODE.fullmatch(word):
+            choice["code"] = code[1]
         elif match := DETAIL.match(word):
             number = match.group(1) or following
             if number is None:
@@ -166,14 +173,15 @@ def parse_choice(text: str) -> dict | str | None:
 
 # ---------------------------------------------------------------- /卫
 
-GLUED = ("全部", "收藏", "详情", "第", "角色", "-r")  # 可以紧挨着指令名写的选项；"/卫生" 之类不算
+GLUED = ("全部", "收藏", "详情", "第", "角色", "-r", *BADGE_WORDS)  # 可以紧挨着指令名写的选项；"/卫生" 之类不算
 
 
 def _buttons(*, favored: bool, role: str = "") -> list[tuple[str, str]]:
-    """查自己时图下面的按钮：全部 / 收藏 / 单局详情（role：" 角色2" 这样的后缀）。"""
+    """图下面的按钮：全部 / 收藏 / 单局详情 / 策略标识。role 跟在 /卫 后面：" 角色2"，看群友时是编号 " #1234"。"""
     base = f"/卫{role}"
     prefix = f"{base} 收藏" if favored else base
-    return [("全部记录", f"{prefix} 全部"), ("最近的对局", base) if favored else ("收藏的对局", f"{base} 收藏"), ("单局详情", f"{prefix} 详情")]
+    return [("全部记录", f"{prefix} 全部"), ("最近的对局", base) if favored else ("收藏的对局", f"{base} 收藏"), ("单局详情", f"{prefix} 详情"),
+            ("策略标识", f"{base} 标识")]
 
 
 def _page_buttons(number: int, total: int, *, favored: bool, role: str = "") -> list[list[tuple[str, str]]]:
@@ -190,13 +198,11 @@ def _page_of(view: View, page: int) -> list[Record]:
     return view.records((page - 1) * render.PAGE_RECORDS, page * render.PAGE_RECORDS)
 
 
-def _detail_menu(view: View, page: int, *, role: str = "", other: bool = False) -> tuple[str, Rows, str]:
+def _detail_menu(view: View, page: int, *, role: str = "") -> tuple[str, Rows, str]:
     """「单局详情」的下一级：和全部记录同样分页。按钮是每局的编号和策略，最后一行翻页；
     叠了层的盟约放不进按钮，写在上方的文字里，一局一行（行首不能是 #，QQ 会当成标题）。
     返回 (文字, 按钮, 按钮发不出时的文字菜单：同样的各局，不用 markdown，末尾写明怎么选、怎么翻页)；
-    没有对局时按钮为空，文字是一句说明。
-    other：列的是群友的对局。按钮点了是以点的人自己的名义发指令，带不上被看的人，所以不给按钮，
-    文字菜单里写明要 @ 对方。"""
+    没有对局时按钮为空，文字是一句说明。"""
     total = _page_total(view)
     page = min(max(page, 1), total)
     prefix = f"/卫{role}" + (" 收藏" if view.favored else "")
@@ -213,20 +219,18 @@ def _detail_menu(view: View, page: int, *, role: str = "", other: bool = False) 
     turns = [("上一页", f"{prefix} 详情 第{page - 1}页")] if page > 1 else []
     turns += [("下一页", f"{prefix} 详情 第{page + 1}页")] if page < total else []
     how = f"发送 {prefix} 加编号查看，例如 {prefix} {games[0].index}" + ("；" + "，".join(f"{label} {command}" for label, command in turns) if turns else "")
-    if other:
-        mention = f"{prefix} @对方"
-        how = f"看其中一局请 @ 对方并加上编号，例如 {mention} {games[0].index}" + (
-            "；" + "，".join(f"{label} {command.replace(prefix, mention, 1)}" for label, command in turns) if turns else "")
     text = "\n".join([head] + [f"{number} **{name}**：{bonds}" for number, name, bonds in lines])
     words = "\n".join([head] + [f"{number} {name}：{bonds}" for number, name, bonds in lines] + [how])
-    return text, [] if other else rows_of(buttons, 2) + ([turns] if turns else []), words
+    return text, rows_of(buttons, 2) + ([turns] if turns else []), words
 
 
 def _next_steps(
-    *, favored: bool, role: str, show_all: bool, page: int | None = None, total: int = 1,
+    *, favored: bool, role: str, show_all: bool, page: int | None = None, total: int = 1, badges: bool = False,
 ) -> tuple[str, Rows]:
-    """查自己时图后的下一步：(标题, 按钮)。概览后是全部 / 收藏 / 单局详情；全部记录的一页（page）后是其他各页、
-    这一页的单局详情、返回概览。"""
+    """图后的下一步：(标题, 按钮)。概览后是全部 / 收藏 / 单局详情 / 策略标识；全部记录的一页（page）后是其他各页、
+    这一页的单局详情、返回概览；策略标识后是返回概览。"""
+    if badges:
+        return "还可以查看", rows_fit([("返回概览", f"/卫{role}")])
     if not show_all:
         return "还可以查看", rows_fit(_buttons(favored=favored, role=role))
     prefix = f"/卫{role}" + (" 收藏" if favored else "")
@@ -249,71 +253,36 @@ async def _avatars(records: Iterable[Record]) -> dict[str, str]:
     return avatars
 
 
-async def _overview(view: View) -> AsyncIterator[str]:
+async def _page(view: View, number: int | None, page: int | None, total: int, badges: bool) -> str:
+    """要画的那一张：策略标识，第 number 局，全部记录的第 page 页，都没写是概览。"""
+    if badges:
+        return render.badges_page(view)
+    if number is not None:
+        [record] = view.records(number - 1, number)
+        return render.detail(view, record, await _avatars([record]))
+    if page is not None:
+        records = _page_of(view, page)
+        return render.records_page(view, records, await _avatars(records), page=page, page_total=total, now=time.time())
     records = view.records(0, render.SUMMARY_RECORDS)
-    yield render.summary(view, records, await _avatars(records))
+    return render.summary(view, records, await _avatars(records))
 
 
-async def _detail(view: View, number: int) -> AsyncIterator[str]:
-    [record] = view.records(number - 1, number)
-    yield render.detail(view, record, await _avatars([record]))
-
-
-async def _list(view: View, pages: Iterable[int], total: int) -> AsyncIterator[str]:
-    """全部记录的这几页。"""
-    chosen = {page: _page_of(view, page) for page in pages}
-    avatars = await _avatars(record for records in chosen.values() for record in records)
-    now = time.time()  # 发送跨分钟时各页仍用同一个生成时间。
-    for page, records in chosen.items():
-        yield render.records_page(view, records, avatars, page=page, page_total=total, now=now)
-
-
-async def _drawn(pages: AsyncIterator[str]) -> AsyncIterator[bytes]:
-    """按次序给出画好的图，最多同时画两页。画不出来时说一句，指令到此为止。"""
-    drawing: deque[asyncio.Task[bytes]] = deque()
+async def _drawn(page: Awaitable[str]) -> bytes:
+    """画好的图。画不出来时说一句，指令到此为止。"""
     try:
-        async for page in pages:
-            drawing.append(asyncio.create_task(
-                ef_theme.render_page(page, render.WIDTH, scale=render.SCALE, quality=render.QUALITY)
-            ))
-            if len(drawing) == 2:
-                yield await drawing.popleft()
-        while drawing:
-            yield await drawing.popleft()
+        return await ef_theme.render_page(await page, render.WIDTH, scale=render.SCALE, quality=render.QUALITY)
     except Exception as e:
         logger.opt(exception=e).warning(f"Arknights stronghold card failed: {type(e).__name__}")
         await finish(NOT_DRAWN)
-    finally:
-        for task in drawing:
-            task.cancel()
-        await asyncio.gather(*drawing, return_exceptions=True)
-
-
-async def _send_pictures(pages: AsyncIterator[str], about_other: bool) -> None:
-    """第一张图 @ 本人或引用指令。"""
-    count, size, lost = 0, 0, None
-    async with contextlib.aclosing(_drawn(pages)) as pictures:  # 发不出去时，还在画的那一页不画了
-        async for picture in pictures:
-            try:
-                await answer(picture, at_sender=not count and not about_other, reply_to=not count and about_other)
-            except NotSent as e:
-                if not e.unclear:
-                    raise
-                lost = e  # 没等到回答：这一页多半到了，后面几页照样发
-            count += 1
-            size += len(picture)
-    if lost is not None:
-        raise lost
-    logger.info(f"Arknights stronghold: {count} pictures, {size // 1024} KB")
 
 
 async def _offer_games(view: View, page: int, role: str, about_other: bool) -> None:
     """列出各局供点选。"""
-    text, rows, words = _detail_menu(view, page, role=role, other=about_other)
+    text, rows, words = _detail_menu(view, page, role=role)
     if rows:
         await send_buttons(text, rows, fallback=words)
-    else:  # 没有可选的对局，或者列的是群友的：只是一段文字，不是菜单
-        await answer(words if about_other else text, at_sender=not about_other, reply_to=about_other)
+    else:  # 没有可选的对局
+        await answer(text, at_sender=not about_other, reply_to=about_other)
 
 
 async def _asked_view(session: AsyncSession, user: SkUser, character: Character, own: bool, **choice) -> View:
@@ -345,34 +314,38 @@ async def show_games(asked: Asked, asker: MemberId, session: AsyncSession) -> No
     choice = parse_choice(asked.text)
     if choice is None:
         await finish(USAGE)
-    person = asked.mentions[0].id if asked.mentions else asked.sender.id
-    about_other, role_index = person != asked.sender.id, choice.pop("role", None)
+    person, role_index, code = asked.sender.id, choice.pop("role", None), choice.pop("code", None)
+    if asked.mentions:
+        person = asked.mentions[0].id
+    elif code is not None:  # 点的是看群友时的按钮
+        if (seen := member_of(CODES, code)) is None:
+            await finish(CODE_EXPIRED, at_sender=True)
+        person, role_index = seen[0], seen[1] if role_index is None else role_index
+    about_other = person != asked.sender.id
     selected = await check_user_character(
         await member_id(person) if about_other else asker, asker, session, app_code="arknights", role_index=role_index)
     if selected is None:  # 未绑定或没有默认角色：原因已经发出
         return
     menu, show_all, page = choice.pop("menu", False), choice.pop("show_all", False), choice.pop("page", None)
-    role = f" 角色{role_index}" if role_index is not None else ""
+    badges = choice.pop("badges", False)
+    if about_other:
+        role = f" #{code_for(CODES, person, role_index)}"
+    else:
+        role = f" 角色{role_index}" if role_index is not None else ""
     view = await _asked_view(session, *selected, not about_other, **choice)
     if not view.games and not view.total:
         await finish((OTHER_NO_GAMES if about_other else NO_GAMES).format(season_title()), at_sender=not about_other)
     if menu:
         await _offer_games(view, page or 1, role, about_other)
         return
-    number, total, shown = choice.get("record_index"), _page_total(view), None
-    if number is not None:
-        pages = _detail(view, number)
-    elif show_all:
-        if page is not None or not about_other:
-            shown = min(max(page or 1, 1), total)
-        pages = _list(view, [shown] if shown else range(1, total + 1), total)
-    else:
-        pages = _overview(view)
-    await _send_pictures(pages, about_other)
-    if not about_other and number is None:  # 看别人的、单局详情不给下一步
-        title, rows = _next_steps(favored=view.favored, role=role, show_all=show_all, page=shown, total=total)
+    number, total = choice.get("record_index"), _page_total(view)
+    shown = min(max(page or 1, 1), total) if show_all else None
+    picture = await _drawn(_page(view, number, shown, total, badges))
+    await answer(picture, at_sender=not about_other, reply_to=about_other)
+    logger.info(f"Arknights stronghold: a picture, {len(picture) // 1024} KB")
+    if number is None or badges:  # 单局详情后面没有下一步
         # 无文字兜底：图后附带的下一步，按钮发不出就算了
-        await send_buttons(title, rows)
+        await send_buttons(*_next_steps(favored=view.favored, role=role, show_all=show_all, page=shown, total=total, badges=badges))
 
 
 # ---------------------------------------------------------------- /卫戍榜

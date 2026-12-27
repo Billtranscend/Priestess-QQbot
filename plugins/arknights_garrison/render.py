@@ -15,7 +15,7 @@ from pathlib import Path
 from plugins import ark_theme
 
 from .stats import Standing
-from .view import NO_RECORDS, Operator, Record, Title, View
+from .view import NO_RECORDS, PLAIN, PLAIN_AT, PLATED, PLATED_AT, Badge, Operator, Record, Title, View
 
 ICONS = Path(__file__).with_name("icons")
 TIER_ICONS = {tier: (ICONS / f"chess_level_icon_{tier}.png").as_uri() for tier in range(1, 7)}
@@ -24,6 +24,9 @@ WIDTH = 1080
 BOARD_WIDTH = 900
 SCALE, QUALITY = 1.5, 80  # 全部图：1.25x q65 的小字发虚；2x 只有放大才看得出差别，图却大一倍
 NAMELESS = "未命名"
+SOURCES = "数据来源 森空岛 · 奖杯和场次算到最新一局，其余官方数据每天 10:00 刷新"
+BADGE_RULE = f"数据来源 森空岛 · 同一个策略完成 {PLAIN_AT} 次模拟得普通标，完成 {PLATED_AT} 次变彩标"
+AT_MOST = " · 有些对局我没读到，实际要打的可能更少"
 SUMMARY_RECORDS = 4  # 第一张图上的最近对局数
 PAGE_RECORDS = 6  # 全部记录每张图的对局数
 
@@ -128,6 +131,24 @@ img { display: block; object-fit: contain; }
 .dop .ln { margin-top: 3px; font-size: 12px; color: var(--ak-sub); line-height: 1.5; }
 .dop .ln b { color: var(--ak-yellow); font-weight: 700; margin-right: 4px; }
 .ev { padding: 0 14px 12px; font-size: 13px; color: var(--ak-sub); }
+
+.meter { display: flex; height: 8px; margin-top: 16px; background: var(--ak-line); }
+.meter .foil { background: linear-gradient(90deg, #ff9ecb, #ffd97a, #b8f7a3, #7fe9ff, #a9a4ff); } .meter .plain { background: #c3cad4; }
+.ak-sec > h3 .n { font-family: var(--ak-num); color: var(--ak-yellow); }
+.badges { display: grid; grid-template-columns: repeat(10, 1fr); gap: 8px; padding: 12px 14px 14px; }
+.badge { padding: 9px 2px 8px; text-align: center; background: var(--ak-panel-2); border: 1px solid var(--ak-line); }
+.badge .ic { width: 62px; height: 62px; margin: 0 auto; padding: 3px; background: var(--ak-line-2);
+  clip-path: polygon(25%% 0, 75%% 0, 100%% 25%%, 100%% 75%%, 75%% 100%%, 25%% 100%%, 0 75%%, 0 25%%); }
+.badge .ic div { width: 56px; height: 56px; background: #111; clip-path: inherit; }
+.badge .ic img, .badge .ic .ph { width: 56px; height: 56px; }
+.badge.foil .ic { background: conic-gradient(from 210deg, #ff9ecb, #ffd97a, #b8f7a3, #7fe9ff, #a9a4ff, #ff9ecb); }
+.badge.plain .ic { background: linear-gradient(145deg, #e8ecf2, #8d95a3 45%%, #dfe4eb); }
+.badge.none .ic img { filter: grayscale(1) brightness(.6); }
+.badge .nm { margin-top: 6px; font-size: 14px; font-weight: 900; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.badge.none .nm { color: var(--ak-sub); }
+.badge .ct { margin-top: 2px; font-size: 12px; color: var(--ak-sub); white-space: nowrap; }
+.badge .ct b { font-family: var(--ak-num); font-size: 15px; color: var(--ak-yellow); margin: 0 2px; }
+.badge.none .ct.far, .badge.none .ct.far b { color: var(--ak-faint); }
 .pageno { margin-left: auto; font-family: var(--ak-num); font-size: 14px; letter-spacing: 2px; color: var(--ak-faint); }
 """ % WIDTH
 
@@ -306,11 +327,11 @@ def _record(r: Record, avatars: dict[str, str], *, detail: bool = False) -> str:
     return f'<div class="rec">{head}{body}<div class="chips">{chips}</div>{events}</div>'
 
 
-def _page(body: str, now: float | None = None) -> str:
+def _page(body: str, now: float | None = None, note: str = SOURCES) -> str:
     now = now or time.time()
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{CSS}</style></head><body class="ak">{body}'
-        + ark_theme.foot(f'数据来源 森空岛 · 奖杯和场次算到最新一局，其余官方数据每天 10:00 刷新<br>生成时间 {time.strftime("%Y-%m-%d %H:%M", time.localtime(now))}')
+        + ark_theme.foot(f'{note}<br>生成时间 {time.strftime("%Y-%m-%d %H:%M", time.localtime(now))}')
         + "</body></html>"
     )
 
@@ -346,6 +367,32 @@ def detail(view: View, record: Record, avatars: dict[str, str]) -> str:
         _head(view, "Record Detail")
         + f'<div class="ak-sec"><h3>单局详情</h3><div style="padding:12px 14px 14px">{body}</div></div>'
     )
+
+
+def badges_page(view: View) -> str:
+    """每个策略的标识：彩标、普通标、还没有的各一块，里面离下一种近的在前。"""
+    most = "" if view.recorded_all else "最多"
+
+    def one(badge: Badge, look: str) -> str:
+        far = " far" if badge.left == PLAIN_AT else ""
+        left = f'<div class="ct{far}">{most}再<b>{badge.left}</b>次</div>' if badge.left else ""
+        return f'<div class="badge {look}"><div class="ic"><div>{_img(badge.icon_url)}</div></div><div class="nm">{escape(badge.name)}</div>{left}</div>'
+
+    def group(title: str, kind: str, look: str, note: str) -> str:
+        some = sorted((badge for badge in view.badges if badge.kind == kind), key=lambda badge: badge.left)
+        cells = "".join(one(badge, look) for badge in some)
+        return (f'<div class="ak-sec"><h3>{title}<span class="n">{len(some)}</span><small class="cjk">{note}</small></h3>'
+                f'<div class="badges">{cells}</div></div>') if some else ""
+
+    total = len(view.badges)
+    meter = "".join(
+        f'<div class="{look}" style="width:{100 * sum(badge.kind == kind for badge in view.badges) / (total or 1):.2f}%"></div>'
+        for kind, look in ((PLATED, "foil"), (PLAIN, "plain")))
+    return _page(
+        _head(view, "策略标识") + f'<div class="meter">{meter}</div>'
+        + group(PLATED, PLATED, "foil", f"一共 {total} 个策略") + group(PLAIN, PLAIN, "plain", f"再完成几次变{PLATED}")
+        + group("还没有标", "", "none", f"再完成几次得{PLAIN}"),
+        note=BADGE_RULE + ("" if view.recorded_all else AT_MOST))
 
 
 # ---------------------------------------------------------------- 卫戍榜
