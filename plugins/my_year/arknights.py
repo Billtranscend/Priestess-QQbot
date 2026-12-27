@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from urllib.parse import quote
 
 from plugins.ark_tables import OperatorCatalog
@@ -22,6 +23,7 @@ from .story import (
 # 官方的立绘有的一张十几兆，请它缩小了再给
 ART = "https://web.hycdn.cn/arknights/game/assets/char_skin/illustration/{}.png?x-oss-process=image/resize,h_1000/format,webp"
 MOST_CLOTHES, FEWEST_CLOTHES = 8, 4  # 一排八套；太少的不画，上面写着几套
+SKIN_OF = re.compile("[@#]")  # 时装的编号，这前面是干员的
 WORTH_SAYING = 1000  # 折合理智不到这么多的不写
 THEME = "rogue_6", "黑流树海"  # 集成战略这一年开的主题，通关次数都是这一年的
 HOUR = 3600
@@ -32,12 +34,13 @@ def _newcomer(card: OperatorCard) -> Newcomer:
     return Newcomer(card.entry.name, card.entry.rarity + 1, _avatar(held.charId, held.skinId), held.gainTime)
 
 
-def _clothes(card: YearCard, bought: list[Skin]) -> tuple[Cloth, ...]:
+def _clothes(card: YearCard, bought: list[Skin], catalog: OperatorCatalog) -> tuple[Cloth, ...]:
     """这一年的时装：现在穿着的在前，再是新到手的。还没收到图的不画。"""
     worn = {one.skinId for one in card.chars}
     names = {skin_id: info.name for skin_id, info in card.skinInfoMap.items()}
-    found = [Cloth(picture, names.get(skin.id, ""))
-             for skin in sorted(bought, key=lambda skin: (skin.id in worn, skin.ts), reverse=True) if (picture := skin_picture(skin.id))]
+    owners = {one.char_id: one.name for one in catalog.entries}
+    found = [Cloth(picture, names.get(skin.id, ""), owners.get(SKIN_OF.split(skin.id)[0], ""), written(day_of(skin.ts)))
+             for skin in sorted(bought, key=lambda skin: (skin.id in worn, skin.ts, skin.id), reverse=True) if (picture := skin_picture(skin.id))]
     return tuple(found[:MOST_CLOTHES]) if len(found) >= FEWEST_CLOTHES else ()
 
 
@@ -90,8 +93,8 @@ def story_of(card: YearCard, catalog: OperatorCatalog, records: list[Pull], garr
     newcomers = by_arrival(_newcomer(one.card) for one in people.values())
     bought = [skin for skin in card.skins if this_year(skin.ts)]
     spent = sum(sum(one.worth.spent) for one in trained if one.worth)
-    began, clothes = day_of(status.registerTs), _clothes(card, bought)
-    panels = pulls.arknights(records, lambda char_id, _: _avatar(char_id)), _battles(card, garrison)
+    began, clothes = day_of(status.registerTs), _clothes(card, bought, catalog)
+    panels = pulls.arknights(records, lambda char_id, _: _avatar(char_id), began), _battles(card, garrison)
     return Story(
         name=status.name, uid=status.uid,
         said=(

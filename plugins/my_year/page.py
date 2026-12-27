@@ -13,7 +13,7 @@ from types import ModuleType
 from plugins import ark_theme, ef_theme
 from plugins.endfield_roster.page import RARITY_COLOR as EF_RARITY
 
-from .story import YEAR, Figure, Moment, Newcomer, Panel, Story
+from .story import YEAR, Cloth, Figure, Moment, Newcomer, Panel, Story
 
 WIDTH = 1000
 QUALITY = 80  # 立绘的渐变再低就起块
@@ -21,6 +21,7 @@ SHOWN = 78  # 按月排的最多画几位，再多就从星级低的开始不画
 PER_LINE = 13  # 一行几格
 LONG_NAME = 22
 SHORT_NAME = 7  # 进度条的名字都不超过这么长时，一行排三条
+FEW_CLOTHES = 4  # 时装不超过这么多套时一格太宽，图铺满就只剩半张脸：图照原来的宽，旁边写字；多一套的高一点，不让字压到脸
 WHEN = "谁在哪个月来的"
 WARDROBE = "新时装"
 MORE = "还有 {} 套"
@@ -97,17 +98,22 @@ h3 small { margin-left: auto; font-weight: 400; }
 .clothes img { width: 100%%; height: 100%%; object-fit: cover; object-position: top; }
 .clothes b { position: absolute; left: 0; right: 0; bottom: 0; padding: 20px 2px 5px; text-align: center; font-size: 15px; line-height: 18px; font-weight: 400; color: #fff;
   background: linear-gradient(transparent, rgba(8,8,10,.88) 55%%); }
+.clothes.tall div { height: 246px; }
+.clothes.few div { display: flex; align-items: center; gap: 12px; }
+.clothes.few img { flex: none; width: 112px; }
+.clothes.few p { font-size: 17px; line-height: 25px; color: var(--sub); }
+.clothes.few strong { display: block; margin-bottom: 5px; font-size: 20px; line-height: 26px; color: var(--ink); }
 .moments { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 12px; margin-top: 16px; }
 .moments > div { display: flex; align-items: center; gap: 12px; padding: 13px; background: var(--panel); border: 1px solid var(--line); }
 .moments .h { width: 88px; height: 88px; }
-.panel .moments { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px 10px; }
-.panel .moments > div { gap: 10px; padding: 0; border: 0; }
-.panel .moments .h { width: 66px; height: 66px; }
+.panel .moments { grid-auto-flow: row; grid-template-columns: minmax(calc(50%% - 4px), max-content) minmax(0, 1fr); gap: 13px 8px; }
+.panel .moments > div { gap: 8px; padding: 0; border: 0; }
+.panel .moments .h { width: 60px; height: 60px; }
 .panel .moments small { font-size: 16px; }
 .moments b { display: block; margin: 1px 0 3px; font-size: 26px; line-height: 32px; font-weight: 900; color: var(--ink); }
 .moments p { font-size: 17px; line-height: 23px; color: var(--sub); white-space: nowrap; }
 .panel .moments b { margin: 0; font-size: 21px; line-height: 27px; }
-.panel .moments p { font-size: 16px; line-height: 21px; }
+.panel .moments p { font-size: 15px; line-height: 21px; }
 """ % {"width": WIDTH, "line": PER_LINE}
 
 
@@ -174,12 +180,17 @@ def _panel(panel: Panel, look: Look) -> str:
     return f'<div class="panel">{"".join(parts)}</div>'
 
 
+def _beside(one: Cloth) -> str:
+    return f"<p><strong>{escape(one.name)}</strong>{escape(one.who)}<br>{one.when}</p>"
+
+
 def _wardrobe(story: Story) -> str:
     if not story.clothes:
         return ""
     more = f"<small>{MORE.format(story.more_clothes)}</small>" if story.more_clothes else ""
-    pictures = "".join(f'<div><img src="{escape(one.picture)}"><b>{escape(one.name)}</b></div>' for one in story.clothes)
-    return f'<h3>{WARDROBE}{more}</h3><div class="clothes">{pictures}</div>'
+    few, tall = (len(story.clothes) <= FEW_CLOTHES + more for more in (0, 1))
+    pictures = "".join(f'<div><img src="{escape(one.picture)}">{_beside(one) if few else f"<b>{escape(one.name)}</b>"}</div>' for one in story.clothes)
+    return f'<h3>{WARDROBE}{more}</h3><div class="clothes{" few" if few else " tall" if tall else ""}">{pictures}</div>'
 
 
 def page_html(story: Story, game: str) -> str:

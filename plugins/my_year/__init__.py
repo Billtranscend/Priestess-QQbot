@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 
 from plugins import ef_theme, members_file
 from plugins.ark_tables import gacha_table_data
-from plugins.arknights_garrison import HISTORY
+from plugins.arknights_garrison import HISTORY, official_games
 from plugins.arknights_roster import load_card as load_ark_card
 from plugins.arknights_roster.tiles import AVATAR_TIMEOUT, fill_avatars
 from plugins.command_words import MENTION_NOT_SEEN, ROLE_OPTION, glues, typed_mention
@@ -37,7 +38,7 @@ from priestess.qq.outbox import NotSent
 
 from . import arknights, endfield
 from .page import QUALITY, WIDTH, page_html
-from .story import END, START, YEAR, Story, this_year
+from .story import END, FAR, START, YEAR, Story, this_year
 
 FAILED = "这张图没有画成，请稍后再试"
 NOBODY_NEW = f"这个{{}}角色 {YEAR} 年没有来过新干员，画不出这张图"
@@ -45,6 +46,7 @@ NOT_UNDERSTOOD = "直接发 /{} 就行，也可以 @ 一位群友看他的"
 OF_OTHERS = f"看群友的，发 /zmd{YEAR} 或者 /mrfz{YEAR} 再 @ 他"
 TITLE = f"**我的{YEAR}** 看哪一款？"
 WHICH = f"看哪一款的{YEAR}？"
+NEARLY_ALL = 0.97  # 对局记到了这么多，时长才说得准
 CHOICES = (("明日方舟：终末地", f"/zmd{YEAR}"), ("明日方舟", f"/mrfz{YEAR}"))
 
 
@@ -59,14 +61,21 @@ async def _endfield(session: AsyncSession, user: SkUser, role: Character, owner:
     return endfield.story_of(card, pulls, clears, count)
 
 
-async def _arknights(session: AsyncSession, user: SkUser, role: Character, own: bool) -> Story | None:
+def _garrison(owner: int, name: str, uid: str) -> tuple[int, int]:
+    """卫戍协议这一年打了几局、一共几秒。森空岛只给最近一百局，记下来的常常不全：局数照官方的，差得多时不说时长。"""
+    games, seconds = HISTORY.played(uid, START, END)
+    official = official_games(owner, name) - HISTORY.played(uid, END, FAR)[0]  # 官方的一直往下加，过了年的减掉
+    return max(games, official), seconds if games >= official * NEARLY_ALL else 0
+
+
+async def _arknights(session: AsyncSession, user: SkUser, role: Character, owner: int, own: bool) -> Story | None:
     pulls = await read_pulls(role.id, session)
     card = await load_ark_card(session, user, role, own, ark_year.YearCard)
     with contextlib.suppress(Exception):  # 缺的头像不画，照常出图
         await asyncio.wait_for(fill_avatars({one.charId for one in card.chars if this_year(one.gainTime)}), AVATAR_TIMEOUT)
     catalog = gacha_table_data.operator_catalog
     return arknights.story_of(
-        card, catalog if catalog.entries else gacha_table_data.load_operator_catalog(), pulls, HISTORY.played(role.uid, START, END))
+        card, catalog if catalog.entries else gacha_table_data.load_operator_catalog(), pulls, _garrison(owner, card.status.name, role.uid))
 
 
 async def _show(owner: int, session: AsyncSession, game: str, person: str | None, role: int | None) -> None:
@@ -75,11 +84,15 @@ async def _show(owner: int, session: AsyncSession, game: str, person: str | None
     selected = await check_user_character(target, owner, session, app_code=game, role_index=role)
     if selected is None:  # 原因已经发出
         return
+    asked = time.monotonic()
     try:
-        story = await (_endfield(session, *selected, target, own) if game == "endfield" else _arknights(session, *selected, own))
+        story = await (_endfield(session, *selected, target, own) if game == "endfield" else _arknights(session, *selected, target, own))
         if story is None:
+            logger.info(f"My year: {game}, nobody new")
             await finish(NOBODY_NEW.format(SHORT_NAMES[game]), at_sender=own, reply_to=not own)
+        read = time.monotonic()
         image = await ef_theme.render_page(page_html(story, game), WIDTH, height=1, quality=QUALITY)
+        logger.info(f"My year: {game}, read {read - asked:.1f} s, drawn {time.monotonic() - read:.1f} s, {len(image) // 1024} KB")
         await answer(image, at_sender=own, reply_to=not own)
     except RequestException as e:  # 干员资料还没准备好
         await finish(str(e), at_sender=True)

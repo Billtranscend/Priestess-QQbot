@@ -38,6 +38,12 @@ def _company(newcomers: tuple[Newcomer, ...], missing: int | None) -> str:
     return f"来了 {count} 位干员" + (f"，六星 {six} 位" if six else "")
 
 
+def _best(trained: list[Training], times: dict[str, int]) -> Training:
+    """练得最好的一位。好几位练得一样好是常事：比谁在高难关卡里上场多，再比谁先来。名片里的先后会变，不能照它。"""
+    return min(trained, key=lambda one: (
+        *(-part for part in one.grade), -times.get(one.char.charData.id, 0), one.char.ownTs, one.char.charData.name))
+
+
 def _played(clears: dict[str, dict]) -> list[tuple[str, int]]:
     """谁在几关里上过场，多的在前；一关打了几个难度只算一次。clears 是存着的通关记录："关卡|难度" → 用时和阵容。"""
     played = {(key.partition("|")[0], one.get("id") or "") for key, clear in clears.items() for one in clear.get("team") or []}
@@ -75,14 +81,15 @@ def story_of(card: YearCard, records: list[Pull], clears: dict[str, dict], missi
     faces = {one.char.charData.id: _newcomer(one) for one in trained}
     newcomers = by_arrival(faces.values())
     others = tuple(one for one in newcomers if one.name != PLAYER) or newcomers
-    best = next((one for one in trained if (who := faces[one.char.charData.id]).stars == 6 and who in others), trained[0])
-    most = [(faces[operator], count) for operator, count in _played(clears) if operator in faces]  # 高难关卡里上场最多的作封面
+    played = _played(clears)
+    best = _best([one for one in trained if (who := faces[one.char.charData.id]).stars == 6 and who in others] or trained, dict(played))
+    most = [(faces[operator], count) for operator, count in played if operator in faces]  # 高难关卡里上场最多的作封面
     began, cover = day_of(int(card.base.createTime)), most[0][0] if most else faces[best.char.charData.id]
     art = next(one.charData.illustrationUrl for one in card.chars if one.charData.name == cover.name)
     chests = [level.trchestCount for domain in card.domain for level in domain.levels]
     found, total = sum(one.count for one in chests), sum(one.total for one in chests)
     by_name = {one.name: one.avatar for one in newcomers}
-    panels = pulls.endfield(records, lambda _, name: by_name.get(name, "")), _stages(card, clears, most)
+    panels = pulls.endfield(records, lambda _, name: by_name.get(name, ""), began), _stages(card, clears, most)
     return Story(
         name=card.base.name, uid=card.base.roleId,
         said=(

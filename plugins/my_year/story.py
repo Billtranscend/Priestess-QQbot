@@ -16,6 +16,7 @@ YEAR = 2026  # 每年十二月换一次，指令的名字跟着变
 CN = timezone(timedelta(hours=8))
 LAST_DAY = date(YEAR, 12, 31)
 START, END = (int(datetime(year, 1, 1, tzinfo=CN).timestamp()) for year in (YEAR, YEAR + 1))
+FAR = 1 << 40  # 比什么时候都晚
 FIGURES = 4  # 一行放得下几个数
 STAR_WORDS = "一二三四五六"
 
@@ -71,6 +72,8 @@ class Moment:
 class Cloth:
     picture: str
     name: str
+    who: str  # 是谁的
+    when: str  # 哪天到手的
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,8 +117,8 @@ def sanity(label: str, spent: float) -> Figure:
 
 
 def by_arrival(newcomers: Iterable[Newcomer]) -> tuple[Newcomer, ...]:
-    """先来的在前。同一次十连里来的，星级高的算后来，说起最近来的是谁时就说他。"""
-    return tuple(sorted(newcomers, key=lambda one: (one.joined, one.stars)))
+    """先来的在前。同一次十连里来的，星级高的算后来，说起最近来的是谁时就说他；星级也一样的照名字排，每次看都是同一位。"""
+    return tuple(sorted(newcomers, key=lambda one: (one.joined, one.stars, one.name)))
 
 
 def first_of(newcomers: Iterable[Newcomer]) -> Newcomer:

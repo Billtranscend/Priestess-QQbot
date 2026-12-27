@@ -66,6 +66,11 @@ class Training:
         return sum(astuple(self.parts)) / len(fields(self.parts))
 
     @property
+    def grade(self) -> tuple[float, int, int]:
+        """比谁练得好；一样好的看锻满了几件装备。"""
+        return self.total, self.refined, self.char.level
+
+    @property
     def body(self) -> bool:
         """本体练满了。"""
         return min(self.parts.level, self.parts.skills, self.parts.mastery, self.parts.talents) >= 1
@@ -169,14 +174,14 @@ def _train(char: TrainedOperator, own: frozenset[str], costs: dict | None, ids: 
 
 
 def rank(chars: Iterable[TrainedOperator]) -> list[Training]:
-    """练得好的在前，一样好的看锻满了几件装备。"""
+    """练得好的在前。"""
     index = wiki._index() or {}
     own, costs = _own_attributes(index), index.get("training_costs") or {}
     if "etching" not in costs:  # 资料库还没照新写法重建的那一会儿，先不写理智
         costs = None
     ids = {entry["name"]: char_id for char_id, entry in (index.get("operators") or {}).items()}
     trained = [_train(char, own.get(char.charData.name, frozenset()), costs, ids) for char in chars]
-    return sorted(trained, key=lambda one: (one.total, one.refined, one.char.level), reverse=True)
+    return sorted(trained, key=lambda one: one.grade, reverse=True)
 
 
 def mean_parts(trained: list[Training]) -> Parts:
