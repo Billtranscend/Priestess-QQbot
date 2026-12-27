@@ -126,7 +126,7 @@ _listeners: list[tuple[int, Take]] = []
 _told: dict[type, list[Function]] = defaultdict(list)
 _providers: dict[Any, Callable[[Asked], Awaitable[Any]]] = {}
 before: list[Callable[[str, Message], None]] = []  # 每次办之前叫一声（插件，消息）；出错不挡
-after: list[Callable[[Job, Message, str, float], None]] = []  # 每次办完叫一声（哪件事，消息，怎么样了，用了几秒）；出错不挡
+after: list[Callable[[Job, Message, Exception | None, float], None]] = []  # 每次办完叫一声（哪件事，消息，没办成时是什么错，用了几秒）；出错不挡
 
 
 def command(name: str, *aliases: str, rule: Rule = ends_cleanly, owners_only: bool = False,
@@ -271,24 +271,25 @@ async def run(job: Job, message: Message) -> None:
         for hook in before:
             with contextlib.suppress(Exception):
                 hook(job.plugin, message)
-        how = await _done(job)
+        error = await _done(job)
+        how = f"failed ({type(error).__name__})" if error else "done"
     finally:
         seconds = time.monotonic() - began
         logger.info(f"{job.name}: {how} after {seconds:.1f} s")
-        for hook in after:
-            with contextlib.suppress(Exception):
-                hook(job, message, how, seconds)
+    for hook in after:
+        with contextlib.suppress(Exception):
+            hook(job, message, error, seconds)
 
 
-async def _done(job: Job) -> str:
-    """自己没接住的错误：回一句，他不会对着没有回应的指令干等。
+async def _done(job: Job) -> Exception | None:
+    """办这件事，返回它自己没接住的错误。出错时回一句，他不会对着没有回应的指令干等。
 
     话没发出去的，再说一句也发不出去；只是图没交上去的，话还说得出。
     """
     try:
         await job.work
     except answers.Finished:
-        return "done"
+        return None
     except NotSent as e:
         logger.warning(f"{job.name}: the answer was not sent ({e})")
         error, words_go = e, e.picture and not e.sent.posted
@@ -296,11 +297,11 @@ async def _done(job: Job) -> str:
         logger.opt(exception=e).error(f"{job.name} failed")
         error, words_go = e, True
     else:
-        return "done"
+        return None
     if words_go:
         with contextlib.suppress(NotSent):
             await answers.answer(FAILED, at_sender=True)
-    return f"failed ({type(error).__name__})"
+    return error
 
 
 async def _called(function: Function, wants: dict[str, Any], asked: Asked) -> None:
