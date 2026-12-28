@@ -9,7 +9,7 @@ from collections import Counter
 from datetime import timedelta, timezone
 from html import escape
 
-from plugins.endfield_wiki.data import BALANCED_RESISTANCES, ENEMY_RESISTANCES, TERMS
+from plugins.endfield_wiki.data import BALANCED_RESISTANCES, ENEMY_RESISTANCES, LEADER, TERMS
 
 CN = timezone(timedelta(hours=8))
 
@@ -321,8 +321,8 @@ def enemies_html(theme, kicker: str, title: str, chips: str, groups: list[dict],
 
 
 def leader_html(theme, leader: dict, icon: str, version: str) -> str:
-    """领袖敌人：背景、特性，以及它在自己的挑战各级的默认属性。"""
-    levels = leader["levels"]
+    """领袖敌人或头目敌人：背景、特性，以及它在自己的挑战各级的默认属性。"""
+    levels, kind = leader["levels"], leader.get("kind") or LEADER
     traits = "".join(f'<div class="trait"><b>{n}</b><div>{escape(t)}</div></div>' for n, t in enumerate(leader["traits"], 1))
     lore = f'<div class="lore">{escape(leader["desc"])}</div>' if leader["desc"] else ""
     defense = {lv.get("def") for lv in levels}
@@ -330,10 +330,11 @@ def leader_html(theme, leader: dict, icon: str, version: str) -> str:
     if len(defense) == 1:
         notes.append(f"防御力均为 {defense.pop()}")
     if not leader["challenge"]:
-        notes.append(f"这个敌人没有自己的专属挑战（多为其他战斗的一部分），按 Lv{levels[0]['level']} 显示")
+        part = "（多为其他战斗的一部分）" if kind == LEADER else ""
+        notes.append(f"这个敌人没有自己的专属挑战{part}，按 Lv{levels[0]['level']} 显示")
     notes.append("在战争回响、影拓丰碑里的数值会被关卡加成改变，请发 /敌人 关卡名")
     challenge = escape(leader.get("challenge_name") or "专属挑战")
-    chips = '<span class="live">领袖敌人</span>' + (f'<span>{challenge} · 共 {len(levels)} 级</span>' if leader["challenge"] else "")
+    chips = f'<span class="live">{escape(kind)}</span>' + (f'<span>{challenge} · 共 {len(levels)} 级</span>' if leader["challenge"] else "")
     columns = [f'{escape(lv["tier"] or "—")}<small>LV {lv["level"]}</small>' for lv in levels]
     stages = "".join(f"<span>{escape(lv['tier'])} {escape(lv['stage'])}</span>" for lv in levels if lv["tier"] and lv["stage"])
     resistance = _per_difficulty([(lv["tier"] or f"Lv{lv['level']}", res_html(lv)) for lv in levels])
@@ -345,7 +346,7 @@ def leader_html(theme, leader: dict, icon: str, version: str) -> str:
         f'{_numbers(columns, levels, {"hp": "生命值", "atk": "攻击力", "poise": "失衡值上限"})}</div></div>'
         f'<div class="note">{"；".join(notes)}</div>'
     )
-    return _page(theme, theme.head("Arknights: Endfield · Leader Enemy", escape(leader["name"]), chips), body,
+    return _page(theme, theme.head(f"Arknights: Endfield · {'Leader Enemy' if kind == LEADER else 'Enemy'}", escape(leader["name"]), chips), body,
                  f"敌人数据 AKEData · 数据版本 {_version(version)}")
 
 

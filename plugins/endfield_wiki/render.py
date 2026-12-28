@@ -13,7 +13,7 @@ from .facts import Limits, limits, skill_columns, words
 WIDTH = 860  # 手机上铺满屏宽时正文约 8pt；再宽，小字就看不清了
 ESSENCE_NOTE = "挑战一次消耗 {stamina} 理智。"
 ESSENCE_KICKER = "Arknights: Endfield · Essence"
-ESSENCE_LABELS = ("基础属性", "附加属性", "技能")
+ESSENCE_LABELS = ("基础属性", "附加属性", "技能属性")  # 照武器技能的先后；叫法见 facts.WORDS
 ESSENCE_TERMS = "基质词条"
 ESSENCE_POINTS = "三条都能刷到的重度能量淤积点（{count} 个）"
 ESSENCE_OTHER = "其他"
@@ -285,16 +285,16 @@ def _spot(row: dict) -> str:
 
 
 def essence_weapon_html(
-    weapon: dict, icon_src: str, terms: dict, rows: list[dict], version: str, note: str = "",
+    weapon: dict, icon_src: str, terms: dict, rows: list[dict], version: str, note: str = "", said: dict[str, str] | None = None,
 ) -> str:
-    """单把武器：按刻写券分组，只列三条词条都能刷到的点。"""
+    """单把武器：按刻写券分组，只列三条词条都能刷到的点。said 是 facts.words：游戏现在怎么叫。"""
     head = ef_theme.head(
         ESSENCE_KICKER, escape(weapon["name"]), f'<span class="eng">{escape(weapon.get("eng", ""))}</span>',
         _stars(weapon["rarity"]),
     )
     wanted = weapon["terms"]
     stats = "".join(
-        f'<tr><th>{label}</th><td><span class="up">{escape(terms[tid]["name"])}</span></td></tr>'
+        f'<tr><th>{escape((said or {}).get(label, label))}</th><td><span class="up">{escape(terms[tid]["name"])}</span></td></tr>'
         for label, tid in zip(ESSENCE_LABELS, wanted)
     )
     caption = f'<div class="note">{escape(note)}</div>' if note else ""
@@ -361,12 +361,8 @@ def _levels(skill: dict) -> str:
 
 
 def weapon_html(weapon: dict, icon_src: str, version: str, note: str = "") -> str:
-    stat_skills, passive = weapon["skills"][:-1], weapon["skills"][-1:]
-    if weapon["rarity"] < 5 or len(weapon["skills"]) < 3:
-        stat_skills, passive = weapon["skills"], []
-
-    stat_boxes = "".join(_sec(escape(s["name"]), _levels(s)) for s in stat_skills)
-    passive_box = "".join(_sec(f'{escape(s["name"])}<span class="ef-tag y">被动</span>', _levels(s)) for s in passive)
+    stat_boxes = "".join(_sec(escape(s["name"]), _levels(s)) for s in weapon["skills"] if not s.get("own"))
+    passive_box = "".join(_sec(f'{escape(s["name"])}<span class="ef-tag y">被动</span>', _levels(s)) for s in weapon["skills"] if s.get("own"))
     owner = escape(weapon["owner"]) if weapon["owner"] else "—"
     head = ef_theme.head(
         "Arknights: Endfield · Weapon",

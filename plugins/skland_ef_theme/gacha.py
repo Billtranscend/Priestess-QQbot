@@ -534,7 +534,7 @@ async def _fill_pools(record: EfRecord, server_id: str) -> None:
                 logger.warning(f"Endfield pool metadata unavailable: {type(e).__name__}")
                 continue
             pool.up_six = content.up_six_char_ids
-        pool.banner = content.up6_image or content.rotate_image
+        pool.banner = content.up6_image or content.rotate_image or content.mail_banner
     mark_ups(record)
     try:
         await _pool_art(record.weapon, server_id)

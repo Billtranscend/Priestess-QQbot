@@ -34,7 +34,8 @@ Playwright) is not covered here; each comes with its own license. The acknowledg
     data they are given and the layout are this project's own. Parts of `gacha.py` are adapted from its
     `ef_gacha_history_handler`.
   - The pictures in the `icons/` folders of the plugins (except `plugins/endfield_roster/icons/profession/`, which
-    comes from AKEData) and in `plugins/skland/templates/` come from its `resources/images/`;
+    comes from AKEData, and `control.png`, `power.png`, `hire.png` and `training.png` in
+    `plugins/arknights_roster/icons/ark_card/building/`, which come from PRTS Wiki) and in `plugins/skland/templates/` come from its `resources/images/`;
     those of the roguelike pages were converted to WebP. They show content of Arknights and Arknights: Endfield and
     belong to Hypergryph; see "Game data and assets" below.
 - License: MIT

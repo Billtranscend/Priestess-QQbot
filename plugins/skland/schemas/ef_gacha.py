@@ -138,6 +138,7 @@ class EfGachaContentPool(BaseModel):
     up6_image: str = ""  # 横幅图；没有时用 rotate_image
     rotate_image: str = ""
     up6_banner: str = ""  # 武器池的武器自身的图
+    mail_banner: str = ""  # 游戏邮件里这一期的横幅；只有卡池表里的角色池有
     all: list[EfGachaContentChar] = Field(default_factory=list)
 
     @property

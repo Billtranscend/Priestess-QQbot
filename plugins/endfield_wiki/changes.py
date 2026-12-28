@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from .data import ENDMIN, ENDMIN_BY_GENDER, LEADER, NEW_SKILL_TYPE, RECORDED, STAGGER
+from .data import ENDMIN, ENDMIN_BY_GENDER, LEADER, LISTED, NEW_SKILL_TYPE, RECORDED, STAGGER
 from .facts import WORDS, Limits, limits
 
 LIST_LIMIT = 12  # 群通知里每行最多列出的名字数
@@ -208,16 +208,16 @@ def stage_gaps(index: dict) -> list[str]:
     return found
 
 
-ENEMY_KINDS = ("普通敌人", "精英敌人", LEADER, "进阶敌人", "头目敌人")  # 看过了的分类；/敌人 的领袖名单只收领袖敌人
+ENEMY_KINDS = ("普通敌人", "精英敌人", "进阶敌人", *LISTED)  # 看过了的分类；/敌人 的名单只收 LISTED 那两种
 
 
 def leader_gaps(index: dict) -> list[str]:
-    """领袖敌人的名单和他们的挑战有哪里读不到了。"""
+    """/敌人 的名单和领袖敌人的挑战有哪里读不到了。"""
     kinds, leaders = (index.get("enemy_kinds") or {}).values(), index.get("leaders") or []
-    found = [f"敌人多了一种分类「{kind}」，/敌人 的领袖名单还没有收" for kind in kinds if kind not in ENEMY_KINDS]
-    if LEADER not in kinds:
-        found.append(f"敌人的分类里找不到「{LEADER}」了，领袖名单先按以前的编号认")
-    if not any(leader.get("challenge") for leader in leaders):
+    found = [f"敌人多了一种分类「{kind}」，/敌人 的名单还没有收" for kind in kinds if kind not in ENEMY_KINDS]
+    if lost := [kind for kind in LISTED if kind not in kinds]:
+        found.append(f"敌人的分类里找不到{_joined(lost)}了，/敌人 的名单先按以前的编号认")
+    if not any(leader.get("challenge") for leader in leaders if leader.get("kind") == LEADER):  # 头目敌人的挑战是另一种
         found.append("领袖敌人自己的挑战一个都读不到了，/敌人 只有满级的数值")
     return found
 

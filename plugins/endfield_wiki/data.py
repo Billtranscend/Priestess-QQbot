@@ -101,7 +101,7 @@ TABLES = (
     "GachaWeaponPoolContentTable",
     "RewardTable",
 )
-INDEX_SCHEMA = 38  # 索引结构变化时加一以强制重建（38：理智恢复速度，活动自己的标签，卡池的规则 rule 和 UP 的编号 up_ids，收录启程寻访、基础寻访和没见过的种类，上限、叫法、词条的写法、属性的颜色和图标都照游戏的表，折合理智记下没计价的材料和没算进来的本，日历的版本起止 versions、认不出的阶段、缺的加成文件、敌人的分类和挑战的名字；37：技能图标的底色 colour；36：游戏文字换成配深色页面的颜色；35：基质蚀刻折合的理智；34：养成折合的理智；33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
+INDEX_SCHEMA = 39  # 索引结构变化时加一以强制重建（39：头目敌人，敌人加成里属性的叫法，武器自己的被动，角色池在游戏邮件里的横幅；38：理智恢复速度，活动自己的标签，卡池的规则 rule 和 UP 的编号 up_ids，收录启程寻访、基础寻访和没见过的种类，上限、叫法、词条的写法、属性的颜色和图标都照游戏的表，折合理智记下没计价的材料和没算进来的本，日历的版本起止 versions、认不出的阶段、缺的加成文件、敌人的分类和挑战的名字；37：技能图标的底色 colour；36：游戏文字换成配深色页面的颜色；35：基质蚀刻折合的理智；34：养成折合的理智；33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
 ENDMIN = "chr_9000_endmin"  # 管理员的公用条目，游戏现在的文字和数值在这里
 ENDMIN_BY_GENDER = ("chr_0002_endminm", "chr_0003_endminf")
 EXTRA_GOAL_FILES = ("GameplayConfig/SubGameInstanceDataTable.json", "GameplayConfig/ScriptTaskExtraInfoTable.json")
@@ -739,7 +739,8 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
             for rank in bundle:
                 values = {e["key"].lower(): e["value"] for e in rank.get("blackboard", [])}
                 levels.append(rich_to_html(fill_placeholders(text(rank.get("description")), values)))
-            skill_rows.append({"name": text(bundle[0].get("skillName")), "levels": levels})
+            own = skill_id == basic.get("weaponPotentialSkill")  # 这把武器自己的被动，不是基质也有的词条
+            skill_rows.append({"name": text(bundle[0].get("skillName")), "own": own, "levels": levels})
         owner = owner_of.get(wid)
         weapons[wid] = {
             "id": wid,
@@ -842,7 +843,7 @@ def build_endgame(load, text, maps: dict, table_dir: Path) -> dict:
     tower_groups, tower_seasons, tower_buffs = load("SeasonTowerGameGroupTable"), load("SeasonTowerTable"), load("SeasonTowerDungeonTable")
     time_ranges = load("TimeRangeTable")
     attr_ids = {name: int(key) for key, name in maps["ATTR_MAP_EN"].items()}
-    attr_names = {int(key): name for key, name in maps["ATTR_MAP"].items() if str(key).isdigit()}
+    attr_names = {int(key): _plain_name(maps, key) or name for key, name in maps["ATTR_MAP"].items() if str(key).isdigit()}
     formulas = {name: int(key) for key, name in maps["MODIFIER_TYPE_MAP"].items()}
     scene_use = Counter(
         (dungeons[s].get("sceneId"), level)
@@ -947,7 +948,7 @@ def build_endgame(load, text, maps: dict, table_dir: Path) -> dict:
             own = [effects(b) for b in enemy.get("bornBuffs") or []]
             placed = [effects(b.get("buffId", ""), b.get("blackboard")) for b in born]
             foe = {"name": name, "icon": icon, "level": level, **enemy_stats(enemy, enemy_attrs, level, own + placed)}
-            # 上面的数值里已经包含的加成，措辞与 AKEData 网站一致：敌人变体自带的加成（"born"）
+            # 上面的数值里已经包含的加成：敌人变体自带的加成（"born"）
             # 和关卡刷怪点额外加的（"buff"）。
             born_notes = modifier_notes(list(enemy.get("attrModifiers") or []) + [m for mods, _ in own for m in mods], attr_names)
             buff_notes = modifier_notes([m for mods, _ in placed for m in mods], attr_names) + override_notes(placed, attr_names)
@@ -1087,14 +1088,20 @@ def modified(value: float, modifiers: list[dict], attr: int) -> float:
     return value
 
 
+def _plain_name(maps: dict, attr: str) -> str:
+    """游戏里这个属性的叫法；没有的是空的。倒着写的不用：表里的承伤系数，游戏显示成「伤害减免」{1-value}，配上原来的数值意思就反了。"""
+    name, form = maps["shown"].get((attr, FINAL), ("", ""))
+    return name if re.match(r"\{value[:}]", form) else ""
+
+
 def _number(value: float) -> str:
     return f"{value:.4f}".rstrip("0").rstrip(".")
 
 
 def modifier_notes(modifiers: list[dict], attr_names: dict[int, str]) -> list[str]:
-    """把属性修正写成 "最大生命值 +60%" / "失衡值上限 +40"，每种属性每种类型一条。
+    """把属性修正写成 "生命值 +60%" / "失衡值上限 +40"，每种属性每种类型一条。
 
-    分组和措辞与 AKEData 网站相同：倍率相乘后也显示为百分比，其余的直接相加。
+    分组与 AKEData 网站相同，属性照游戏的叫法：倍率相乘后也显示为百分比，其余的直接相加。
     """
     merged: dict[tuple[int, int], float] = {}
     for mod in modifiers:
@@ -1159,7 +1166,7 @@ def enemy_stats(row: dict, templates: dict, level: int, effects: list[tuple[list
 
 
 LEADER = "领袖敌人"
-LEADER_KIND = "2"  # 读不到分类表时，按这个编号认领袖敌人
+LISTED = {LEADER: "2", "头目敌人": "4"}  # /敌人 的名单收哪几种；读不到分类表时按后面的编号认
 BOSS_CHALLENGE = "dungeon_bossrush"  # 危境遗影 / 延影 / 祸影 / 狂影：每档一个关卡，enemyLevels 给出该档的等级
 
 
@@ -1169,7 +1176,7 @@ def enemy_kinds(load, text) -> dict[str, str]:
 
 
 def build_leaders(load, text, top_level: int) -> list[dict]:
-    """所有领袖敌人，含特性，以及它在首领挑战各档等级下的默认属性。
+    """所有领袖敌人和头目敌人，含特性，以及它在首领挑战各档等级下的默认属性。
 
     默认指敌人自身属性模板在该等级下的数值，与 AKEData 敌人页显示的一致；
     关卡额外加的（刷怪点 buff）归 /敌人 关卡名 管。这些敌人出生时带的 buff
@@ -1178,7 +1185,8 @@ def build_leaders(load, text, top_level: int) -> list[dict]:
     """
     displays, rows, templates = load("EnemyTemplateDisplayInfoTable"), load("EnemyTable"), load("EnemyAttributeTemplateTable")
     abilities, dungeons = load("EnemyAbilityDescTable"), load("DungeonTable")
-    leader_kind = next((kind for kind, name in enemy_kinds(load, text).items() if name == LEADER), LEADER_KIND)
+    numbers = {name: kind for kind, name in enemy_kinds(load, text).items()}
+    listed = {numbers.get(name, usual): name for name, usual in LISTED.items()}
     # 「危境再现·罗丹」：前面是这种挑战的名字
     challenges = {stage_id: text(row.get("name")).split("·")[0].strip() for row in load("DungeonSeriesTable").values()
                   if row.get("gameCategory") == BOSS_CHALLENGE for stage_id in row.get("includeDungeonIds") or []}
@@ -1191,7 +1199,7 @@ def build_leaders(load, text, top_level: int) -> list[dict]:
             tiers.setdefault(template_of.get(enemy_id, enemy_id), []).append((dungeon_id, dungeon, int(level)))
     leaders = []
     for template, display in displays.items():
-        if str(display.get("displayType")) != leader_kind:
+        if (kind := listed.get(str(display.get("displayType")))) is None:
             continue
         row = rows.get(template) or {"attrTemplateId": template}
         levels = [
@@ -1201,6 +1209,7 @@ def build_leaders(load, text, top_level: int) -> list[dict]:
         leaders.append({
             "id": template,
             "name": text(display.get("name")),
+            "kind": kind,
             "desc": text(display.get("description")),
             "traits": [t for a in display.get("abilityDescIds") or [] if (t := text((abilities.get(a) or {}).get("description")))],
             "challenge": bool(tiers.get(template)),
@@ -1519,8 +1528,9 @@ def _quota_rewards(load) -> list[int]:
 def build_gacha_pools(load, text) -> dict:
     """卡池 id -> 卡池，字段和游戏卡池页的回答同名（按 EfGachaContentPool 读；不含横幅图：由 plugins/skland_ef_pools 补上）。
 
-    {"pool_gacha_type": "char" | "weapon", "pool_name", "pool_type", "up6_name", "up_ids", "rule", "all": [{"id", "name", "rarity"}]}
-    `all` 是该池能出的所有内容，取自内容表；up6_name 是第一个 UP 干员或武器，up_ids 是全部 UP 的编号。
+    {"pool_gacha_type": "char" | "weapon", "pool_name", "pool_type", "up6_name", "up_ids", "mail_banner", "rule", "all": [{"id", "name", "rarity"}]}
+    `all` 是该池能出的所有内容，取自内容表；up6_name 是第一个 UP 干员或武器，up_ids 是全部 UP 的编号，
+    mail_banner 是游戏邮件里这一期的横幅（只有角色池有）。
     """
     chars, items, earned = load("CharacterTable"), load("ItemTable"), _quota_rewards(load)
     prices = {goods.get("weaponGachaPoolId"): goods.get("price") for goods in load("ShopGoodsTable").values()}
@@ -1548,6 +1558,7 @@ def build_gacha_pools(load, text) -> dict:
                 "pool_type": types.get(number, "" if number is None else str(number)),  # 空的：抽卡记录看编号开头认
                 "up6_name": next((name for name in up if name), ""),
                 "up_ids": row.get(up_key) or [],
+                "mail_banner": f"{IMAGE_BASE}/gachapool/{row['mailBannerImage']}.png" if row.get("mailBannerImage") else "",
                 "rule": rule,
                 "all": [{"id": m[id_key], "name": text((names.get(m[id_key]) or {}).get("name")), "rarity": m.get("starLevel", 0)} for m in lineup],
             }

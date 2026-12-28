@@ -30,7 +30,7 @@ from priestess import Asked, Message, Work, answer, bot, command, finish, logger
 from priestess.app import in_background, on_start, scheduler
 from priestess.paths import data_dir
 
-from . import changes, data, render
+from . import changes, data, facts, render
 from .lookup import MAX_NAME, RECOMMENDED_NOTE, Resolver, Result, normalize
 
 DATA_DIR = data_dir("endfield_wiki")
@@ -331,7 +331,7 @@ async def _essence_html(index: dict, selected: dict[str, str]) -> str:
         row["icon_src"] = icons.get(row["point"]["icon"], "")
     weapon = weapons[0]
     icon = await _weapon_icon(weapon)
-    return render.essence_weapon_html(weapon, icon, info["terms"], rows, version, selected[weapon["id"]])
+    return render.essence_weapon_html(weapon, icon, info["terms"], rows, version, selected[weapon["id"]], facts.words(_index()))
 
 
 @command("基质", "基质查询", "刷基质")

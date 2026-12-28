@@ -188,10 +188,10 @@ def _base(card: ArkCard) -> str:
         (icon("dorm"), rooms.get("DORMITORY", "宿舍"), f"{len(b.dormitories)}<span> 间 Lv{levels(b.dormitories)}</span>"),
         (icon("meeting"), rooms.get("MEETING", "会客室"), f"{clues}/{limits.get('clues', 7)}<span> 线索</span>"),
         (icon("labor"), "无人机", f"{b.labor.labor_now}/{b.labor.maxValue}"),
-        ("", rooms.get("CONTROL", "控制中枢"), f"Lv{b.control.level}"),
-        ("", rooms.get("POWER", "发电站"), f"{len(b.powers)}<span> 座 Lv{levels(b.powers)}</span>"),
-        ("", rooms.get("HIRE", "办公室"), f"{refreshes}/{limits.get('refresh', 3)}<span> 次刷新</span>"),
-        ("", rooms.get("TRAINING", "训练室"), escape(_training(card))),
+        (icon("control"), rooms.get("CONTROL", "控制中枢"), f"Lv{b.control.level}"),
+        (icon("power"), rooms.get("POWER", "发电站"), f"{len(b.powers)}<span> 座 Lv{levels(b.powers)}</span>"),
+        (icon("hire"), rooms.get("HIRE", "办公室"), f"{refreshes}/{limits.get('refresh', 3)}<span> 次刷新</span>"),
+        (icon("training"), rooms.get("TRAINING", "训练室"), escape(_training(card))),
         (icon("tired"), "疲劳干员", f"{len(b.tiredChars)}<span> 位</span>"),
     ]
     return "".join(

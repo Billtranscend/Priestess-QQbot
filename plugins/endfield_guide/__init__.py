@@ -1,6 +1,6 @@
 """终末地战争回响和影拓丰碑：关卡机制和敌人资料、竞速榜。
 
-/敌人 <关卡|丰碑> [难度]   关卡机制和敌人属性（/回响敌人：本期轮换，/丰碑敌人：当前丰碑）；也可查领袖敌人
+/敌人 <关卡|丰碑> [难度]   关卡机制和敌人属性（/回响敌人：本期轮换，/丰碑敌人：当前丰碑）；也可查领袖敌人和头目敌人
 /攻略统计 退出|加入        退出 / 重新加入数据统计（竞速榜、资料卡上的常用队友和配装）
 /竞速榜                   菜单 → /回响竞速 [关卡]  /丰碑竞速 [丰碑|关卡]
 /竞速更新                 立即拉取发送者自己的战争回响 / 影拓丰碑通关记录，榜单马上就能显示
@@ -76,13 +76,13 @@ STAGE_NUMBER = re.compile(r"^第?(\d{1,2})关?$")  # "2" / "第2关"：按序号
 ROTATION_WORDS = ("战争回响", "回响", "本周", "本期")
 MONUMENT_WORDS = ("影拓丰碑", "丰碑")
 ENEMY_USAGE = (
-    "/敌人 领袖敌人名　该敌人的特性和各级默认属性，例：/敌人 祀、/敌人 罗丹\n"
-    "/敌人 领袖　领袖敌人目录\n\n"
+    "/敌人 领袖或头目名　该敌人的特性和各级默认属性，例：/敌人 祀、/敌人 罗丹\n"
+    "/敌人 领袖　领袖和头目敌人目录\n\n"
     "关卡机制和敌人属性\n"
     "/敌人 关卡名 [难度]　例：/敌人 暗曜白霆、/敌人 重伤之围 残酷\n"
     "/敌人 丰碑名　整个丰碑的全部关卡，例：/敌人 幽影刻形\n"
     "/敌人 丰碑名 序号　例：/敌人 幽影刻形 2\n"
-    "/回响敌人　本期战争回响的三个关卡\n"
+    "/回响敌人　本期战争回响的全部关卡\n"
     "/丰碑敌人　当前活动中的丰碑"
 )
 
@@ -127,7 +127,7 @@ def _leaders() -> list[dict]:
     return loaded[0].get("leaders", []) if loaded else []
 
 
-LEADER_LIST_WORDS = {"领袖", "领袖敌人", "目录", "列表"}
+LEADER_LIST_WORDS = {"领袖", "领袖敌人", "头目", "头目敌人", "目录", "列表"}
 
 
 def _leader(query: str) -> tuple[str, object] | None:
@@ -145,15 +145,22 @@ def _leader(query: str) -> tuple[str, object] | None:
     return None
 
 
+def _means_stage(leader: tuple[str, object], query: str, endgame: dict) -> bool:
+    """只写了头目敌人名字里的几个字、又有这样的关卡时，问的是关卡：/敌人 蚀影 是「蚀影记录：雷声」。"""
+    found, entry = leader
+    partly = found == "leader" and entry.get("kind", wiki_data.LEADER) != wiki_data.LEADER and normalize(entry["name"]) != normalize(query)
+    return partly and _resolve(endgame, query) is not None
+
+
 def _leader_list() -> str:
     lines, with_challenge = [], {l["name"] for l in _leaders() if l["challenge"]}
-    for l in sorted(_leaders(), key=lambda l: (not l["challenge"], l["name"])):
+    for l in sorted(_leaders(), key=lambda l: (l.get("kind", wiki_data.LEADER) != wiki_data.LEADER, not l["challenge"], l["name"])):
         if not l["challenge"] and l["name"] in with_challenge:
             continue  # 白垩界卫 还有一个没有专属挑战的形态；/敌人 显示有挑战的那个
         lvs = l["levels"]
         span = f"{lvs[0]['tier']}～{lvs[-1]['tier']}　Lv{lvs[0]['level']}～{lvs[-1]['level']}" if l["challenge"] else "无专属挑战"
         lines.append(f"· {l['name']}　{span}")
-    return "领袖敌人目录（发 /敌人 名字 查看特性和各级属性）\n" + "\n".join(lines)
+    return "领袖和头目敌人目录（发 /敌人 名字 查看特性和各级属性）\n" + "\n".join(lines)
 
 
 def _version() -> str:
@@ -374,9 +381,9 @@ async def show_enemies(asked: Asked) -> None:
         await finish(ENEMY_USAGE)
     if query in LEADER_LIST_WORDS:
         await finish(_leader_list() if _leaders() else NO_LEADERS)
-    if asked.typed == "敌人" and (leader := _leader(query)):
+    if asked.typed == "敌人" and (leader := _leader(query)) and not _means_stage(leader, query, endgame):
         if leader[0] == "candidates":
-            await finish(f"找到多个领袖敌人：{'、'.join(leader[1])}\n请输入更完整的名字")
+            await finish(f"找到多个敌人：{'、'.join(leader[1])}\n请输入更完整的名字")
         entry = leader[1]
 
         async def build_leader() -> str:
@@ -624,10 +631,10 @@ SPEED_TITLE = "**竞速榜**"
 SPEED_STAGES = "**竞速榜** 点关卡名看它的完整排名"
 SPEED_MENU = (
     "竞速榜 · 请选择要查询的榜单\n"
-    "\n① 回响竞速（战争回响 · 残酷）\n"
+    "\n① 回响竞速（战争回响 · 最高难度）\n"
     "　/回响竞速 → 本周全部关卡\n"
     "　/回响竞速 关卡名 → 单关完整榜\n"
-    "\n② 丰碑竞速（影拓丰碑 · 苦难，分级的丰碑为最高一级）\n"
+    "\n② 丰碑竞速（影拓丰碑 · 最高难度）\n"
     "　/丰碑竞速 → 选择要查的丰碑"
 )
 

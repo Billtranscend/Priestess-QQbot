@@ -113,7 +113,7 @@ A QQ group bot for Arknights: Endfield and Arknights players. It talks to the QQ
 ## 致谢
 
 这个机器人是从 FrostN0v0 的 [nonebot-plugin-skland](https://github.com/FrostN0v0/nonebot-plugin-skland)（MIT 许可证）做起来的。
-和森空岛打交道的代码（请求和签名、数据表、签到、抽卡统计、干员筛选），还有角色列表和终末地抽卡记录的模板，都改写自它，仓库里的游戏图标也来自它。
+和森空岛打交道的代码（请求和签名、数据表、签到、抽卡统计、干员筛选），还有角色列表和终末地抽卡记录的模板，都改写自它，仓库里的游戏图标大多也来自它。
 这部分由我自己维护，部署时不用另外装它。没有它就没有这个机器人，谢谢。
 
 **数据**
@@ -121,7 +121,7 @@ A QQ group bot for Arknights: Endfield and Arknights players. It talks to the QQ
 | 来源 | 用在哪 | 使用条件 |
 |---|---|---|
 | [AKEData](https://www.akedata.wiki/)，站长渚汐奏梦 | 终末地的干员、武器、装备、关卡、敌人和活动，还有它们的图；卡池的名称、时间和 UP。技能数值和敌人加成怎么算，也是照它[网站的代码](https://github.com/NagiYume/AKEDatabase)改写的。这个机器人在它的数据合作名单里 | 数据仅供学习、交流和研究；代码按它的 README 是 AGPL-3.0 |
-| [PRTS Wiki](https://prts.wiki/) | 明日方舟的干员资料卡、养成要的材料、卡池的 UP，还有大部分干员外号 | CC BY-NC-SA 4.0，游戏素材归鹰角网络 |
+| [PRTS Wiki](https://prts.wiki/) | 明日方舟的干员资料卡、养成要的材料、卡池的 UP、大部分干员外号，还有四个基建图标 | CC BY-NC-SA 4.0，游戏素材归鹰角网络 |
 | [企鹅物流数据统计](https://penguin-stats.io/) | 明日方舟养成统计的折合理智。蓝色材料的价钱照它的掉率算，游戏数据每出一个新版本取一次 | CC BY-NC 4.0 |
 | [yuanyan3060/ArknightsGameResource](https://github.com/yuanyan3060/ArknightsGameResource) | 明日方舟的游戏数据表、技能图标、头像、半身立绘和卫戍协议的 Boss 图 | AGPL-3.0，游戏素材仅供学习和交流 |
 | [FrostN0v0/EndfieldGachaPoolTable](https://github.com/FrostN0v0/EndfieldGachaPoolTable) | 终末地以往卡池的横幅图地址 | 没有写明 |

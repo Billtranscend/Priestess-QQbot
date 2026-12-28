@@ -157,7 +157,7 @@
     {# Banner 装饰图 (1151×146 宽幅横条)；无图时不占位。官方横幅缺失时按官方寻访记录页的拼法用 up6_banner 拼出（gacha.py 的 weapon_banner） #}
     {% if pool.banner %}
     <div class="banner">
-        <img src="{{ pool.banner }}" />
+        <img src="{{ pool.banner }}"{% if "/gachapool/" in pool.banner %} class="mail"{% endif %} />
     </div>
     {% endif %}
 

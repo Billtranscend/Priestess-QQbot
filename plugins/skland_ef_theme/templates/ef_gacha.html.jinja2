@@ -96,6 +96,7 @@ img { display: block; }
 .pool .banner { aspect-ratio: 1151/146; overflow: hidden; border-bottom: 1px solid var(--ef-edge); background: var(--ef-panel-2); }
 .pool .banner img { width: 100%; height: 100%; object-fit: cover; object-position: center;
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 60%); }  /* 横幅左边是白的 */
+.pool .banner img.mail { width: 102.5%; }  /* 游戏邮件里的那种，右边有一道边框 */
 .pool .ph { position: relative; display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 14px; background: var(--ef-lit); }
 .pool .ph:before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--ef-yellow); }
 .pool .pn { flex: 1 1 auto; min-width: 0; }
@@ -176,6 +177,10 @@ img { display: block; }
 .cols { align-items: flex-start; }
 .col { flex: 0 0 {{ view.col_width }}px; }
 .col > .ef-sec:last-child { flex: none; }
+/* two columns: the sum is a line of its own, beside the name there is no room for it */
+.page.mid .ef-head.gh .code { position: static; display: flex; flex-wrap: wrap; align-items: baseline; margin-top: 10px; text-align: left; }
+.page.mid .ef-head.gh .code b { margin: 0 auto 0 8px; }
+.page.mid .ef-head.gh .code .split { margin-top: 0; }
 /* a single column: the header and the tiles stack */
 .page.narrow .ef-head.gh .code { position: static; text-align: left; margin-top: 10px; }
 .page.narrow .ef-head.gh .code b { display: inline-block; margin-left: 8px; font-size: 28px; }
@@ -194,7 +199,7 @@ img { display: block; }
 
 <body class="ef">
     {# 一张图只放一类卡池，排版见 plugins/skland_ef_theme/gacha.py 的 Sheet，数字见 plugins/skland/services/gacha.py 的 EfRecord #}
-    <div class="page{% if view.columns | length == 1 %} narrow{% endif %}" style="width: {{ view.page_width }}px; padding: {{ view.padding }}px;">
+    <div class="page{{ {1: ' narrow', 2: ' mid'}.get(view.columns | length, '') }}" style="width: {{ view.page_width }}px; padding: {{ view.padding }}px;">
 
         {# 账号信息横条 #}
         <div class="ef-head gh">
