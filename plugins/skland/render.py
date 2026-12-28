@@ -26,8 +26,7 @@ from priestess.qq.outbox import NotSent
 from .schemas.account import BoundRolesCard
 
 TEMPLATES = Path(__file__).with_name("templates")
-QUALITY = 60
-TALL_HEIGHT, TALL_SCALE = 9000, 0.8  # 长页面超过这么多像素（按设备缩放后算）就再缩小一点
+QUALITY = 75  # 60 在深色底上有看得见的碎块，图只小一成
 TRIES = 2
 TIMEOUT = 180_000  # 毫秒：等图片和截图各自的上限
 TIMEOUT_TEXT = "生成图片超时（图片素材加载太慢），请稍后再试"
@@ -55,10 +54,9 @@ def fill(folder: Path, name: str, filters: Filters | None = None, /, **values: A
 
 
 async def template_to_pic(
-    folder: Path, name: str, /, *, width: int, scale: float, filters: Filters | None = None, long_page: bool = False,
-    **values: Any,
+    folder: Path, name: str, /, *, width: int, scale: float, filters: Filters | None = None, **values: Any,
 ) -> bytes:
-    """画 folder 里的一个模板，返回 WebP。long_page：可能很长的页面，太长时再缩小一点。"""
+    """画 folder 里的一个模板，返回 WebP。"""
     html = fill(folder, name, filters, **values)
     for attempt in range(1, TRIES + 1):
         try:
@@ -72,7 +70,7 @@ async def template_to_pic(
             logger.warning(f"Skland picture render timed out {TRIES} times")
             await _tell_timeout()
             raise PageTimeout("page not ready") from e  # 调用方见到 PageTimeout 就知道已经告诉过成员
-    return await asyncio.to_thread(_to_webp, image, long_page)
+    return await asyncio.to_thread(_to_webp, image)
 
 
 async def _tell_timeout() -> None:
@@ -85,10 +83,10 @@ async def _tell_timeout() -> None:
         await answers.answer(TIMEOUT_TEXT, reply_to=True)
 
 
-def _to_webp(image: bytes, long_page: bool) -> bytes:
+def _to_webp(image: bytes) -> bytes:
     """转不了就照发 PNG：大一点，但成员仍能收到图。"""
     try:
-        return ef_theme.to_webp(image, QUALITY, tall_height=TALL_HEIGHT, tall_scale=TALL_SCALE if long_page else 1)
+        return ef_theme.to_webp(image, QUALITY)
     except Exception as e:
         logger.warning(f"Skland picture kept as PNG: {type(e).__name__}")
         return image

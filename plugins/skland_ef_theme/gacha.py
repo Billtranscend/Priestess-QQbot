@@ -64,11 +64,12 @@ LOCAL_DIR = Path(__file__).with_name("templates")
 TEMPLATE = "ef_gacha.html.jinja2"
 COLUMN_WIDTH, COLUMN_GAP, PAGE_PADDING = 250, 10, 18  # CSS 像素；卡池卡片总是这么宽
 MAX_COLUMNS = 3
-# 按列数决定的设备缩放：窄图画得大一些，在手机上仍然清晰。
+# 按列数决定的设备缩放：窄图画得大一些，在手机上仍然清晰。放不放得下按它算；三列的图定下来以后高度还有余地，
+# 就再放大，最多到 SHARPEST（scale_for）：深色底上的小字，1.5 倍放大了看是糊的。
 SCALE = {1: 2.5, 2: 2.0, 3: 1.5}
-# 发送的图片最大高度，按绘制后的像素算。WebP 每边上限 16383 像素；卡池很多的成员的页面
-# 几周来都差不多这么高，发到 QQ 没问题。
-MAX_HEIGHT_PX = 15000
+SHARPEST = 2.0
+# 发送的图片最大高度，按绘制后的像素算。WebP 每边上限 16383 像素，这么高的图 QQ 收得下。
+MAX_HEIGHT_PX = 16000
 CN = timezone(timedelta(hours=8))
 NO_RECORDS = "暂无抽卡记录，请先发送 /zmd抽卡记录更新 拉取数据"
 OTHER_NO_RECORDS = "对方还没有保存的终末地抽卡记录"
@@ -247,6 +248,10 @@ def _split(heights: list[float], columns: int) -> list[list[int]]:
     return runs(high)
 
 
+def _column_height(heights: list[float], run: list[int]) -> float:
+    return sum(heights[i] for i in run) + COLUMN_GAP * (len(run) - 1)
+
+
 def arrange(
     heights: list[float], chrome: float, counts: tuple[int, ...] = tuple(range(1, MAX_COLUMNS + 1)),
 ) -> list[list[list[int]]]:
@@ -258,7 +263,7 @@ def arrange(
     """
     for columns in counts:
         runs = _split(heights, columns)
-        tallest = max(sum(heights[i] for i in run) + COLUMN_GAP * (len(run) - 1) for run in runs)
+        tallest = max(_column_height(heights, run) for run in runs)
         if (chrome + tallest) * SCALE[len(runs)] <= MAX_HEIGHT_PX or len(heights) == 1:
             return [runs]
     room = MAX_HEIGHT_PX / SCALE[MAX_COLUMNS] - chrome
@@ -270,6 +275,12 @@ def arrange(
         total += h + (COLUMN_GAP if runs[-1] else 0)
         runs[-1].append(i)
     return [runs[i : i + MAX_COLUMNS] for i in range(0, len(runs), MAX_COLUMNS)]
+
+
+def scale_for(pictures: list[list[list[int]]], heights: list[float], chrome: float) -> float:
+    """`arrange` 分好的几张图共用的设备缩放：最高的一张还不到 MAX_HEIGHT_PX 时尽量画大。"""
+    tallest = max(_column_height(heights, run) for runs in pictures for run in runs)
+    return max(SCALE[max(map(len, pictures))], min(SHARPEST, MAX_HEIGHT_PX / (chrome + tallest)))
 
 
 def _templates(
@@ -449,10 +460,11 @@ async def plan(record: EfRecord, kind: str, **context: Any) -> list[Sheet]:
         return []
     if kind == OTHERS:
         return [_other_sheet(record)]
-    tiles, one_column = TILES[kind], [[list(range(len(pools)))]]
+    tiles, one_column, scale = TILES[kind], [[list(range(len(pools)))]], 0.0
     try:
         heights, chrome = await measure(record, Sheet(kind, kind, [Column([Section(kind, pools)])], tiles), **context)
         pictures = arrange(heights, chrome) if len(heights) == len(pools) else one_column
+        scale = scale_for(pictures, heights, chrome)
     except Exception as e:  # 一列很高也仍然是一张正确的图
         logger.warning(f"Endfield gacha page: layout not measured ({type(e).__name__}: {e})")
         pictures = one_column
@@ -460,16 +472,14 @@ async def plan(record: EfRecord, kind: str, **context: Any) -> list[Sheet]:
     for n, runs in enumerate(pictures, 1):
         columns = [
             Column([Section(kind if not i else f"{kind} 续", [pools[j] for j in run])]) for i, run in enumerate(runs)]
-        several = len(pictures) > 1  # 这种情况下每张图都按三列定尺寸，最后一张也是
-        sheets.append(Sheet(
-            kind, kind, columns, tiles if n == 1 else (), f"{n}/{len(pictures)}" if several else "",
-            SCALE[MAX_COLUMNS] if several else 0.0))
+        part = f"{n}/{len(pictures)}" if len(pictures) > 1 else ""
+        sheets.append(Sheet(kind, kind, columns, tiles if n == 1 else (), part, scale))
     return sheets
 
 
 async def render_sheet(record: EfRecord, sheet: Sheet, **context: Any) -> bytes:
     return await render.template_to_pic(
-        LOCAL_DIR, TEMPLATE, width=sheet.page_width, scale=sheet.scale, filters=FILTERS, long_page=True,
+        LOCAL_DIR, TEMPLATE, width=sheet.page_width, scale=sheet.scale, filters=FILTERS,
         **_templates(record, sheet, **context))
 
 
