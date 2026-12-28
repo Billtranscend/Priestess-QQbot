@@ -139,6 +139,7 @@ async def add(asked: Asked, owner_id: MemberId, session: AsyncSession) -> None:
 # ── 扫码 ───────────────────────────────────────────────────────
 
 async def _bind(chat: Chat, session: AsyncSession) -> None:
+    await chat.only_friends()
     await session.rollback()  # 等扫码和回复期间不占数据库连接
     try:
         with managing(chat.owner_id):
@@ -191,7 +192,7 @@ async def _judge(
 ) -> tuple[Kind, str | None]:
     """（这次算哪一种，不能存的理由）。
 
-    二维码可能发在群里，森空岛分不出是谁扫的：一个森空岛账号只能属于一个 QQ；为续期发的二维码只能由原来的账号扫。
+    森空岛分不出是谁扫的：一个森空岛账号只能属于一个 QQ；为续期发的二维码只能由原来的账号扫。
     """
     async with get_session() as session:
         bound = bool(await get_accounts(owner_id, session))
@@ -219,10 +220,9 @@ def _is_blocked(login: Login) -> bool:
 async def _refuse_blocked(chat: Chat) -> None:
     """被封的森空岛账号：不保存，回一句，再把发指令的这个人也封上（之后机器人不再理他）。
 
-    二维码贴在群里的不封他：封过的人扫一下别人的码，不能害别人也被封。再加一个账号的也不封：他自己绑着的是好的，
-    一封就连他的记录都删了，也许只是替朋友扫一下。所有者自己更不能封。
+    再加一个账号的不封他：他自己绑着的是好的，一封就连他的记录都删了，也许只是替朋友扫一下。所有者自己更不能封。
     """
-    if not (chat.open_to_all or chat.adding or chat.person in bot.owners):
+    if not (chat.adding or chat.person in bot.owners):
         with contextlib.suppress(OSError, ValueError, TypeError):  # 名单读不了、写不了：封不上他，该说的照说
             blocked.block([chat.person])
     logger.info("Skland binding: a blocked Skland account was refused")

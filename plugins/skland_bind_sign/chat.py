@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Set
+from typing import NoReturn
 
-from priestess import Message, answer, bot, logger, whisper
+from priestess import Message, answer, bot, finish, logger, whisper
 from priestess.qq.api import PlatformError
 from priestess.qq.content import Content
 from priestess.qq.outbox import NotSent, Sent
@@ -14,12 +15,15 @@ from . import reports
 
 SCAN = "请使用森空岛 App 扫描二维码绑定账号\n二维码只能由发指令的本人扫码，有效时间约两分钟"
 QR_IN_PRIVATE = "二维码已私聊发给你，请到和我的私聊里扫码"
-QR_ADD_FRIEND = "\n加我为好友后，下次二维码会私聊发给你，别人看不到"
+ADD_ME_FIRST = "为了你的账号安全，二维码只在私聊里发。请点我的头像加我为好友，再私聊我发 {command}"
+ASK_IN_PRIVATE = "二维码私聊发不过去，请直接私聊我发 {command}"  # 已经是好友的
 
 
 class Chat:
     """群里发的指令：二维码私聊发给本人，群里只说一句。/skl绑定 之后的回答也都私聊；/skl添加账号 只有二维码私聊，
-    角色列表和「确认」留在群里。不是好友，或者私聊发不出去，就都发在群里，二维码下面加一句加好友的提示。
+    角色列表和「确认」留在群里。
+
+    二维码绝不发在群里：谁看到了都可能抢先用它拿到成员的登录。不是好友，或者私聊发不出去，就请他私聊来发指令。
     """
 
     def __init__(self, asked: Message, owner_id: int, *, adding: bool, due: Set[str | None] = frozenset()) -> None:
@@ -27,19 +31,22 @@ class Chat:
         self.due = due  # 发二维码之前查出来要重新扫码的账号（森空岛的用户 id）
         self.person = asked.sender.id
         self.private = False  # 群里发的指令，接下来的回答走私聊
-        self.open_to_all = False  # 二维码贴在群里了，谁都能扫：扫码的不一定是发指令的人
+
+    async def only_friends(self) -> None:
+        """群里发的指令，他又不是好友：私聊注定发不出去，不用去要二维码，说一句就结束。"""
+        if self.asked.in_group and not bot.people.is_friend(self.person):
+            await self._end(ADD_ME_FIRST)
 
     async def send_qr(self, image: bytes) -> Sent:
-        """发二维码；返回的留着撤回。"""
+        """发二维码；返回的留着撤回。私聊发不出去就说一句，到此为止。"""
         parts = [SCAN, image]
-        if self.asked.in_group:  # 不是好友的话私聊注定发不出去，不用试
-            if bot.people.is_friend(self.person) and (sent := await self._privately(parts)) is not None:
-                self.private = not self.adding
-                await self._point_to_private()
-                return sent
-            self.open_to_all = True
-            parts.append(QR_ADD_FRIEND)
-        return await answer(parts, at_sender=True, reply_to=True)
+        if not self.asked.in_group:
+            return await answer(parts, reply_to=True)
+        if (sent := await self._privately(parts)) is None:
+            await self._end(ASK_IN_PRIVATE)
+        self.private = not self.adding
+        await self._point_to_private()
+        return sent
 
     async def say(self, text: str) -> None:
         if self.private and await self._privately(text) is not None:
@@ -57,12 +64,17 @@ class Chat:
         except PlatformError as e:
             logger.warning(f"Skland binding: the QR code was not recalled ({e})")
 
+    async def _end(self, text: str) -> NoReturn:
+        await finish(text.format(command="/skl添加账号" if self.adding else "/skl绑定"), at_sender=True)
+
     async def _privately(self, content: Content) -> Sent | None:
         """私聊发给本人，发不出去是 None。"""
         try:
             return await whisper(self.person, content)
         except NotSent as e:
-            logger.info(f"Skland binding: private reply not delivered ({e}); answered in the group")
+            if e.unclear:  # 没等到平台的回答，多半已经到了
+                return e.sent
+            logger.info(f"Skland binding: private reply not delivered ({e})")
             return None
 
     async def _point_to_private(self) -> None:
