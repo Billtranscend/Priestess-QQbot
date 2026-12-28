@@ -107,14 +107,6 @@ The program only reads these two files and also runs with an empty table (`{}`) 
 by the license of this repository. Use them under CC BY-NC-SA 4.0
 (https://creativecommons.org/licenses/by-nc-sa/4.0/).
 
-## Tailwind CSS
-
-- Source: https://github.com/tailwindlabs/tailwindcss
-- Used in: `plugins/skland/templates/bound_roles.html.jinja2`, whose styles were picked out of a
-  stylesheet built by Tailwind CSS 4.2.2.
-- License: MIT, Copyright (c) Tailwind Labs, Inc. The license text is the one printed above for
-  nonebot-plugin-skland, with this copyright line.
-
 ## Barlow Condensed
 
 - Source: https://github.com/jpt/barlow
@@ -155,8 +147,6 @@ folders of the plugins and in `plugins/skland/templates/` are contained in the r
 Arknights: Endfield, remain the property of Hypergryph, and are covered neither by the MIT license above nor by the
 license of this repository.
 
-The role list picture is laid out for the fonts Akrobat and Bender, which are not distributed with
-this repository; without them it uses Barlow Condensed.
 The screenshots under `docs/images/` contain names and artwork from Arknights and
 Arknights: Endfield, which are the property of their respective rights holders and are shown only
 to illustrate the bot's output.

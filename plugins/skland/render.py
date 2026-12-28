@@ -95,4 +95,4 @@ def _to_webp(image: bytes, long_page: bool) -> bytes:
 
 
 async def render_bound_roles_card(card: BoundRolesCard) -> bytes:
-    return await template_to_pic(TEMPLATES, "bound_roles.html.jinja2", width=706, scale=1.5, props=card)
+    return await template_to_pic(TEMPLATES, "bound_roles.html.jinja2", width=706, scale=1.5, props=card, ef_css=ef_theme.css())

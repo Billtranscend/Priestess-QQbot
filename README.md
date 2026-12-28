@@ -141,7 +141,6 @@ A QQ group bot for Arknights: Endfield and Arknights players. It talks to the QQ
 | [MagicStack/uvloop](https://github.com/MagicStack/uvloop) | 事件循环 | MIT / Apache-2.0 |
 | [mozillazg/python-pinyin](https://github.com/mozillazg/python-pinyin) | 同音字检索 | MIT |
 | [lincolnloop/python-qrcode](https://github.com/lincolnloop/python-qrcode) | 绑定用的二维码 | BSD-3-Clause |
-| [tailwindlabs/tailwindcss](https://github.com/tailwindlabs/tailwindcss) | 角色列表图的样式 | MIT |
 | [jpt/barlow](https://github.com/jpt/barlow) | Barlow Condensed 字体，图上的数字和英文 | SIL OFL 1.1 |
 | [文泉驿正黑](http://wenq.org/) | 图上的中文，部署时另外装 | GPL-2.0，允许嵌入 |
 | [psycopg/psycopg](https://github.com/psycopg/psycopg) | 用 PostgreSQL 时的驱动 | LGPL-3.0 |

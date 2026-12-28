@@ -241,6 +241,9 @@ async def new_page(**options: Any) -> AsyncIterator[Page]:
 
 # ── 画图 ───────────────────────────────────────────────────────
 
+# 页面里有外站的地址。SVG 的 xmlns 不算：它只是格式的名字，不会去下载
+_OUTSIDE = re.compile(r"""(?<!xmlns=['"])https?://""", re.I)
+
 # 图里从来不用嵌别的页面。file:// 的页面嵌得进本机的任何文件，哪天有一处外来的字没转义，也不能把文件画到图上
 _NO_FRAMES = "<meta http-equiv=\"Content-Security-Policy\" content=\"frame-src 'none'; object-src 'none'\">"
 
@@ -422,7 +425,7 @@ async def _draw(
     if local:
         html = _cache.localize(html, stats)
     # 注册路由会禁用浏览器缓存，即使没有一个请求实际走路由。
-    outside = not local or re.search(r"https?://", html, re.I) is not None
+    outside = not local or _OUTSIDE.search(html) is not None
 
     async def once(reuse: bool) -> tuple[bytes, bool]:
         async with _guard(), _sheet(scale, viewport, reuse=reuse) as sheet:

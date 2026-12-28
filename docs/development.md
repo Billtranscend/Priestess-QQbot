@@ -166,9 +166,6 @@ Python 也只在 3.12 上跑过：`priestess/watch.py` 的垃圾回收阈值是�
 - `/skl角色`、`/zmd抽卡记录`：`plugins/skland/render.py` 的 `QUALITY`；两款游戏的抽卡记录按列数定清晰度，在 `plugins/skland_ef_theme/gacha.py` 的 `SCALE`
 - `/卫`、`/卫戍榜`：`plugins/arknights_garrison/render.py`；`/mrfz欧非榜`：`plugins/skland_gacha_rank/arknights.py`；肉鸽：`plugins/arknights_roster/rogue.py`
 
-`/skl角色` 的图按 Akrobat 和 Bender 两种字体排，这两种字体不随仓库分发。把 `Akrobat-Bold.otf` 和 `Bender.otf` 放进
-`plugins/skland/templates/` 就会用上，没有时用自带的 Barlow Condensed。
-
 ## 改完以后
 
 先在测试群里把改动涉及的指令真的发一遍，没问题再更新到正式的机器人上。仓库里没有自动检查，改坏了不会有提醒。
