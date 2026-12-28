@@ -78,9 +78,9 @@ CSS = """
 .sanity .bar { display: flex; gap: 4px; height: 26px; margin: 9px 0 8px; }
 .sanity .bar i { flex: 0 1 var(--w); background: var(--c); }
 .sanity .bar u { flex: 1 1 0; background: repeating-linear-gradient(-45deg, var(--ef-chip) 0 6px, var(--ef-lit) 6px 12px); }
-.sanity .kinds { display: flex; gap: 26px; font-size: 20px; line-height: 26px; white-space: nowrap; }
+.sanity .kinds { display: flex; gap: 14px; font-size: 20px; line-height: 26px; white-space: nowrap; }
 .sanity .kinds i { display: inline-block; width: 14px; height: 14px; margin-right: 8px; background: var(--c); }
-.sanity .kinds b { margin-left: 6px; font: 600 22px/26px var(--ef-num); color: #f4f4f0; }
+.sanity .kinds b { margin-left: 6px; font: 600 20px/26px var(--ef-num); color: #f4f4f0; }
 
 .hive { position: relative; margin-top: 9px; background: var(--ef-panel); }
 .hx { position: absolute; width: var(--hex); height: calc(var(--hex) * 1.1547); }

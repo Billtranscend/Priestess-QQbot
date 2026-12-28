@@ -143,6 +143,7 @@ A QQ group bot for Arknights: Endfield and Arknights players. It talks to the QQ
 | [lincolnloop/python-qrcode](https://github.com/lincolnloop/python-qrcode) | 绑定用的二维码 | BSD-3-Clause |
 | [jpt/barlow](https://github.com/jpt/barlow) | Barlow Condensed 字体，图上的数字和英文 | SIL OFL 1.1 |
 | [文泉驿正黑](http://wenq.org/) | 图上的中文，部署时另外装 | GPL-2.0，允许嵌入 |
+| [HarmonyOS Sans](https://developer.huawei.com/consumer/cn/design/resource/) | 终末地图上的中文、英文和数字，自己下载，不装就用上面两种 | 华为的字体许可，仓库里没有字体文件 |
 | [psycopg/psycopg](https://github.com/psycopg/psycopg) | 用 PostgreSQL 时的驱动 | LGPL-3.0 |
 
 以前这个机器人跑在 [NoneBot2](https://github.com/nonebot/nonebot2) 上，用过它的 QQ 和 OneBot 适配器、[plugin-orm](https://github.com/nonebot/plugin-orm) 和 [plugin-localstore](https://github.com/nonebot/plugin-localstore)，还有 [nonebot-bison](https://github.com/MountainDash/nonebot-bison)、[nonebot-plugin-htmlrender](https://github.com/kexue-z/nonebot-plugin-htmlrender)、[nonebot-plugin-alconna](https://github.com/nonebot/plugin-alconna)、

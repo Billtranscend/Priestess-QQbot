@@ -14,6 +14,7 @@
 - [群名，和机器人退出的群](#群名和机器人退出的群)
 - [帮助图](#帮助图)
 - [配置](#配置)
+- [换字体](#换字体)
 - [推送 B 站动态](#推送-b-站动态)
 - [常见问题](#常见问题)
 
@@ -40,7 +41,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  priestess/  <-->  plugins/
 | Python 依赖 | `requirements.txt` | 照 `requirements.lock` 里的版本装，见第 3 步 |
 | 数据库 | 不用另外装 | 默认是 SQLite。我的机器人用的是 PostgreSQL 16，见 [用 PostgreSQL](#用-postgresql) |
 | 无头浏览器 | Playwright 的 Chromium | 出图用。装完 Python 依赖后要单独装一次，连同系统库，见第 3 步 |
-| 中文字体 | 文泉驿正黑（`fonts-wqy-zenhei`） | 图里的中文用它；数字和英文用仓库自带的 Barlow Condensed |
+| 中文字体 | 文泉驿正黑（`fonts-wqy-zenhei`） | 图里的中文用它；数字和英文用仓库自带的 Barlow Condensed。终末地的图可以换成 HarmonyOS Sans，见 [换字体](#换字体) |
 | 公网 IP | 最好固定 | 在平台上设了 IP 白名单的，IP 一变就连不上。机器人只往外连，不用开放端口，也不用域名 |
 | 网络 | 能访问下面这些网站 | QQ 开放平台必须连得上，其余的哪个连不上，就少哪一部分 |
 
@@ -264,6 +265,13 @@ SQLALCHEMY_ENGINE_OPTIONS='{"pool_size": 20, "max_overflow": 60}'
   抽卡同步一天内，没有单独规定的 15 分钟内。
 - 图上有几处时间按机器人进程的本地时间写：开盒的苏醒日和入职日，肉鸽和卫戍的对局时间，图底下的生成时间。
   服务器不在东八区时，给机器人进程设 `TZ=Asia/Shanghai`，示例 systemd 单元里已经有了。不设的话，北京时间 0 点到 8 点之间的日期会早一天。
+
+## 换字体
+
+我的机器人画终末地的图用的是 HarmonyOS Sans。它的许可不让单独分发，所以仓库里没有，不装也能用。
+
+想换的话，从华为开发者联盟的[设计资源](https://developer.huawei.com/consumer/cn/design/resource/)下载，
+把 `HarmonyOS_SansSC` 里的 Regular、Medium、Semibold、Bold 四个 `.ttf` 放进 `~/.local/share/fonts/`，运行 `fc-cache`，再重启机器人。
 
 ## 推送 B 站动态
 

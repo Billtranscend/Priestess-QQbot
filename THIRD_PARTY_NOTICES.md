@@ -116,6 +116,13 @@ by the license of this repository. Use them under CC BY-NC-SA 4.0
 - License: SIL Open Font License 1.1. The full license text is included as
   `plugins/ef_theme/fonts/OFL.txt`.
 
+## HarmonyOS Sans
+
+- Source: Huawei Device Co., Ltd., https://developer.huawei.com/consumer/cn/design/resource/
+- Used in: `plugins/ef_theme/__init__.py` names the installed font HarmonyOS Sans SC for the Endfield pictures. The font
+  files are not part of this repository; without them the pictures use WenQuanYi Zen Hei and Barlow Condensed.
+- License: HarmonyOS Sans Fonts License Agreement, Copyright 2021 Huawei Device Co., Ltd.
+
 ## Game data and assets
 
 The game data the bot shows is fetched at runtime and is not stored in this repository:

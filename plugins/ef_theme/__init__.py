@@ -2,7 +2,7 @@
 
 照终末地官网深色的几栏：近黑底、白字、细线，标题前一块带箭头的浅灰小牌，标签是深灰底、数值是浅灰底。黄、青、品红的
 细条只在页头和干员牌上，用官网的原色；成片的黄（进度条、六边形、满潜的星）用柔一些的 --ef-yellow，原色大片放在深底上刺眼。
-数字和标签用窄体拉丁字体，中日韩文字用 WenQuanYi Zen Hei（唯一装了的中文字体）。
+中文、字母和数字都用 HarmonyOS Sans SC；没装这套字体时，中文用 WenQuanYi Zen Hei，数字和标签用窄体拉丁字体。
 
 用法：把 `ef_theme.css()` 放在页面 <style> 最前面，后面接页面自己的规则，使用下面的
 --ef-* 变量和 .ef-* 组件。放在黄底、浅底上的字用 --ef-on。
@@ -25,6 +25,14 @@ _FONTS = "".join(
     for weight, name in ((500, "Medium"), (600, "SemiBold"), (700, "Bold"))
 )
 
+# HarmonyOS Sans SC 的许可不让单独分发，仓库里没有，要自己装；没装就用 --ef-cjk、--ef-num 里后面的字体。
+# 它的字在一行里偏高，放进标签、进度条这些矮框里看得出来：上下留白换成量出来的，字就在正中。
+_TEXT = "".join(
+    f'@font-face {{ font-family: "EF Text"; font-weight: {weight}; src: local("HarmonyOS Sans SC{name}"); '
+    "ascent-override: 98%; descent-override: 23%; line-gap-override: 0%; }\n"
+    for weight, name in (("400", ""), ("500", " Medium"), ("600", " Semibold"), ("700 900", " Bold"))
+)
+
 _BASE = """
 :root {
   --ef-bg: #121212; --ef-panel: #1c1c1c; --ef-panel-2: #282828; --ef-lit: #2e2e2e; --ef-chip: #3a3a3a; --ef-off: #4a4a4a;
@@ -34,8 +42,8 @@ _BASE = """
   --ef-yellow: #e4dc5c; --ef-silver: #b7bcc3; --ef-copper: #c2662c; --ef-red: #ff6b50; --ef-green: #4fc784;
   --ef-strip: linear-gradient(90deg, #fffa00 34%, #29e6a5 34% 67%, #f31cf3 67%);
   --ef-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M1 1 8.5 8.5M8.5 2.5V8.5H2.5' fill='none' stroke='%23191919' stroke-width='1.7'/%3E%3C/svg%3E") right 5px center / 10px 10px no-repeat #d9d9d9;
-  --ef-cjk: "WenQuanYi Zen Hei", sans-serif;
-  --ef-num: "EF Num", "Liberation Sans Narrow", "WenQuanYi Zen Hei", sans-serif;
+  --ef-cjk: "EF Text", "WenQuanYi Zen Hei", sans-serif;
+  --ef-num: "EF Text", "EF Num", "WenQuanYi Zen Hei", sans-serif;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body.ef { font-family: var(--ef-cjk); color: var(--ef-ink); background: var(--ef-bg); }
@@ -189,7 +197,7 @@ def fonts_css() -> str:
 
 def css() -> str:
     """字体 + 变量 + 共用组件；放在各页面自己的 CSS 前面。"""
-    return _FONTS + _BASE
+    return _FONTS + _TEXT + _BASE
 
 
 def head(kicker: str, title: str, subtitle: str = "", code: str = "") -> str:

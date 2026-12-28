@@ -72,7 +72,7 @@ h3 { display: flex; align-items: center; gap: 10px; margin: 20px 0 10px; font-si
 h3:before { content: ""; width: 7px; height: 23px; background: var(--accent); }
 h3 small { margin-left: auto; font-weight: 400; }
 .road { display: grid; grid-template-columns: repeat(%(line)d, 64px); gap: 9px 7px; padding: 17px; background: var(--panel); border: 1px solid var(--line); }
-.road > b { height: 64px; padding-right: 3px; text-align: right; font: 700 36px/62px var(--num); color: var(--ink); border-bottom: 5px solid var(--ink); }
+.road > b { height: 64px; padding-right: 3px; text-align: right; font: 700 33px/62px var(--num); white-space: nowrap; color: var(--ink); border-bottom: 5px solid var(--ink); }
 .road > b i { margin-left: 1px; font: 400 17px var(--cjk); color: var(--sub); }
 .road > b.none { opacity: .3; border-color: transparent; }
 .road > em { font: 600 25px/64px var(--num); text-align: center; color: var(--sub); }

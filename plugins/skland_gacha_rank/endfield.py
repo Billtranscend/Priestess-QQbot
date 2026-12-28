@@ -81,10 +81,10 @@ body { width: %dpx; padding: 26px; }
   font-size: 16px; color: var(--ef-sub); }
 .summary b { display: block; margin-top: 2px; font-family: var(--ef-num); font-weight: 700; font-size: 40px; line-height: 1.05; color: var(--ef-ink); }
 .summary div.hl b { display: inline-block; padding: 0 8px; background: var(--ef-yellow); border: 1px solid var(--ef-edge); color: var(--ef-on); }
-.mine { position: relative; margin-top: 12px; padding: 11px 16px 11px 24px; background: var(--ef-panel); font-size: 19px; }
+.mine { position: relative; margin-top: 12px; padding: 11px 10px 11px 20px; background: var(--ef-panel); font-size: 17.5px; }
 .mine:before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--ef-yellow); }
-.mine b { font-family: var(--ef-num); font-weight: 700; font-size: 24px; color: var(--ef-yellow); padding: 0 2px; }
-.mine i { font-style: normal; font-family: var(--ef-num); font-weight: 600; font-size: 22px; }
+.mine b { font-family: var(--ef-num); font-weight: 700; font-size: 22px; color: var(--ef-yellow); padding: 0 1px; }
+.mine i { font-style: normal; font-family: var(--ef-num); font-weight: 600; font-size: 20px; }
 .mine div + div { margin-top: 5px; }
 .mine em { font-style: normal; color: var(--ef-sub); }
 .pair { display: flex; gap: 14px; align-items: flex-start; }
@@ -101,7 +101,7 @@ td.nm div { display: flex; align-items: center; min-width: 0; }
 td.nm em { font-style: normal; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 td.nm s { text-decoration: none; flex: none; margin-left: 7px; padding: 0 5px; font-size: 12px; font-weight: 400; line-height: 1.5;
   color: var(--ef-ink); background: var(--ef-panel); border: 1px solid var(--ef-edge); vertical-align: 2px; }
-td.val { width: 104px; text-align: right; font-family: var(--ef-num); font-weight: 700; font-size: 25px; line-height: 1; }
+td.val { width: 104px; text-align: right; font-family: var(--ef-num); font-weight: 700; font-size: 24px; line-height: 1; }
 td.val small { font-family: var(--ef-cjk); font-size: 14px; color: var(--ef-sub); font-weight: 400; margin-left: 3px; }
 tr:nth-child(1) td.val b { font-weight: 700; background: var(--ef-yellow); padding: 0 4px; color: var(--ef-on); }
 td.val b { font-weight: 700; }

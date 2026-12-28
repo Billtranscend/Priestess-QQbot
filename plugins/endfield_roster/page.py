@@ -143,7 +143,7 @@ i, s, u, em { font-style: normal; text-decoration: none; }
 .sk polygon { fill: var(--ef-off); }
 .sk .on { fill: var(--ef-yellow); }
 .sk b { margin-left: 9px; font: 700 26px/35px var(--ef-num); color: #c9c9c9; }
-.gear { display: flex; align-items: center; gap: 5px; height: 53px; margin-top: 8px; }
+.gear { display: flex; align-items: center; gap: 4px; height: 53px; margin-top: 8px; }
 .eq { position: relative; width: 45px; height: 53px; background: repeating-linear-gradient(-45deg, rgba(0, 0, 0, .055) 0 1px, transparent 1px 5px), #f1f1f1;
   border-bottom: 4px solid var(--c); }
 .eq img { width: 41px; height: 36px; margin: 6px 2px 0; }
@@ -152,9 +152,8 @@ i, s, u, em { font-style: normal; text-decoration: none; }
 .eq.kind img { margin-top: 0; }
 .eq u { position: absolute; left: 0; right: 0; bottom: 0; height: 14px; text-align: center; font-size: 13px; line-height: 15.6px; font-weight: 700;
   background: #d9d9d9; color: var(--ef-on); }
-.eq u i { display: block; transform: translateY(-.8px); }  /* 字只能按整格挪，再抬一个像素才在正中 */
-.su { margin-left: 5px; font-size: 17px; line-height: 23px; color: #c2c2c2; }
-.su b { font: 600 20px/23px var(--ef-num); }
+.su { margin-left: 4px; font-size: 17px; line-height: 23px; color: #c2c2c2; }
+.su b { font: 600 18px/23px var(--ef-num); }
 .su .long { font-size: 14px; }
 .none { font-size: 19px; color: var(--ef-faint); }
 .wp.none { padding-left: 12px; border: 0; }
@@ -309,7 +308,7 @@ def _piece(equip: Equip | None) -> str:
         return '<div class="eq empty"></div>'
     data = equip.equipData
     model = MODEL.search(data.name)
-    css, said = (" kind", f"<u><i>{escape(model[1])}</i></u>") if model else ("", "")
+    css, said = (" kind", f"<u>{escape(model[1])}</u>") if model else ("", "")
     return f'<div class="eq{css}" style="{_color(rarity_of(data.rarity.key))}">{_img(data.iconUrl)}{said}</div>'
 
 

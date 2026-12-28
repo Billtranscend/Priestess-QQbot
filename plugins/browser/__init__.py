@@ -87,7 +87,8 @@ async def _launch() -> Chromium:
     playwright = _Playwright()
 
     async def launch() -> Browser:
-        return await (await playwright.start()).chromium.launch(timeout=LAUNCH_LIMIT * 1000)
+        # 默认按电脑屏幕的红绿蓝小格描字边，图放大后边上发彩；关掉就是干净的灰边
+        return await (await playwright.start()).chromium.launch(timeout=LAUNCH_LIMIT * 1000, args=["--disable-lcd-text"])
 
     launching = _start(launch())
     if not await _within(START_LIMIT, launching):
