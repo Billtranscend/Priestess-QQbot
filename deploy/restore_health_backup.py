@@ -20,8 +20,8 @@
 抽卡记录：character_id + gacha_ts + pos）：
   已在库里  同一个 id、同样的自然键：那次删除没有提交（备份可能比真正删掉的多），跳过
   写回      id 空着，自然键也不在库里：按原来的 id 写回
-  冲突      id 被别的行占了；自然键在库里换了 id（例如成员已经重新绑定）；或上一级（角色的账号、记录的角色）
-            冲突或不在库里。上一级不在这份备份里时（单独删掉的角色），库里有这个 id 就算数
+  冲突      id 被别的行占了；自然键在库里换了 id（例如成员已经重新绑定）；这个森空岛账号现在绑在别的成员那里；
+            或上一级（角色的账号、记录的角色）冲突或不在库里。上一级不在这份备份里时（单独删掉的角色），库里有这个 id 就算数
 """
 
 from __future__ import annotations
@@ -116,6 +116,8 @@ def verdict(db: sqlite3.Connection, table: str, row: dict, settled: dict[str, di
     # = 和 IS NULL 分开写：PostgreSQL 的 IS NOT DISTINCT FROM 用不上索引，一百多万条记录每查一次要半秒多
     where = " AND ".join(f"{key} = ?" if value is not None else f"{key} IS NULL" for key, value in zip(keys, natural))
     taken = db.execute(f"SELECT 1 FROM {table} WHERE {where}", [value for value in natural if value is not None]).fetchone()
+    if table == "skland_user" and not taken:  # 一个森空岛账号只能绑给一个成员，表上没有这条约束
+        taken = db.execute("SELECT 1 FROM skland_user WHERE skland_user_id = ?", (row["skland_user_id"],)).fetchone()
     return CLASH if taken else BACK
 
 

@@ -108,8 +108,8 @@ class Platform:
     def __init__(self, app_id: str, secret: str, *, base: str = API,
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.app_id, self._secret = app_id, secret
-        self._client = httpx.AsyncClient(base_url=base, follow_redirects=True, timeout=TIMEOUT, limits=LIMITS,
-                                         transport=transport)
+        # 不跟着跳转走：307 会把换 token 的请求连同 secret 原样再发给新地址
+        self._client = httpx.AsyncClient(base_url=base, timeout=TIMEOUT, limits=LIMITS, transport=transport)
         self._token, self._token_until = "", 0.0
         self._renewing: asyncio.Task[None] | None = None
 
@@ -230,7 +230,7 @@ class Platform:
 
     async def download(self, url: str) -> bytes:
         """下载一张图（不是平台的地址，不带 token）。"""
-        answer = await self._send("GET", url, timeout=60)
+        answer = await self._send("GET", url, timeout=60, follow_redirects=True)
         if answer.status_code != 200 or not answer.content:
             raise Refused(answer.status_code)
         return answer.content
@@ -250,6 +250,9 @@ class Platform:
 
     async def gateway(self) -> GatewayInfo:
         said = await self.call("GET", "/gateway/bot")
+        # 连上以后第一句就是 token，不能走明文。接口本身就在本机 http 上（演练）时，网关也是 ws
+        if self._client.base_url.scheme == "https" and not str(said["url"]).startswith("wss://"):
+            raise Unclear("the gateway address is not wss")
         limit = said["session_start_limit"]
         return GatewayInfo(str(said["url"]), int(limit["remaining"]), int(limit["reset_after"]) / 1000)
 

@@ -16,7 +16,7 @@ from typing import Any
 ROWS, PER_ROW = 5, 5  # 平台一条消息最多这么多排按钮，每排这么多个
 EVERYONE_MARK = "<qqbot-at-everyone />"
 MARKS = re.compile(r"<(?=qqbot-|@)|@(?=everyone)")
-LINK = re.compile(r"https?://\S+")
+LINK = re.compile(r"https?://[^\s<\[\\]+")  # 标记都以 < 或 [ 开头，反斜杠能抵消转义：到它们就停，后面的照样转义
 REFUSED_LINK = re.compile(r"https?://[^\s]+|(?<![\w@])(?:[\w-]+\.)+[a-z]{2,}(?:/[^\s]*)?", re.I)
 
 Button = tuple[str, str] | tuple[str, str, bool]  # 按钮上的字，点了发出的指令；第三项为 False 时只填进输入框

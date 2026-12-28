@@ -43,7 +43,8 @@ def _environment(folder: Path, filters: frozenset[tuple[str, Callable[..., Any]]
 
     过滤器也算在内：引入的宏在第一次用时就记住了它们，之后再换不起作用。
     """
-    environment = Environment(loader=FileSystemLoader(folder))
+    # 名字和图片地址都是别处给的，只能当字：页面里能执行脚本、能打开本机的文件，混进标签就会画到图上
+    environment = Environment(loader=FileSystemLoader(folder), autoescape=True)
     environment.filters.update(filters)
     return environment
 

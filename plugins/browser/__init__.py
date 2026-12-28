@@ -232,6 +232,9 @@ async def new_page(**options: Any) -> AsyncIterator[Page]:
 
 # ── 画图 ───────────────────────────────────────────────────────
 
+# 图里从来不用嵌别的页面。file:// 的页面嵌得进本机的任何文件，哪天有一处外来的字没转义，也不能把文件画到图上
+_NO_FRAMES = "<meta http-equiv=\"Content-Security-Policy\" content=\"frame-src 'none'; object-src 'none'\">"
+
 # 等字体和每张图片，返回是不是没有坏图。不调 image.decode()：调了它，个别图片截出的像素会变。
 _READY = """async () => {
   await document.fonts.ready;
@@ -405,6 +408,7 @@ async def _draw(
     html: str, viewport: ViewportSize, scale: float, base: str, timeout: float, scripted: bool,
 ) -> tuple[bytes, bool]:
     stats = PageStats()
+    html = html.replace("<head>", "<head>" + _NO_FRAMES, 1)
     local = base.startswith("file://") and not scripted
     if local:
         html = _cache.localize(html, stats)

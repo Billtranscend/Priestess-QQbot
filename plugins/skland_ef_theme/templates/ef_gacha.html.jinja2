@@ -1,7 +1,7 @@
 {#- Restyled from ef_gacha.html.jinja2 of nonebot-plugin-skland 0.7.1 (https://github.com/FrostN0v0/nonebot-plugin-skland), MIT License, Copyright (c) 2025 FrostN0v0. See THIRD_PARTY_NOTICES.md. -#}
 {% from "ef_gacha_macros.html.jinja2" import ef_pool_card %}
 {# 抽数：不含免费十连，免费十连单列 #}
-{% macro counted(pools, unit='<small>抽</small>') %}{{ pools | sum(attribute='paid') }}{{ unit }}{% if pools | sum(attribute='free') %}<em>另 免费{{ pools | sum(attribute='free') }}</em>{% endif %}{% endmacro %}
+{% macro counted(pools, unit='<small>抽</small>') %}{{ pools | sum(attribute='paid') }}{{ unit | safe }}{% if pools | sum(attribute='free') %}<em>另 免费{{ pools | sum(attribute='free') }}</em>{% endif %}{% endmacro %}
 {# 保底进度条：抽满 limit 必出六星 #}
 {% macro meter(label, pity, limit=80) %}
                     <div class="pity-meter">
@@ -243,7 +243,7 @@ img { display: block; }
             <div class="who">
                 <div class="avatar">{% if avatar_url %}<img src="{{ avatar_url }}" alt="avatar">{% endif %}</div>
                 <div>
-                    <h1>{{ nickname | e }}</h1>
+                    <h1>{{ nickname }}</h1>
                     <p>UID: {{ role_id }}</p>
                 </div>
             </div>

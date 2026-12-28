@@ -323,7 +323,8 @@ def parse_rich_styles(table: dict) -> dict[str, dict[str, str]]:
 
 
 def rich_class(name: str) -> str:
-    return "s-" + name.replace(".", "-")
+    """样式名要写进 class 属性和样式表：只留字母、数字、_ 和 -，别的字符能把它们截断。"""
+    return "s-" + re.sub(r"[^\w-]", "-", name)
 
 
 # <#term> 链接（法术附着、自然脆弱…）的样式来自 HyperlinkTextTable：用它自己的图标（iconPath）和
@@ -341,7 +342,7 @@ def parse_term_styles(table: dict, styles: dict[str, dict[str, str]]) -> dict[st
 
 
 def term_class(name: str) -> str:
-    return "h-" + name.replace(".", "-")
+    return "h-" + re.sub(r"[^\w-]", "-", name)
 
 
 def rich_to_html(text: str) -> str:
@@ -365,7 +366,7 @@ def rich_to_html(text: str) -> str:
             icon = ""
             if term is not None:
                 cls = f"rt {term_class(name)}" if term["color"] or term["icon"] else "plain"
-                icon = f'<i class="ti ti-{term["icon"]}"></i>' if term["icon"] else ""
+                icon = f'<i class="ti ti-{escape(term["icon"])}"></i>' if term["icon"] else ""
             elif "info" in name:
                 cls = "info"
             elif "vup" in name or "num" in name:

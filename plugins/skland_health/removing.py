@@ -76,10 +76,12 @@ def prune(now: float) -> int:
     """删掉超过 BACKUP_DAYS 天的删除前备份，返回删了几个文件。"""
     if not BACKUP_DIR.is_dir():  # 还没有任何删除前备份
         return 0
-    old = [path for path in BACKUP_DIR.iterdir() if path.suffix in (".json", ".jsonl") and path.is_file()
-           and now - path.stat().st_mtime > BACKUP_DAYS * 86400]
-    for path in old:
-        path.unlink()
+    with backup.lock:  # forget 正在改写的那份，要等它换好
+        old = [path for path in BACKUP_DIR.iterdir() if path.is_file() and (
+               path.suffix == ".tmp"  # forget 写到一半停了机剩下的：拿着锁还看得到，就没有人在写了
+               or path.suffix in (".json", ".jsonl") and now - path.stat().st_mtime > BACKUP_DAYS * 86400)]
+        for path in old:
+            path.unlink()
     return len(old)
 
 

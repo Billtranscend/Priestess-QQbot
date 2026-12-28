@@ -12,7 +12,6 @@
 }[props.mode] %}
 {% set states = {'bound': '已绑定', 'pending_bind': '待绑定', 'pending_unbind': '待解绑'} %}
 {% set games = {'arknights': '明日方舟', 'endfield': '明日方舟：终末地'} %}
-{% autoescape true %}
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -201,4 +200,3 @@ article > header em::before { content: ""; width: 2px; height: 12px; }
 </main>
 </body>
 </html>
-{% endautoescape %}

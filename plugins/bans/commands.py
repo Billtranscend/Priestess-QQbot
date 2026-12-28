@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Collection
 
 from sqlalchemy import func, select
 
@@ -59,15 +60,28 @@ async def _ban_lines(people: list[str]) -> list[str]:
     return lines
 
 
-async def ban_people(people: list[str]) -> Counter:
-    """封禁这些人：我不再理会他们，他们绑着的、最近被体检解绑的森空岛账号进封禁名单，然后马上清除（erase_blocked）。"""
+async def _accounts_of(people: list[str]) -> dict[str, set[str]]:
+    """每个人现在绑着哪些森空岛账号。"""
+    bound = select(Bind.platform_id, SkUser.skland_user_id).join(SkUser, SkUser.owner_id == Bind.bind_id)
+    accounts = defaultdict(set)
+    async with get_session() as session:
+        found = await session.execute(bound.where(Bind.platform == OPENID, Bind.platform_id.in_(people)))
+        for person, account in found.tuples():
+            accounts[person].add(account)
+    return accounts
+
+
+async def ban_people(people: list[str], seen: Collection[str] = ()) -> Counter:
+    """封禁这些人：我不再理会他们，他们绑着的、最近被体检解绑的森空岛账号进封禁名单，然后马上清除（erase_blocked）。
+
+    seen：问所有者的时候他们绑着的，后来自己解绑了、换个号又绑上的也封。"""
     async with get_session() as session:
         owners = set(await session.scalars(select(Bind.bind_id).where(Bind.platform == OPENID, Bind.platform_id.in_(people))))
         accounts = select(SkUser.id, SkUser.skland_user_id).where(SkUser.owner_id.in_(owners))
         bound = dict((await session.execute(accounts)).tuples().all())
     blocked_skland()  # 读坏了在这里就抛出：两份名单要么都写，要么都不写
     blocked.block(people)
-    skland = {account for account in bound.values() if account}
+    skland = {account for account in (*bound.values(), *seen) if account}
     block_skland(skland)  # 紧接着写，中间不等别的；翻备份要好一会儿，那时出了岔子，绑着的也已经封上了
     skland |= await forget_backups(owners, set(bound))
     block_skland(skland)
@@ -93,6 +107,7 @@ async def ban(asked: Asked) -> None:
         await finish("没找到要封的号（超级用户、机器人自己和已经封禁的号不算）")
     if len(found) > BAN_LIMIT:
         await finish(TOO_MANY.format(len(found)))
+    bound = await _accounts_of(found)  # 先记下：他在群里看得到这一问，等确认的时候自己解绑，就查不到他的账号了
     question = FOUND.format(len(found), "\n".join(await _ban_lines(found)))
     reply = await ask(question, lambda said: True, seconds=BAN_SECONDS, late="")
     if reply is None:
@@ -100,4 +115,5 @@ async def ban(asked: Asked) -> None:
     if reply.startswith("/"):
         await finish(NOT_AN_ANSWER)
     chosen = [found[index] for index in ban_choice(reply, len(found))]
-    await finish(ban_report(await ban_people(chosen)) if chosen else "好的，没有封禁")
+    seen = {account for person in chosen for account in bound[person]}
+    await finish(ban_report(await ban_people(chosen, seen)) if chosen else "好的，没有封禁")
