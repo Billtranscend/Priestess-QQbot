@@ -336,6 +336,8 @@ img { display: block; }
 .pool .ps b { display: block; font-family: var(--ak-num); font-weight: 700; font-size: 19px; line-height: 1.1; color: #fff; }
 .pool .ps b i { font-style: normal; color: var(--ak-faint); margin: 0 2px; }
 .pool .ps small { display: block; font-size: 11px; color: var(--ak-sub); }
+.pool .tint { padding: 5px 8px; border-bottom: 1px solid var(--ak-line); font-size: 14px; font-weight: 700; line-height: 20px; color: #fff; }
+.pool .tint i { display: inline-block; padding: 0 8px; margin-right: 7px; font-style: normal; background: rgba(255,138,31,.22); border: 1px solid var(--r6); }
 
 /* six-star rows, newest on top */
 .rec { padding: 5px 8px 6px; border-top: 1px solid var(--ak-line); }
@@ -343,7 +345,7 @@ img { display: block; }
 .rec.multi { background: rgba(255,138,31,.10); }
 .rec.lead { border-left: 3px solid var(--r6); padding-left: 5px; }
 .rec .grp { margin-bottom: 3px; }
-.rec .grp span { display: inline-block; font-size: 11px; font-weight: 700; line-height: 15px; padding: 0 6px; background: var(--r6); color: #101012; }
+.rec .grp span { display: inline-block; font-size: 14px; font-weight: 700; line-height: 20px; padding: 0 8px; background: var(--r6); color: #101012; }
 .rec.carry { padding: 4px 8px; font-size: 11px; color: var(--ak-faint); border-top: 1px dashed var(--ak-line-2); }
 .rec.none { padding: 8px; font-size: 12px; color: var(--ak-faint); }
 .rr { display: flex; gap: 8px; align-items: flex-start; }
@@ -422,7 +424,7 @@ def _six_row(six: Six, avatar, odds: Odds) -> str:
         tags.append('<span class="t unlucky">超非</span>')
     width = min(100, 18 + six.pulls / odds.hard * 82)
     fives = "".join(f'<div>{_img(avatar(char_id))}{f"<span>{count}</span>" if count > 1 else ""}</div>' for char_id, count in six.fives)
-    group = f'<div class="grp"><span>十连{six.batch}金</span></div>' if six.lead else ""
+    group = f'<div class="grp"><span>十连 {six.batch} 金</span></div>' if six.lead else ""
     classes = "rec" + (" multi" if six.batch > 1 else "") + (" lead" if six.lead else "")
     return (
         f'<div class="{classes}">{group}<div class="rr">'
@@ -446,12 +448,13 @@ def pool_card(pool: PoolView, avatar, now: float) -> str:
         rows.append(f'<div class="rec carry">接着前面卡池已垫的 {pool.carried} 抽算</div>')
     if not pool.sixes:
         rows.insert(0, '<div class="rec none">没有六星</div>')
+    tint = '<div class="tint"><i>橙底</i>十连多金</div>' if any(six.batch > 1 for six in pool.sixes) else ""
     return (
         f'<div class="pool {pool.kind}"><div class="ph"><div class="pn"><b>{escape(pool.name)}</b>'
         + (f'<span class="d">{span}</span>' if span else "")
         + f'{up_html}</div><div class="pc"><b>{pool.pulls}</b><small>抽</small></div></div>'
         f'<div class="ps"><div><b><span class="six">{len(pool.sixes)}</span>{spooks}</b><small>{six_label}</small></div>'
-        f'<div><b>{pool.left}</b><small>{"结束时已垫" if ended else "已垫"}</small></div></div>'
+        f'<div><b>{pool.left}</b><small>{"结束时已垫" if ended else "已垫"}</small></div></div>{tint}'
         f'<div class="recs">{"".join(rows)}</div></div>'
     )
 

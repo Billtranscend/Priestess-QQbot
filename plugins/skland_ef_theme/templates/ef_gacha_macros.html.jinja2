@@ -40,8 +40,8 @@
         {% set early, middle, late = row.count <= pool.rule.limit / 8, row.count >= pool.rule.limit * 9 / 16, row.count >= pool.rule.limit * 7 / 8 %}
         <div class="rec{% if several %} multi{% endif %}{% if several and row.last %} lead{% endif %}">
             {% if several and row.last %}
-            <div class="grp">
-                <span>十连{{ row.sixes }}金</span>
+            <div class="grp one">
+                <span>十连 {{ row.sixes }} 金</span>
             </div>
             {% endif %}
 
@@ -197,6 +197,9 @@
             <small>已垫</small>
         </div>
     </div>
+    {% if rows | selectattr("sixes", "gt", 1) | list %}
+    <div class="tint"><i>黄底</i>十连多金</div>
+    {% endif %}
 
     {# 卡池记录列表 #}
     <div class="recs">
