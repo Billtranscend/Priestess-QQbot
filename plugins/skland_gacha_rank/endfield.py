@@ -53,11 +53,13 @@ WEAPONS = Board(
 
 
 def pools_key() -> str:
-    """卡池表所认定的 UP 的指纹；还没加载时为空。"""
+    """卡池表所认定的 UP、保底带不带到下一期的指纹；还没加载时为空。"""
     tables = ef_gacha_pool_data.pool_table
     if not tables:
         return ""
-    said = sorted((pool_id, str(table.pool_type), str(table.up6_name or ""), sorted(table.up_six_char_ids)) for pool_id, table in tables.items())
+    said = sorted(
+        (pool_id, str(table.pool_type), str(table.up6_name or ""), sorted(table.up_six_char_ids), bool(table.rule and table.rule.shared))
+        for pool_id, table in tables.items())
     return hashlib.sha256(json.dumps(said, ensure_ascii=False).encode()).hexdigest()[:16]
 
 

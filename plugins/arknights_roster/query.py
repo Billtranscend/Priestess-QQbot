@@ -101,14 +101,19 @@ class OperatorQuery:
     factions: frozenset[str] = frozenset()
     races: frozenset[str] = frozenset()
     potentials: frozenset[int] = frozenset()
+    full_potential: int = 0  # 页头显示的潜能，是否已满要逐个看上限
     name: str = ""
     nicknamed: frozenset[str] = frozenset()  # name 是外号时，说的是这几位
 
     def matches(self, entry: OperatorCatalogEntry, character: Character | None) -> bool:
         if self.ownership is (OperatorOwnership.OWNED if character is None else OperatorOwnership.UNOWNED):
             return False
-        if self.potentials and (character is None or character.potentialRank + 1 not in self.potentials):
-            return False
+        if self.potentials or self.full_potential:
+            if character is None:
+                return False
+            full = self.full_potential and entry.max_potential > 0 and character.potentialRank >= entry.max_potential
+            if not full and character.potentialRank + 1 not in self.potentials:
+                return False
         if self.nicknamed:
             if entry.name not in self.nicknamed:
                 return False
@@ -132,8 +137,9 @@ class OperatorQuery:
         parts += ["/".join(sorted(chosen)) for chosen in (
             self.professions, self.branches, self.positions, self.genders, self.factions, self.races,
         ) if chosen]
-        if self.potentials:
-            parts.append(SHOWN_POTENTIAL.format(high_first(self.potentials)))
+        if self.potentials or self.full_potential:
+            shown = self.potentials | {self.full_potential} if self.full_potential else self.potentials
+            parts.append(SHOWN_POTENTIAL.format(high_first(shown)))
         if self.name:
             parts.append(SHOWN_NAME.format("/".join(sorted(self.nicknamed)) or self.name))
         return " · ".join(parts)
@@ -158,7 +164,9 @@ def _catalog_words(catalog: OperatorCatalog) -> dict[str, dict[str, str]]:
     races = [(race, race) for entry in entries for race in entry.races]
     words = {"branches": branches, "factions": factions, "races": [*races, *RACE_WORDS.items()]}
     return {
-        "professions": PROFESSION_WORDS, "positions": POSITION_WORDS, "genders": GENDER_WORDS,
+        "professions": {e.profession.casefold(): e.profession for e in entries if e.profession} | PROFESSION_WORDS,
+        "positions": {e.position.casefold(): e.position for e in entries if e.position} | POSITION_WORDS,
+        "genders": GENDER_WORDS,
         **{condition: {word.casefold(): value for word, value in pairs if word and value}
            for condition, pairs in words.items()},
     }
@@ -183,6 +191,7 @@ class _Reader:
         self.words = _catalog_words(catalog)
         self.chosen: dict[str, set[str]] = {condition: set() for condition in self.words}
         self.levels: dict[str, set[int] | None] = {RARITY: set(), POTENTIAL: set()}  # None：写过“全部”，不再限制
+        self.full_potential = 0
         self.ownership: OperatorOwnership | None = None
         self.sort: OperatorSort | None = None
         self.name = ""
@@ -238,7 +247,9 @@ class _Reader:
     def _level(self, word: str) -> bool:
         """星级和潜能，几个可以一起写。"""
         if word == "满潜":
-            label, text = POTENTIAL, "6"
+            if self.levels[POTENTIAL] is not None:
+                self.full_potential = max((e.max_potential for e in self.catalog.entries), default=5) + 1
+            return True
         elif match := POTENTIAL_WORD.fullmatch(word):
             label, text = POTENTIAL, match[1] or match[2]
         elif (stars := rarity_text(word)) and not self._names_somebody(word):  # 流星、陨星是干员
@@ -248,8 +259,11 @@ class _Reader:
         levels = self.levels[label]
         if text in ANY_LEVEL:
             self.levels[label] = None
+            if label == POTENTIAL:
+                self.full_potential = 0
         elif levels is not None:
-            levels.update(parse_levels(text, label))
+            highest = 6 if label == POTENTIAL else self.catalog.top_stars
+            levels.update(parse_levels(text, label, highest))
         return True
 
     def _condition(self, word: str) -> bool:
@@ -263,7 +277,7 @@ class _Reader:
         """没写排序方式时练度高的在前；未拥有的干员没有练度，按实装顺序。"""
         ownership = self.ownership or OperatorOwnership.OWNED
         unowned = ownership is OperatorOwnership.UNOWNED
-        if unowned and self.levels[POTENTIAL]:
+        if unowned and (self.levels[POTENTIAL] or self.full_potential):
             raise ValueError(UNOWNED_POTENTIAL)
         if unowned and self.sort in UNOWNED_SORT:
             raise ValueError(UNOWNED_SORT[self.sort])
@@ -272,7 +286,7 @@ class _Reader:
             sort=self.sort or (OperatorSort.RELEASE if unowned else OperatorSort.TRAINING),
             stars=frozenset(self.levels[RARITY] or ()),
             potentials=frozenset(self.levels[POTENTIAL] or ()),
-            name=self.name, nicknamed=self.nicknamed,
+            full_potential=self.full_potential, name=self.name, nicknamed=self.nicknamed,
             **{condition: frozenset(values) for condition, values in self.chosen.items()},
         )
 

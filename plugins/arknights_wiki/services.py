@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 from sqlalchemy import select
 
+from plugins.browser.cache import MAX_AGE
 from plugins.shared import SSL_CONTEXT, tell_superusers, write_json
 from plugins.skland.model import Character
 from plugins.skland_activity import status
@@ -34,6 +35,8 @@ SYNC_LIMIT = 30 * 60  # 秒：一次同步的上限，平时几分钟
 IMAGE_TIMEOUT = 20
 IMAGE_SECONDS = 60  # 一张小图从头到尾的上限；对方一点一点地发时上面那个不算超时，会一直占着名额
 IMAGE_LIMIT = 6
+IMAGE_RETRY = 6 * 3600
+_renew_after: dict[Path, float] = {}
 _image_slots = asyncio.Semaphore(IMAGE_LIMIT)
 _image_client: httpx.AsyncClient | None = None
 STATS_ZONE = "Asia/Shanghai"
@@ -52,7 +55,7 @@ MODULE = "uniequip_direction/{icon}.png"
 _last_resolver: lookup.Resolver | None = None
 _sync_lock = asyncio.Lock()
 _stats_lock = asyncio.Lock()
-_failures = {"count": 0, "alerted": False, "building": False, "costs": False}  # costs：刚换上的这一版折算不出理智
+_failures = {"count": 0, "alerted": False, "building": False, "pending": []}
 
 
 @lru_cache(maxsize=1)
@@ -113,17 +116,23 @@ def _refresh(client: httpx.Client, force: bool) -> str:
     if not force and usable and current.get("version") == version:
         return LATEST.format(version=data.version_label(version))
     _failures["building"] = True
+    tables.previous = current.get("resources", {})
     built = data.build_index(tables)
     if tables.fetch("data_version.txt").decode().strip() != version:
         raise ValueError
     count = len(built["operators"])
     if not count or count < len(current.get("operators", {})) * 0.8:
         raise ValueError
+    notices = [message for key, message in built.get("warnings", {}).items()
+               if key not in current.get("warnings", {})]
     if not built["training_costs"]:
-        _failures["costs"] = True
+        built["costs_stale"] = True
+        if not current.get("costs_stale"):
+            notices.append(COSTS_ALERT)
         built["training_costs"] = current.get("training_costs") or {}
     DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_json(INDEX_FILE, dict(built, version=version), separators=(",", ":"))
+    _failures.setdefault("pending", []).extend(notices)
     _warmup()
     return UPDATED.format(version=data.version_label(version), count=count)
 
@@ -144,16 +153,18 @@ async def _sync_failed(error: Exception) -> None:
 
 async def sync(force: bool = False) -> str:
     async with _sync_lock:
-        _failures.update(building=False, costs=False)
+        _failures["building"] = False
         try:
             message = await asyncio.to_thread(_download, force)
         except Exception as e:
             logger.warning(f"Arknights wiki sync failed: {type(e).__name__}")
             await _sync_failed(e)
-            return FAILED.format(reason=type(e).__name__)
-        _failures.update(count=0, alerted=False, building=False)
-        if _failures["costs"]:
-            await tell_superusers(COSTS_ALERT, WHO)
+            message = FAILED.format(reason=type(e).__name__)
+        else:
+            _failures.update(count=0, alerted=False, building=False)
+        pending = _failures.get("pending")
+        if pending and await tell_superusers("\n".join(dict.fromkeys(pending)), WHO):
+            pending.clear()
         return message
 
 
@@ -210,26 +221,39 @@ def startup() -> None:
     in_background(_first_look(), "Arknights wiki: the first check")
 
 
-async def _cached_image(client: httpx.AsyncClient, asset: str) -> str:
+async def _download_image(client: httpx.AsyncClient, asset: str, path: Path) -> None:
     """同一张图可能有多个请求同时下载，各用自己的临时文件。"""
     try:
-        if not re.fullmatch(r"[\w-]+/[\w.\[\]-]+\.png", asset):
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        async with _image_slots, asyncio.timeout(IMAGE_SECONDS):
+            response = await client.get(ASSETS + asset)
+        response.raise_for_status()
+        if not response.content.startswith(b"\x89PNG"):
             raise ValueError
-        path = IMAGE_DIR / asset
-        if not path.exists():
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            async with _image_slots, asyncio.timeout(IMAGE_SECONDS):
-                response = await client.get(ASSETS + asset)
-            response.raise_for_status()
-            if not response.content.startswith(b"\x89PNG"):
-                raise ValueError
-            tmp = path.with_name(f"{path.name}.{time.monotonic_ns()}.part")
-            tmp.write_bytes(response.content)
-            tmp.replace(path)
-        return path.as_uri()
+        tmp = path.with_name(f"{path.name}.{time.monotonic_ns()}.part")
+        tmp.write_bytes(response.content)
+        tmp.replace(path)
     except Exception as e:
         logger.warning(f"Arknights wiki image unavailable: {type(e).__name__}")
+
+
+async def _cached_image(client: httpx.AsyncClient, asset: str) -> str:
+    """有旧图就立即用，刷新失败也不能让后面的资料卡反复等图源。"""
+    if not re.fullmatch(r"[\w-]+/[\w.\[\]-]+\.png", asset):
         return ""
+    path = IMAGE_DIR / asset
+    try:
+        age = time.time() - path.stat().st_mtime
+    except FileNotFoundError:
+        await _download_image(client, asset, path)
+        return path.as_uri() if path.is_file() else ""
+    except OSError as e:
+        logger.warning(f"Arknights wiki image unavailable: {type(e).__name__}")
+        return ""
+    if age >= MAX_AGE and time.monotonic() >= _renew_after.get(path, 0):
+        _renew_after[path] = time.monotonic() + IMAGE_RETRY
+        in_background(_download_image(client, asset, path), "Arknights wiki: refresh image")
+    return path.as_uri()
 
 
 async def images(op: dict) -> dict[str, str]:

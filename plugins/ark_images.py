@@ -38,7 +38,7 @@ def remove_empty(path: Path) -> None:
             pass
 
 
-async def _one(path: Path, url: str, fetch: Fetch) -> bool:
+async def _one(path: Path, url: str, fetch: Fetch, refresh: bool) -> bool:
     while current := _pending.get(path):
         source, done = current
         # 等待者超时不能取消别人的下载。
@@ -51,14 +51,14 @@ async def _one(path: Path, url: str, fetch: Fetch) -> bool:
     success = None  # 领取者被取消时，等待者可以接手
     try:
         async with _slots:
-            success = cached(path) or await fetch(path, url)
+            success = (not refresh and cached(path)) or await fetch(path, url)
             return success
     finally:
         del _pending[path]
         done.set_result(success)
 
 
-async def run(jobs: Iterable[tuple[Path, str]], fetch: Fetch, workers: int) -> int:
+async def run(jobs: Iterable[tuple[Path, str]], fetch: Fetch, workers: int, *, refresh: bool = False) -> int:
     """各批次按需取下一张，排队时不为整份清单创建协程或占用连接。返回拿到了多少张。"""
     queue = iter(jobs)
     count = 0
@@ -71,7 +71,7 @@ async def run(jobs: Iterable[tuple[Path, str]], fetch: Fetch, workers: int) -> i
                 if job is None:
                     return
                 path, url = job
-                if await _one(path, url, fetch):  # 写成 count += await … 会用等待之前的数，同时进行的就少算了
+                if await _one(path, url, fetch, refresh):  # 写成 count += await … 会用等待之前的数，同时进行的就少算了
                     count += 1
 
     try:

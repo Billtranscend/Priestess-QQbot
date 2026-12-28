@@ -13,7 +13,7 @@
 两款游戏都读游戏内的官方公告，再加上解包的游戏数据：终末地用图鉴索引里的日历，明日方舟用 arknights.py 读的数据表。
 每个游戏的图片都仿照该游戏自己的风格（themes.py），每一行活动都显示该活动自己的横幅
 （终末地：来自 AKEData 的游戏页签图；明日方舟：官方公告里的），
-只下载一次，保存在插件的数据目录里。
+下载后存着；图鉴站的网址里没有版本，游戏更新后重新下载。
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ UPCOMING_DAYS = 14  # 日历往后看多少天
 LONG_WINDOW = timedelta(days=7)  # 持续一年的明日方舟模式（集成战略、生息演算、卫戍协议·规程）只在开放前后这么长时间内显示
 SOON = timedelta(days=3)  # 截止时间比这更近的会高亮
 WEEKDAYS = "一二三四五六日"
-# 终末地活动 id 前缀 -> 简短的类型标签；什么都没匹配上的 id 不加标签。
+# 终末地活动 id 前缀 -> 简短的类型标签；没有的用游戏表里的标签。
 ENDFIELD_KINDS = (
     ("activity_high_difficulty", "高难"), ("activity_stamina", "理智"), ("activity_checkin", "签到"), ("activity_char_trial", "试用"),
     ("characterguide", "干员"), ("web_", "网页"), ("activity_map", "探索"), ("activity_limited_formula", "制造"),
@@ -136,7 +136,7 @@ def _raw_endfield() -> dict:
         start = wiki_data.opens_at(row)
         if start and row.get("name"):
             lowered = row.get("id", "").lower()
-            kind = next((label for prefix, label in ENDFIELD_KINDS if lowered.startswith(prefix)), "")
+            kind = next((label for prefix, label in ENDFIELD_KINDS if lowered.startswith(prefix)), row.get("tag") or "")
             tab, color = row.get("tab") or "", row.get("color") or ""
             rows.append(
                 {
@@ -145,15 +145,17 @@ def _raw_endfield() -> dict:
                     "color": color if COLOR.fullmatch(color) else "",
                 }
             )
-    pool_rows = []
+    pool_rows, known = [], index.get("gacha_pools") or {}
     for row in calendar.get("pools") or []:
         start, end = wiki_data.opens_at(row), _parse(row.get("close", ""))
         if start:  # 限定武器池"于 3 次特许寻访后结束"：结束时间排定之前为 None
             pool_rows.append(
-                {"key": row.get("id", ""), "name": row["name"], "kind": "武器" if row.get("kind") == "weapon" else "角色", "up": row.get("up") or [], "start": start, "end": end, "link": row.get("link") or ""}
+                {"key": row.get("id", ""), "name": row["name"], "kind": "武器" if row.get("kind") == "weapon" else "角色", "up": row.get("up") or [], "start": start, "end": end, "link": row.get("link") or "",
+                 "rerun": (known.get(row.get("id")) or {}).get("pool_type") == "rerun"}
             )
     _mark_originals(pool_rows)
-    return {"activities": _unique(rows), "pools": pool_rows,
+    versions = [(_parse(row.get("open", "")), _parse(row.get("close", ""))) for row in calendar.get("versions") or []]
+    return {"activities": _unique(rows), "pools": pool_rows, "versions": versions,
             "source": merge.AKE_SOURCE.format(version=index.get("version", ""))}
 
 
@@ -166,8 +168,8 @@ def _endfield() -> dict:
 def _mark_originals(pool_rows: list[dict]) -> None:
     """复刻池记下它复刻的那个卡池（同类、同 UP、最近一次）：复刻沿用原池的图，官方图出来之前先用原池的。"""
     for p in pool_rows:
-        if p["key"].startswith("rerun_"):
-            before = [q for q in pool_rows if not q["key"].startswith("rerun_") and (q["kind"], q["up"]) == (p["kind"], p["up"]) and q["end"] and q["end"] <= p["start"]]
+        if p.get("rerun"):
+            before = [q for q in pool_rows if not q.get("rerun") and (q["kind"], q["up"]) == (p["kind"], p["up"]) and q["end"] and q["end"] <= p["start"]]
             p["original"] = max(before, key=lambda q: q["start"])["key"] if before else ""
 
 
@@ -183,6 +185,13 @@ def _pair_reruns(pool_rows: list[dict]) -> list[dict]:
     return [p for p in pool_rows if p not in paired]
 
 
+def ark_pool_periods() -> list[tuple[str, int, int]]:
+    """新寻访的表还没发布时，抽卡页用公告判断是否已经结束。"""
+    snapshot = sources.load(ARKNIGHTS_NOTICES_FILE, ArkSnapshot, ark_sources.WHO)
+    return [(event.name, int(event.start.timestamp()), int(event.end.timestamp()))
+            for event in snapshot.events if event.pool and event.end]
+
+
 def _arknights() -> dict:
     index, featured = arknights.load(ARKNIGHTS_FILE), arknights.featured()
     moment = lambda seconds: datetime.fromtimestamp(seconds, CN)
@@ -196,8 +205,17 @@ def _arknights() -> dict:
     pool_rows = []
     for p in index.get("pools") or []:
         up, note = featured.get(p["id"], []), arknights.note_of(p.get("six") or [])
-        if up or note:  # 没有固定 UP 也没列出任何内容（中坚甄选、UP 还没公布）：不显示
-            pool_rows.append({"key": p["id"], "name": p["name"], "kind": p["kind"], "up": up, "note": note, "start": moment(p["start"]), "end": moment(p["end"]), "art": ""})
+        kind, name = p["kind"], p["name"]
+        yearly = "跨年欢庆" in kind
+        if "rule" in p:  # 详情可能在游戏表之后才发布，不必等下个版本再改标签。
+            rule = arknights.gacha_table_data.rules.get(p["id"], p["rule"])
+            kind = rule.calendar_kind
+            yearly = "跨年欢庆" in rule.group
+            if name == p["kind"] and not yearly:
+                name = kind
+        if up or note or yearly:
+            pool_rows.append({"key": p["id"], "name": name, "kind": kind, "up": up, "note": note,
+                              "start": moment(p["start"]), "end": moment(p["end"]), "art": ""})
     data = {"activities": _unique(rows), "pools": pool_rows, "source": ARKNIGHTS_SOURCE}
     return ark_merge.merge(data, sources.load(ARKNIGHTS_NOTICES_FILE, ArkSnapshot, ark_sources.WHO))
 
@@ -381,8 +399,8 @@ def notice_html(game: Game, opened: list[dict], now: datetime, art: dict[str, st
     for a in opened:
         if a["end"]:
             end = f'<div class="end"><span>截止</span><b>{_moment(a["end"])}</b><em>还剩 {_span(a["end"] - now)}</em></div>'
-        else:
-            end = '<div class="end"><span>截止</span><b>常驻开放</b></div>'
+        else:  # 限时、但还不知道哪天结束的，不写截止
+            end = "" if a.get("limited") else '<div class="end"><span>截止</span><b>常驻开放</b></div>'
         src = art.get(a["key"], "")
         body += (
             f'<div class="hero{" pic" if src else ""}">{_art_box(src)}<div class="hk"><i>已开启</i>{theme.tag(a["kind"])}</div><h2>{escape(a["name"])}</h2>{end}'
@@ -401,8 +419,23 @@ async def _picture(html: str) -> bytes:
     return await ef_theme.render_page(html, WIDTH, height=600, template_path=wiki.DATA_DIR.as_uri())
 
 
+async def _sprite(url: str) -> str:
+    """图鉴站的活动图：网址里没有版本，和资料卡的图一起存，游戏更新后重新下载。
+
+    有的图那边只存了全小写的文件名，表里却写着大写（幸运萝卜的 cardGame）：两种都试，存着的那种先来。
+    """
+    folder, _, name = url.rpartition("/")
+    spellings = sorted(dict.fromkeys((name, name.lower())), key=lambda one: not (wiki.IMAGE_DIR / one).exists())
+    for spelling in spellings * ART_ATTEMPTS:
+        if src := await wiki._cached_image(f"{folder}/{spelling}", spelling):
+            return src
+    return ""
+
+
 async def _banner(url: str) -> str:
     """横幅的 file:// URI，第一次用时下载；拿不到时为 ""（那一行就不显示横幅）。"""
+    if url.startswith(wiki_data.IMAGE_BASE):
+        return await _sprite(url)
     suffix = ".png" if url.lower().split("?")[0].endswith(".png") else ".jpg"
     path = ART_DIR / (hashlib.sha1(url.encode()).hexdigest()[:20] + suffix)
     if not path.exists() or not path.stat().st_size:
@@ -412,9 +445,6 @@ async def _banner(url: str) -> str:
                         timeout=httpx.Timeout(30, connect=8), follow_redirects=True,
                         headers={"User-Agent": arknights.USER_AGENT}) as client:
                     response = await client.get(url)
-                if response.status_code == 404 and (name := url.rpartition("/")[2]) != name.lower():
-                    url = url[: -len(name)] + name.lower()  # 图鉴站有的图只存了全小写的文件名，表里却写着大写（幸运萝卜的 cardGame）
-                    continue
                 response.raise_for_status()
                 kind = response.headers.get("content-type", "")
                 if not kind.startswith("image/") or not 0 < len(response.content) <= ART_LIMIT:
@@ -657,6 +687,13 @@ async def _refresh_arknights() -> None:
         return
     if outcome != "unchanged":
         logger.info(f"Arknights calendar data {outcome}")
+    from plugins.arknights_garrison import render, view  # 用到时再取：不依赖插件的加载顺序
+
+    try:
+        issues = arknights.gacha_table_data.problems() | view.problems(view.game_index(), max(render.TIER_ICONS, default=0))
+        await ark_sources.check_table(ARKNIGHTS_NOTICES_FILE, arknights.load(ARKNIGHTS_FILE), datetime.now(CN), issues)
+    except Exception as e:
+        logger.warning(f"Arknights calendar data checks failed: {type(e).__name__}")
 
 
 @scheduler.scheduled_job("interval", seconds=NOTICES_SECONDS, id="game_calendar_arknights_notices")

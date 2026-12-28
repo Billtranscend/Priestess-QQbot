@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from itertools import accumulate
 from operator import itemgetter
 from typing import Any, TypeVar
@@ -17,8 +18,7 @@ GOLD = "item_gold"
 MASTERY = "item_char_skill_specialize_"  # 六种专精材料，编号都这样开头
 CARRIER = "item_expcard_stage2_high"  # 高级认知载体
 UNSOLD = ("item_plant_", "item_char_skill_crown")  # 没有本给，不折理智：种的和采的，存续的痕迹
-LOW_EXP, HIGH_EXP, WEAPON_EXP = "exp0", "exp2", "weapon_exp"  # 作战记录，认知载体，武器经验
-HIGH_EXP_FROM = 60  # 从这一级起，升级吃的是认知载体
+EXP, WEAPON_EXP = "exp{}", "weapon_exp"  # 干员的经验分几种（作战记录、认知载体），用 expType 填；武器的只有一种
 STAGES = "dungeon_resource"  # 常驻的资源本；活动本翻倍的那几周不能算数
 SHOPS = "shop_pay_"  # 常驻的兑换商店；活动商店的标价不能算数
 ENERGY_POINTS = "world_energy_point"  # 能量淤积点：给基质的本，关卡表里没有
@@ -27,7 +27,23 @@ ATTRIBUTE, PASSIVE = 3, 4  # 天赋节点的 nodeType；工业天赋（5）不�
 
 T = TypeVar("T")
 Load = Callable[[str], Any]
-Prices = dict[str, float]
+
+
+@dataclass(slots=True)
+class Prices:
+    """一个单位的材料（或经验）折合多少理智。"""
+
+    each: dict[str, float]
+    unknown: set[str] = field(default_factory=set)  # 要用到、却没有本给的：不计价，由 changes.problems 说出来
+
+    def cost(self, items: Iterable[dict] | None, gold: float = 0) -> float:
+        total = gold * self.each[GOLD]
+        for item in items or ():
+            kind = _kind(item["id"])
+            if item["count"] and kind not in self.each and not kind.startswith(UNSOLD):
+                self.unknown.add(kind)
+            total += item["count"] * self.each.get(kind, 0)
+        return total
 
 
 def _total(steps: Iterable[float]) -> list[float]:
@@ -52,8 +68,7 @@ def _bundle(load: Load, reward: str) -> list[dict]:
 
 
 def _prices(load: Load) -> Prices:
-    """一个单位的材料（或经验）折合多少理智。"""
-    exp = {item: (f"exp{row['expType']}", row["expGain"]) for item, row in load("ExpItemDataMap").items()}
+    exp = {item: (EXP.format(row["expType"]), row["expGain"]) for item, row in load("ExpItemDataMap").items()}
     exp |= {row["expItemId"]: (WEAPON_EXP, row["itemExp"]) for row in load("WeaponExpItemTable").values() if row["expItemId"]}
     best: dict[str, float] = {}
     for stage in load("DungeonTable").values():
@@ -68,7 +83,7 @@ def _prices(load: Load) -> Prices:
                 best[kind] = max(best.get(kind, 0), amount / stage["costStamina"])
     prices = {kind: 1 / amount for kind, amount in best.items() if amount}
     kind, points = exp[CARRIER]
-    return prices | {MASTERY: prices[kind] * points * _mastery_in_carriers(load)}
+    return Prices(prices | {MASTERY: prices[kind] * points * _mastery_in_carriers(load)})
 
 
 def _mastery_in_carriers(load: Load) -> float:
@@ -89,20 +104,10 @@ def _mastery_in_carriers(load: Load) -> float:
     return min(ratios)
 
 
-def _cost(prices: Prices, items: Iterable[dict] | None, gold: float = 0) -> float:
-    total = gold * prices[GOLD]
-    for item in items or ():
-        kind = _kind(item["id"])
-        if item["count"] and kind not in prices and not kind.startswith(UNSOLD):
-            raise ValueError(f"no stage gives {kind}")  # 宁可没有这个数，也不把新材料当成白送的
-        total += item["count"] * prices.get(kind, 0)
-    return total
-
-
 def _line(prices: Prices, nodes: Iterable[tuple[Any, dict]]) -> dict[str, float]:
     """一条线上的节点，各带着自己的先后 → 编号对上点到它（连同前面的）一共多少。"""
     placed = [node for _, node in sorted(nodes, key=itemgetter(0))]
-    spent = _total(_cost(prices, node["requiredItem"]) for node in placed)
+    spent = _total(prices.cost(node["requiredItem"]) for node in placed)
     return {node["nodeId"]: cost for node, cost in zip(placed, spent[1:], strict=True)}
 
 
@@ -126,7 +131,7 @@ def _talents(prices: Prices, row: dict) -> dict[str, float]:
 def _skills(prices: Prices, row: dict) -> Iterable[list[float]]:
     groups: dict[str, dict[int, float]] = {}
     for step in row["skillLevelUp"]:
-        groups.setdefault(step["skillGroupId"], {})[step["level"]] = _cost(prices, step["itemBundle"], step["goldCost"])
+        groups.setdefault(step["skillGroupId"], {})[step["level"]] = prices.cost(step["itemBundle"], step["goldCost"])
     return [_total(steps[level] for level in sorted(steps)) for steps in groups.values()]
 
 
@@ -155,26 +160,46 @@ def _etching(load: Load) -> list[list[float]]:
     return [_total(map(step, sorted(lines[line]["list"], key=itemgetter("termCost")))) for line in sorted(lines)]
 
 
+def _levels(prices: Prices, load: Load) -> list[float]:
+    """干员的等级。每一级吃哪种经验，照它那一档突破写着的。"""
+    levels, stages = load("CharLevelUpTable"), sorted(load("CharBreakTable").values(), key=itemgetter("maxLevel"))
+
+    def step(level: int) -> float:
+        stage = next((stage for stage in stages if level < stage["maxLevel"]), stages[-1])
+        row = levels[str(level)]
+        return row["exp"] * prices.each[EXP.format(stage["expType"])] + row["gold"] * prices.each[GOLD]
+
+    return _total(map(step, range(1, len(levels))))
+
+
+def _other_stages(load: Load) -> list[str]:
+    """要花理智、却不是上面那两类的本：可能是一类更划算的新本，没有算进价钱。"""
+    kinds = {row["dungeonCategory"] for row in load("DungeonTable").values() if row["costStamina"]}
+    kinds |= {row["gameCategory"] for row in load("GameMechanicTable").values() if row["costStamina"]}
+    return sorted(kinds - {STAGES, ENERGY_POINTS})
+
+
 def build_costs(load: Load) -> dict[str, Any]:
     """各样练到哪里一共折合多少理智。
 
     level、skill、weapon 从 1 级数起，weapon_break 从没突破数起，最后一个是练满要的；break、talents 按节点编号；
     etching 是基质的几个词条，各从 1 级数起。
+    unpriced 是没有本给、没计价的材料，other_stages 是没算进来的本：平时都是空的，有了就要人看一眼。
     """
     prices, growth, weapons = _prices(load), load("CharGrowthTable").values(), load("WeaponBasicTable").values()
-    levels, curves, breaks = load("CharLevelUpTable"), load("WeaponUpgradeTemplateTable"), load("WeaponBreakThroughTemplateTable")
-    return {
-        "level": _total(
-            step["exp"] * prices[LOW_EXP if level < HIGH_EXP_FROM else HIGH_EXP] + step["gold"] * prices[GOLD]
-            for level in range(1, len(levels)) if (step := levels[str(level)])),
+    curves, breaks = load("WeaponUpgradeTemplateTable"), load("WeaponBreakThroughTemplateTable")
+    costs = {
+        "level": _levels(prices, load),
         "break": _same((_promotions(prices, row) for row in growth), "a promotion"),
         "skill": _same((steps for row in growth for steps in _skills(prices, row)), "a skill"),
         "talents": {node: cost for row in growth for node, cost in _talents(prices, row).items()},
         "weapon": _same((_total(
-            step["lvUpExp"] * prices[WEAPON_EXP] + step["lvUpGold"] * prices[GOLD]
+            step["lvUpExp"] * prices.each[WEAPON_EXP] + step["lvUpGold"] * prices.each[GOLD]
             for step in curves[weapon["levelTemplateId"]]["list"][:-1]) for weapon in weapons), "a weapon level"),
         "weapon_break": _same((_total(
-            _cost(prices, step["breakItemList"], step["breakthroughGold"])
+            prices.cost(step["breakItemList"], step["breakthroughGold"])
             for step in breaks[weapon["breakthroughTemplateId"]]["list"][1:]) for weapon in weapons), "a weapon breakthrough"),
         "etching": _etching(load),
+        "other_stages": _other_stages(load),
     }
+    return costs | {"unpriced": sorted(prices.unknown)}  # 上面都算完了才知道有哪些

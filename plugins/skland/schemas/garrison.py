@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, OnErrorOmit
 
 NO_ACTIVITY = "卫戍协议资源未提供有效的当前活动"
 NO_VERSION = "卫戍协议资源未提供有效的当前版本"
@@ -199,3 +199,33 @@ class GarrisonData(BaseModel):
     history: GarrisonHistory
     career: GarrisonCareer = Field(default_factory=GarrisonCareer)
     gameUserInfo: GarrisonPlayer = Field(default_factory=GarrisonPlayer)
+
+
+class BadgeThreshold(BaseModel, frozen=True):
+    victorCount: int = Field(gt=0)
+    masterVictorCount: int = Field(gt=0)
+
+
+class GameTitle(BaseModel):
+    rank: int
+    txt: str = ""
+    type: str = ""
+
+
+class GameVersion(BaseModel):
+    # 单个策略没有标识、单个称号没有等级时，仍可使用同版本的其他条目。
+    bandDataListDict: dict[str, OnErrorOmit[BadgeThreshold]] = {}
+    playerTitleDataDict: dict[str, OnErrorOmit[GameTitle]] = {}
+    shopLevelDisplayDataDict: dict[int, object] = Field(default_factory=dict, exclude=True)
+    max_level: int = 0
+
+
+class GarrisonIndex(BaseModel):
+    """日历更新活动表时留下的小索引，版本号在不同活动间可能重复。"""
+
+    enemies: dict[str, str] = {}
+    names: dict[str, str] = {}
+    activities: dict[str, dict[str, GameVersion]] = {}
+
+    def rules(self, version: GarrisonVersion) -> GameVersion:
+        return self.activities.get(version.activityId, {}).get(version.versionId) or GameVersion()

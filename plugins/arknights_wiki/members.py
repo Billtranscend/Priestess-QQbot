@@ -90,7 +90,9 @@ def _operator_counts() -> dict:
     }
 
 
-def _count(stats: dict, row: TrainingRow, op: dict) -> None:
+def _count(
+    stats: dict, row: TrainingRow, op: dict, masteries: dict[str, int], grades: dict[str, int],
+) -> None:
     phase, level, potential, _, skills, default, modules = row
     stats["owned"] += 1
     at_top = phase == op["maxPhase"]
@@ -99,17 +101,21 @@ def _count(stats: dict, row: TrainingRow, op: dict) -> None:
     stats["full"] += op["maxPotentialLevel"] > 0 and potential >= op["maxPotentialLevel"]
     for sid, mastery in skills.items():
         counts = stats["skills"][sid]
-        counts["mastery"] += mastery == 3
+        cap = masteries.get(sid, 3)
+        counts["mastery"] += cap > 0 and mastery >= cap
         counts["default"] += sid == default
     for mid, grade in modules.items():
         counts = stats["modules"][mid]
         counts["unlocked"] += grade >= 1
-        counts["third"] += grade == 3
+        counts["third"] += grade >= grades.get(mid, 3)
 
 
 def summarize(path: Path, alive: set[int], now: float, operators: dict) -> dict:
     """先清除解绑、过期角色，再逐行解压统计，避免把所有账号同时放进内存。"""
     result = {"total": 0, "operators": defaultdict(_operator_counts)}
+    # 升变的技能和模组可能都记在本体的快照里，按各自的编号找上限。
+    masteries = {s["id"]: s.get("maxMastery", 3) for op in operators.values() for s in op.get("skills", ())}
+    grades = {m["id"]: m.get("maxLevel", 3) for op in operators.values() for m in op.get("modules", ())}
     skipped = 0
     with closing(_connect(path)) as db:
         with db:
@@ -131,7 +137,7 @@ def summarize(path: Path, alive: set[int], now: float, operators: dict) -> dict:
             for cid, row in roster.items():
                 if cid not in operators:
                     continue
-                _count(result["operators"][cid], row, operators[cid])
+                _count(result["operators"][cid], row, operators[cid], masteries, grades)
     if skipped:
         logger.warning(f"Arknights wiki aggregation skipped {skipped} invalid rosters")
     return result

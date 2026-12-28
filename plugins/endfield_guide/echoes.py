@@ -32,7 +32,7 @@ from sqlalchemy.orm import make_transient_to_detached
 import plugins.skland_activity as activity
 from plugins import members_file
 from plugins import skland_exits as exits
-from plugins.endfield_wiki.data import TIERS, split_stage_name
+from plugins.endfield_wiki.data import RECORDED, TIERS, split_stage_name
 from plugins.members import lists, members_by_openid
 from plugins.shared import tell_superusers, write_json
 from plugins.skland.model import Character, CharacterDefault, SkUser
@@ -44,7 +44,8 @@ from .builds import CARD_URL, BuildStore, extract, owned
 
 WAR_ECHOES_URL = "https://zonai.skland.com/api/v1/game/endfield/card/war-echoes"
 INDIE_HARD_URL = "https://zonai.skland.com/api/v1/game/endfield/card/indie-hard"  # 影拓丰碑
-DIFFICULTY_FIELDS = (("normalDungeon", "普通"), ("hardDungeon", "困难"), ("cruelDungeon", "残酷"))
+DIFFICULTY_FIELDS = tuple(zip(("normalDungeon", "hardDungeon", "cruelDungeon"), RECORDED["战争回响"]))
+MONUMENT_FIELDS = tuple(zip(("normalDungeon", "hardDungeon"), RECORDED["影拓丰碑"]))
 REQUEST_GAP = 2.0  # 同一个 worker 两次请求之间的间隔
 WORKERS = 10  # 每个出口同时拉取的群友数：10 个时森空岛没有变慢，和两款抽卡同步三项同时开也没有限流
 SAVE_SECONDS = 300  # 采集中途隔多久保存一次通关记录：整份约 30 MB
@@ -701,7 +702,7 @@ LEVEL_FIELDS = ("difficultyLevel", "level", "difficulty")  # dungeons 里的级�
 def _dungeons(group: dict) -> list[tuple[dict, str]]:
     """一组里的关卡和它的难度：normalDungeon 是普通、hardDungeon 是苦难；分级的丰碑（暴君武装）是 dungeons 列表，
     一级一个，难度为空，级别从关卡名（或级别字段）读。"""
-    pairs = [(group.get(field), difficulty) for field, difficulty in (("normalDungeon", "普通"), ("hardDungeon", "苦难"))]
+    pairs = [(group.get(field), difficulty) for field, difficulty in MONUMENT_FIELDS]
     pairs += [(dungeon, "") for dungeon in group.get("dungeons") or []]
     return [(dungeon, difficulty) for dungeon, difficulty in pairs if isinstance(dungeon, dict) and dungeon]
 

@@ -143,6 +143,14 @@ BindingCardMode = Literal["overview", "bind_confirmation", "unbind_selection", "
 BindingAccountState = Literal["bound", "pending_bind", "pending_unbind"]
 
 
+ARK_SERVERS = {"1": "官服", "2": "bilibili服"}
+SHORT_B = "B服"
+
+
+def ark_server(channel: str, server_name: str, *, short: bool = False) -> str:
+    return SHORT_B if short and channel == "2" else ARK_SERVERS.get(channel, server_name)
+
+
 class BoundRoleCardItem(BindingRoleSnapshot):
     index: int | None  # 在这款游戏里排第几；不能用的角色没有
     is_local_default: bool
@@ -154,7 +162,7 @@ class BoundRoleCardItem(BindingRoleSnapshot):
     @property
     def server_label(self) -> str:
         if self.app_code == "arknights":
-            return {"1": "官服", "2": "bilibili服"}.get(self.server_id, self.server_name)
+            return ark_server(self.server_id, self.server_name)
         return "国服" if self.server_name == "China" else self.server_name
 
 

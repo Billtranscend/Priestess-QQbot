@@ -45,18 +45,12 @@ PLACEHOLDER_NAME = "小黑盒导入"
 PLACEHOLDER_RARITY = 3  # 官方的稀有度从 0 算起：3 是四星（3、4 星分不出来；页面只画五星和六星）
 FIVE, SIX = 4, 5
 UNRECORDED = "小黑盒没有记下这个卡池"  # 小黑盒列出了 6 星，却不知道是在哪个卡池抽的（回复里合成一句说明）
-GENERIC_POOL_NAME = "适合多种场合的强力干员"  # 游戏表里标准寻访、中坚寻访等几百个卡池都叫这个
 SHARED = {"permanent": "standard", "act": "standard", "hardcore": "classic"}  # 小黑盒的卡池类型 -> 共用保底的组；限定池各自一组
 PITY_SLOT = {"standard": 1, "classic": 2}  # bottom_list 的顺序与页面的统计块一致：限定、标准、中坚
 GROUP_TOTAL = {"standard": "act_info", "classic": "normal_info"}  # head_info 里这一组的总抽数
 MATCH_WINDOW = 2 * 86400  # 按名称对应卡池时，开放时间最多差多少秒
 TIME_WINDOW = 6 * 3600  # 只按开放时间对应时最多差多少秒：小黑盒记的开始时间偶尔和游戏表差几分钟（见过 15:50 对 16:00）
-KIND_PREFIXES = {  # 同一时间开放好几个卡池时，按小黑盒的卡池类型挑
-    "limited": ("LIMITED", "LINKAGE"),
-    "permanent": ("NORM", "DOUBLE", "SINGLE", "SPECIAL"),
-    "act": ("NORM", "DOUBLE", "SINGLE", "SPECIAL"),
-    "hardcore": ("CLASSIC", "FESCLASSIC"),
-}
+KINDS = {"limited": "limited", "permanent": "standard", "act": "standard", "hardcore": "kernel"}
 CHAR_ID = re.compile(r"(char_\d+_[a-z0-9]+)")
 
 
@@ -68,6 +62,7 @@ class GamePool:
     name: str
     open: int
     close: int
+    kind: str = "standard"
 
 
 @dataclass
@@ -93,7 +88,7 @@ class PoolIndex:
         self.by_name: dict[str, list[GamePool]] = {}
         self.by_time = list(pools)
         for pool in self.by_time:
-            if pool.name != GENERIC_POOL_NAME:
+            if pool.name:
                 self.by_name.setdefault(_bare(pool.name), []).append(pool)
         self.by_time.sort(key=lambda p: p.open)
         self.starts = [p.open for p in self.by_time]
@@ -110,7 +105,7 @@ def _match(detail: dict, pools: PoolIndex, name: str) -> GamePool | None:
     right = bisect_right(pools.starts, start + TIME_WINDOW)
     near = sorted(pools.by_time[left:right], key=lambda p: abs(p.open - start))
     if len(near) > 1:
-        near = [p for p in near if p.pool_id.startswith(KIND_PREFIXES.get(detail.get("gacha_type"), ()))]
+        near = [p for p in near if p.kind == KINDS.get(detail.get("gacha_type"))]
     if len(near) > 1 and abs(near[0].open - start) == abs(near[1].open - start):
         return None  # 同时开放的同类卡池，分不出是哪一个
     return near[0] if near else None
@@ -128,7 +123,7 @@ def _six_stars(pool: dict) -> list[dict]:
 
 
 def _pool_name(game: GamePool, heybox_name: str) -> str:
-    return _bare(heybox_name) if game.name == GENERIC_POOL_NAME else _bare(game.name)
+    return _bare(game.name or heybox_name)
 
 
 def _place(group: list[_Pool], carried: int) -> dict[int, dict] | None:

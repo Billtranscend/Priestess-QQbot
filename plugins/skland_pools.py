@@ -1,14 +1,19 @@
-"""终末地的卡池表和游戏里卡池页的接口。这是普通模块（不是插件）：表由 skland_ef_pools 更新，别处只查。"""
+"""终末地的卡池表、游戏里卡池页的接口，和抽卡记录页的脚本里写着的规则。
+
+这是普通模块（不是插件）：两样都由 skland_ef_pools 更新，别处只查。
+"""
 
 from __future__ import annotations
 
 import json
+from functools import cache
 from typing import Any
 
 from loguru import logger
+from pydantic import BaseModel, Field
 
 from plugins.skland.config import DATA_DIR
-from plugins.skland.schemas.ef_gacha import EfGachaContentPool
+from plugins.skland.schemas.ef_gacha import RECORD_KINDS, EfGachaContentPool
 
 # 游戏内卡池页用的内容接口（公开，无需登录）：skland_ef_pools、skland_ef_theme、game_calendar 都从这里取卡池图
 POOL_CONTENT_URL = "https://ef-webview.hypergryph.com/api/content"
@@ -44,3 +49,34 @@ class PoolTable:
 
 
 ef_gacha_pool_data = PoolTable()
+
+
+RECORD_PAGE_FILE = DATA_DIR / "endfield" / "RecordPage.json"
+
+
+class RecordPage(BaseModel):
+    """游戏里抽卡记录那个网页的脚本里写着的；默认值是还没读到过时用的。"""
+
+    script: str = ""  # 读过的脚本的地址
+    kinds: dict[str, str] = Field(default_factory=lambda: dict(RECORD_KINDS))  # 角色卡池的种类 -> 问记录时的写法
+    background: str = "https://web.hycdn.cn/endfield/webview/_gacha/assets/img/weapon-banner-background.108fcc.png"  # 武器池横幅的底图
+    numbers: dict[str, str] = Field(default_factory=dict)  # 概率和保底的次数
+    rules: dict[str, str] = Field(default_factory=dict)  # 说明概率和保底的几段话
+    untold: str = ""  # 还没能告诉超级用户的话
+
+    @property
+    def up_rate(self) -> float:
+        """角色池出六星时，是当期 UP 的概率。"""
+        return float(self.numbers.get("CHAR_UP_RATE_6", "50%").rstrip("%")) / 100
+
+
+@cache
+def record_page() -> RecordPage:
+    """最近一次读到的；skland_ef_pools/official_page.py 存了新的以后清掉缓存。"""
+    try:
+        return RecordPage.model_validate_json(RECORD_PAGE_FILE.read_bytes())
+    except FileNotFoundError:
+        return RecordPage()
+    except (OSError, ValueError) as e:
+        logger.warning(f"Endfield record page notes not usable: {type(e).__name__}")
+        return RecordPage()

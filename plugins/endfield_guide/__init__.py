@@ -64,9 +64,9 @@ async def forget_members(owners: set[int]) -> int:
 
 
 CN = stages.CN
-DIFFICULTY_WORDS = {
-    "普通": "普通", "简单": "普通", "困难": "困难", "残酷": "残酷", "增辉": "残酷",
-    "苦难": "苦难", "镀层": "苦难", "高难": "苦难",
+# 难度的别的说法；游戏里的难度名从资料库的关卡里来（_difficulty_words）
+DIFFICULTY_ALIASES = {
+    "简单": "普通", "增辉": "残酷", "镀层": "苦难", "高难": "苦难",
     # 分级的丰碑：Ⅷ、VIII、8级 都是第八级（只写数字时 /敌人 关卡名 8 也认）
     **{tier: tier for tier in wiki_data.TIERS},
     **dict(zip(("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"), wiki_data.TIERS)),
@@ -227,12 +227,22 @@ def _resolve(endgame: dict, query: str) -> tuple[str, object] | None:
     return None
 
 
-def _words(text: str) -> tuple[str, str | None, list[tuple[int, bool]]]:
+def _difficulty_words(endgame: dict) -> dict[str, str]:
+    """成员能打的难度：各关现在有的，和它们别的说法。"""
+    return DIFFICULTY_ALIASES | {stage["difficulty"]: stage["difficulty"] for group in _stage_groups(endgame) for stage in group["stages"]}
+
+
+def _without_difficulty(text: str, endgame: dict) -> tuple[list[str], str | None]:
+    """指令后面的文字拆成（别的词，难度）。"""
+    words, known = text.split(), _difficulty_words(endgame)
+    return [w for w in words if w not in known], next((known[w] for w in words if w in known), None)
+
+
+def _words(text: str, endgame: dict) -> tuple[str, str | None, list[tuple[int, bool]]]:
     """从指令后面的文字里取出（名字，难度，序号）。序号按出现顺序，各带上是不是只写了数字（"2"，不是 "第2关"）。"""
-    words = text.split()
-    difficulty = next((DIFFICULTY_WORDS[w] for w in words if w in DIFFICULTY_WORDS), None)
+    words, difficulty = _without_difficulty(text, endgame)
     numbers = [(int(m.group(1)), w.isdigit()) for w in words if (m := STAGE_NUMBER.match(w))]
-    return "".join(w for w in words if w not in DIFFICULTY_WORDS and not STAGE_NUMBER.match(w)), difficulty, numbers
+    return "".join(w for w in words if not STAGE_NUMBER.match(w)), difficulty, numbers
 
 
 def _numbered(series: dict) -> str:
@@ -245,11 +255,17 @@ async def _foe_icons(groups: list[dict]) -> dict[str, str]:
     return dict(zip(ids, uris))
 
 
+def _terms() -> dict[str, str]:
+    """战争回响里几样东西游戏现在的叫法。"""
+    return wiki_data.TERMS | _endgame().get("terms", {})
+
+
 async def _rich_css() -> None:
-    """为接下来生成的页面准备游戏的文字颜色和术语图标（与图鉴卡片相同）。"""
+    """为接下来生成的页面准备游戏的叫法、文字颜色和术语图标（与图鉴卡片相同）。"""
     with contextlib.suppress(Exception):
         loaded = wiki._resolver()
         if loaded:
+            stages.GAME_TERMS = _terms()
             stages.RICH_CSS = await wiki.rich_css(loaded[0])
 
 
@@ -284,14 +300,21 @@ async def team_partners() -> dict[str, dict]:
     有人发 /竞速更新 不用全部重来。
     """
     async with _counting:
+        same = _one_person(wiki._resolver()[0]["operators"])
         written = (file.stat().st_mtime if file.exists() else 0 for file in (build_store.data_file, echo_store.optout_file))
-        key = (frozenset(wiki._resolver()[0]["operators"]), *written)
+        key = (frozenset(same.items()), *written)
         if _partners_cache["key"] != key:
             data, out = await _load_echoes(), echo_store.optout()
             # 退出统计的人不算进资料卡；共用的数据不能改，另建一份
             members = {owner: member for owner, member in data["members"].items() if owner not in out}
-            _partners_cache.update(key=key, value=await asyncio.to_thread(partners, {"members": members}, ENDMIN_IDS))
+            _partners_cache.update(key=key, value=await asyncio.to_thread(partners, {"members": members}, same))
         return _partners_cache["value"]
+
+
+def _one_person(operators: dict) -> dict[str, str]:
+    """干员的编号 -> 算作哪个编号：同名的几个是同一位（管理员的男、女和公用条目），都算第一个。"""
+    first: dict[str, str] = {}
+    return {cid: first.setdefault(one["name"], cid) for cid, one in operators.items()}
 
 
 async def _load_echoes() -> Mapping:
@@ -316,7 +339,7 @@ async def _load_echoes() -> Mapping:
 
 def _with_game_ids(data: dict, operators: dict) -> dict:
     """把 data 里森空岛的 md5(charId) 原地换成游戏里的干员 id。"""
-    by_hash = {hashlib.md5(cid.encode()).hexdigest(): cid for cid in [*operators, *ENDMIN_IDS, *ENDMIN_IDS.values()]}
+    by_hash = {hashlib.md5(cid.encode()).hexdigest(): cid for cid in operators}
     for member in data.get("members", {}).values():
         for record in member.get("records", {}).values():
             for char in record["team"]:
@@ -343,8 +366,8 @@ def _rotation(endgame: dict) -> tuple[dict, dict, list[dict]] | None:
 
 @command("敌人", "敌人属性", "敌人数值", "回响敌人", "丰碑敌人")
 async def show_enemies(asked: Asked) -> None:
-    query, difficulty, numbers = _words(asked.text)
     endgame = _endgame()
+    query, difficulty, numbers = _words(asked.text, endgame)
     monument = endgame.get("monument", [])
     query = query or {"回响敌人": "战争回响", "丰碑敌人": "影拓丰碑"}.get(asked.typed, "")
     if not query:
@@ -505,9 +528,7 @@ def _fmt_time(seconds: int) -> str:
 
 
 def _top_difficulty(group: dict) -> str:
-    if group.get("tiered"):
-        return group["stages"][-1]["difficulty"]
-    return "残酷" if group["mode"] == "战争回响" else "苦难"
+    return group["stages"][-1]["difficulty"]
 
 
 async def _icon(char_id: str) -> str:
@@ -557,7 +578,6 @@ td:last-child { width: 316px; white-space: nowrap; text-align: center; }
 """
 
 BOARD_WIDTH = 860
-ENDMIN_IDS = {"chr_0003_endminf": "chr_0002_endminm", "chr_9000_endmin": "chr_0002_endminm"}
 BOARD_FOOT = "用时与阵容来自森空岛最佳记录，精确到秒；阵容数字为 等级·潜能。数据 00:30–01:30 更新，不常玩的人隔几天<br>不想上榜可发 /攻略统计 退出"
 
 
@@ -588,13 +608,13 @@ async def _speed_card(data, pool, names, group, difficulty, requester, limit) ->
     me = next((i for i, (owner, _) in enumerate(ranking, 1) if owner == requester), None)
     if me and me > limit:
         shown = shown + [ranking[me - 1]]
-    rows = []
+    rows, goal = [], _terms()["goal"]
     for owner, rec in shown:
         rank = next(i for i, (one, _) in enumerate(ranking, 1) if one == owner)
         when = datetime.fromtimestamp(rec["at"], CN).strftime("%m/%d") if rec["at"] else ""
         rows.append(
             f'<tr class="{"me" if owner == requester else ""}"><td class="rk">{_rank(rank)}</td><td class="nm">{escape(names.get(owner) or NAMELESS)}</td>'
-            f'<td class="tm">{_fmt_time(rec["time"])}<small>{when}{" · 增辉" if rec.get("plus") else ""}</small></td>'
+            f'<td class="tm">{_fmt_time(rec["time"])}<small>{when}{f" · {escape(goal)}" if rec.get("plus") else ""}</small></td>'
             f"<td>{await _team_icons(rec['team'], operators)}</td></tr>"
         )
     return f'<div class="ef-sec">{header}<table>{"".join(rows)}</table></div>'
@@ -612,10 +632,9 @@ SPEED_MENU = (
 )
 
 
-def _parse_board_args(text: str) -> tuple[str, str | None]:
-    words = text.split()
-    difficulty = next((DIFFICULTY_WORDS[w] for w in words if w in DIFFICULTY_WORDS), None)
-    return "".join(w for w in words if w not in DIFFICULTY_WORDS), difficulty
+def _parse_board_args(text: str, endgame: dict) -> tuple[str, str | None]:
+    words, difficulty = _without_difficulty(text, endgame)
+    return "".join(words), difficulty
 
 
 def _monument_buttons(endgame: dict) -> Rows:
@@ -709,8 +728,8 @@ def _single_title(group: dict) -> tuple[str, str]:
 
 @command("竞速榜")
 async def speed_board(asked: Asked) -> None:
-    query, difficulty = _parse_board_args(asked.text)
     endgame = _endgame()
+    query, difficulty = _parse_board_args(asked.text, endgame)
     if not query:
         await send_buttons("**竞速榜** 请选择要查询的榜单", _speed_buttons(endgame), fallback=SPEED_MENU)
         return
@@ -732,8 +751,8 @@ async def speed_board(asked: Asked) -> None:
 
 @command("回响竞速", "战争回响竞速", "战争回响")
 async def echo_speed(asked: Asked) -> None:
-    query, difficulty = _parse_board_args(asked.text)
     endgame = _endgame()
+    query, difficulty = _parse_board_args(asked.text, endgame)
     if not query:
         groups, coming = _week_groups(endgame), _coming(endgame)
         if not groups:
@@ -769,8 +788,8 @@ async def _send_monument_series(asked: Asked, series: dict, difficulty: str | No
 
 @command("丰碑竞速", "影拓丰碑竞速", "影拓丰碑")
 async def monument_speed(asked: Asked) -> None:
-    query, difficulty = _parse_board_args(asked.text)
     endgame = _endgame()
+    query, difficulty = _parse_board_args(asked.text, endgame)
     query = query.removesuffix("丰碑")
     if not query:
         await _offer_monuments(endgame)

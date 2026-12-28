@@ -155,8 +155,9 @@ The game data the bot shows is fetched at runtime and is not stored in this repo
   bound their account. Early gacha records from Heybox (https://www.xiaoheihe.cn/), only when a member asks for an
   import. They are stored in the bot's own database, not in this repository.
 
-Three numbers in `plugins/arknights_wiki/costs.py` (what materials are worth in sanity) were measured with the drop
-rates of Penguin Statistics (https://penguin-stats.io/, CC BY-NC 4.0). Nothing is fetched from it at runtime.
+What the Arknights materials are worth in sanity is worked out from the drop rates of Penguin Statistics
+(https://penguin-stats.io/, CC BY-NC 4.0), fetched once with every new version of the game data. The page that shows it
+names the source.
 
 One table of addresses is stored: `plugins/skland_ef_pools/banners.json`, the banner pictures of past Endfield pools,
 which the game's own pool page no longer knows. Most of them are the ones listed in FrostN0v0/EndfieldGachaPoolTable

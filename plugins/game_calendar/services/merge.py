@@ -13,10 +13,11 @@ from .official import LEVEL, UPDATE
 AKE_SOURCE = "AKEData 游戏解包（版本 {version}）"
 OFFICIAL = "官方公告"
 SOURCE_SEPARATOR = " · "
-KINDS = (
+KINDS = (  # 公告里的一条是哪一种，先看标题里有没有这些词，再看标题自己写着的类型
     ("赛季", "赛季"), ("新区域", "区域"), ("新系列", "丰碑"), ("签到", "签到"),
     ("作战演练", "试用"), ("网页", "网页"), ("理智补给", "理智"),
 )
+SAID = {"叙事": "干员", "引入": "探索"}  # 标题自己写的类型 -> 解包收进来以后日历上的标签，免得同一个活动前后两个样
 POOL_KINDS = {"operator": "角色", "arsenal": "武器"}  # 和解包卡池行的类别一样
 UPDATE_KIND = "更新"
 NEW_LEVEL = "·新关卡"
@@ -87,18 +88,25 @@ def _times(entry: Entry, version: Version | None) -> dict[str, datetime | None]:
     return {"start": event.start, "end": (end or event.end) if event.until_maintenance else (event.end or end)}
 
 
-def _extra(event: Event) -> dict:
-    """解包里没有的一条。"""
-    name = event.title
+def _name(event: Event) -> str:
+    """公告里的一条在日历上叫什么。"""
     if event.pool:
-        name = name.split("」")[0].lstrip("「")
-    elif event.category == "update":
-        name = re.sub(rf"\s*({UPDATE}|{LEVEL})$", r" \1", name.replace("「", "").replace("」", ""))
-    kind = next((kind for part, kind in KINDS if part in event.title), "")
+        return event.title.split("」")[0].lstrip("「")
+    if event.category == "update":
+        return re.sub(rf"\s*({UPDATE}|{LEVEL})$", r" \1", event.title.replace("「", "").replace("」", ""))
+    return event.title
+
+
+def _extra(event: Event) -> dict:
+    """解包里没有的一条。限时活动也发开放通知（told）：解包有时先放出时间，名字晚几天才到；赛季这类子项，和没写哪天结束的（多半是常驻玩法的更新）不发。"""
+    name = _name(event)
+    kind = next((kind for part, kind in KINDS if part in event.title), SAID.get(event.kind, event.kind))
     if event.category == "update":
         kind = UPDATE_KIND
+    timed = event.category == "limited" and bool(event.end or event.until_maintenance)
     return {"key": f"{EXTRA}{event.category}:{name}|{event.start.isoformat()}", "name": name,
             "kind": POOL_KINDS.get(event.category, kind), "up": list(event.up), "extra": True,
+            "keys": {key(name, event.start)}, "told": timed and not SERIES.match(name),
             "instant": event.category == "update"}
 
 
@@ -106,7 +114,9 @@ def _row(entry: Entry, version: Version | None) -> dict:
     event = entry.official
     row = entry.raw.copy() if entry.raw else _extra(event)
     if entry.raw and "keys" in entry.raw:
-        row["notice"] = entry.raw
+        # 公告写的名字和时间也记在 keys 里：先照公告通知过的，解包补上以后不再通知一次
+        row["notice"] = {**entry.raw, "start": _reopened(entry.raw["start"], version),
+                         "keys": entry.raw["keys"] | ({key(_name(event), event.start)} if event else set())}
         row["order"] = entry.order
     if entry.raw and event and row["name"].endswith(NEW_LEVEL):
         row["name"] = event.title
@@ -154,6 +164,9 @@ def key(name: str, start: datetime) -> str:
 
 
 def notices(items: list[dict]) -> list[dict]:
-    """通知只用原始解包的名字、时间和去重键，包括首次运行的历史记录。"""
+    """通知用原始解包的名字和时间，包括首次运行的历史记录；只有停服中开始的，时间改成公告里的开服时间。
+
+    解包里还没有的限时活动照公告的排在后面。解包一条都没有是数据还没同步：不能只凭公告就算开始记录。
+    """
     original = sorted((a for a in items if not a.get("extra")), key=lambda a: a.get("order", 0))
-    return [a.get("notice", a) for a in original]
+    return [a.get("notice", a) for a in original] + [a for a in items if original and a.get("told")]

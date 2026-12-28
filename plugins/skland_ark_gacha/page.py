@@ -21,58 +21,40 @@ from html import escape
 from operator import itemgetter
 
 from plugins import ark_theme
+from plugins.ark_tables import DEFAULT_ODDS, KERNEL, Odds, PoolRule, gacha_table_data
 from plugins.skland.services.gacha import ARK_SIX, ArkPool, Pull
 
 CN = timezone(timedelta(hours=8))
 FIVE = 4  # 官方的稀有度从 0 算起
-SOFT_PITY, STEP, BASE = 50, 2, 2  # 连续 50 抽没有六星后每抽加 2%，基础 2%
-HARD_PITY = 99
-
-# 卡池规则类型（游戏表 gachaRuleType）；表里还没有的卡池按 id 前缀认
-PREFIX_RULE = (
-    ("CLASSIC_ATTAIN_", 7), ("CLASSIC_DOUBLE_", 10), ("FESCLASSIC_", 6), ("CLASSIC_", 4), ("LIMITED_", 1), ("LINKAGE_", 2),
-    ("ATTAIN_", 3), ("SINGLE_", 5), ("SPECIAL_", 8), ("DOUBLE_", 9), ("RETURN_", 11), ("NORM_", 0),
-)
-BOOT = "BOOT_"  # 新手寻访：不在游戏表里
-LIMITED_RULES = {1, 2, 3}  # 限定、联动、跨年欢庆
-KERNEL_RULES = {4, 6, 7, 10}  # 中坚寻访、中坚甄选、跨年欢庆·中坚
-STANDARD_CHAIN = {0, 5, 8, 9, 12}  # 共用标准寻访保底
-KERNEL_CHAIN = {4, 6, 10}  # 共用中坚寻访保底
 KINDS = (("limited", "限定池"), ("standard", "常驻池"), ("kernel", "中坚池"))
 TITLES = dict(KINDS)
-CHAIN_LABEL = {"standard": "标准寻访保底", "kernel": "中坚寻访保底"}
+SHARED_NOTE = "{}的保底在各期之间继承"
+SINGLE_NOTE = "{}的保底每期单独计算，卡池结束清零"
+SELECTION_NOTE = "，{}也接着算"
+SEPARATE_NOTE = "{}单独计算"
+PITY_LABEL = "{}保底"
 LUCKY, UNLUCKY = 10, 70  # 不超过 10 抽出的标“超欧”，70 抽以上的标“超非”
 COLUMN_COUNTS = (1, 3)  # 一列放得下就一列，放不下直接排三列（不排两列：图短一些）
 UNLISTED_OPEN = 14 * 86400  # 游戏表里还没有的卡池：最后一抽在两周内就当它还开着
 
 
 def rule_of(pool: ArkPool) -> int:
-    """卡池的规则类型：游戏表里有就用表里的，没有（新卡池、新手寻访）按 id 前缀认，认不出算标准寻访。"""
-    if pool.opened:
-        return pool.rule
-    return next((rule for prefix, rule in PREFIX_RULE if pool.pool_id.startswith(prefix)), 0)
+    """只在游戏表里还没有这个卡池时按同前缀的多数规则推断。"""
+    return pool.rule if pool.opened or pool.rule == -1 else gacha_table_data.rules.guess(pool.pool_id)
 
 
-def kind_of(rule: int) -> str:
-    return "limited" if rule in LIMITED_RULES else "kernel" if rule in KERNEL_RULES else "standard"
+def chance(missed: int, odds: Odds = DEFAULT_ODDS) -> float:
+    """连续 missed 抽没有六星时，下一抽出六星的概率（%）。"""
+    return min(100, odds.base + odds.step * max(0, missed - odds.soft + 1))
 
 
-def chain_of(pool_id: str, rule: int) -> str:
-    """共用保底的组名；自己计保底的卡池用它自己的 id。"""
-    if pool_id.startswith(BOOT):
-        return pool_id
-    return "standard" if rule in STANDARD_CHAIN else "kernel" if rule in KERNEL_CHAIN else pool_id
-
-
-def chance(missed: int) -> int:
-    """连续 `missed` 抽没有六星时，下一抽出六星的概率（%）。"""
-    return min(100, BASE + STEP * max(0, missed - SOFT_PITY + 1))
-
-
-@lru_cache(maxsize=HARD_PITY + 1)
-def pulls_to_six(missed: int) -> float:
-    """连续 `missed` 抽没有六星时，平均还要几抽出六星。"""
-    return 1 + (1 - chance(missed) / 100) * pulls_to_six(missed + 1) if missed + 1 < HARD_PITY else 1.0
+@lru_cache(maxsize=512)
+def pulls_to_six(missed: int, odds: Odds = DEFAULT_ODDS) -> float:
+    """连续 missed 抽没有六星时，平均还要几抽出六星。"""
+    average = 1.0
+    for count in range(odds.hard - 2, missed - 1, -1):
+        average = 1 + (1 - chance(count, odds) / 100) * average
+    return average
 
 
 # ── 统计 ──────────────────────────────────────────────────────
@@ -101,8 +83,7 @@ class PoolView:
     opened: int
     closed: int
     up_six: list[str]
-    kind: str = ""
-    chain: str = ""
+    policy: PoolRule = field(init=False)
     pulls: int = 0
     sixes: list[Six] = field(default_factory=list)
     carried: int = 0  # 第一抽之前，这条保底已经垫了多少
@@ -110,16 +91,26 @@ class PoolView:
     newest: int = 0  # 最后一抽的时间
 
     def __post_init__(self) -> None:
-        self.kind, self.chain = kind_of(self.rule), chain_of(self.pool_id, self.rule)
+        self.policy = gacha_table_data.rules.get(self.pool_id, self.rule)
+
+    @property
+    def kind(self) -> str:
+        return self.policy.kind
+
+    @property
+    def chain(self) -> str:
+        return self.policy.group if self.shared else self.pool_id
 
     @property
     def shared(self) -> bool:
-        return self.chain in CHAIN_LABEL
+        return self.policy.shared
 
     def is_open(self, now: float) -> bool:
+        if self.policy.beginner:
+            return False
         if self.closed:
             return self.closed > now
-        return not self.pool_id.startswith(BOOT) and now - self.newest < UNLISTED_OPEN
+        return now - self.newest < UNLISTED_OPEN
 
     @property
     def spooks(self) -> int:
@@ -130,10 +121,11 @@ class PoolView:
 class Pity:
     label: str
     missed: int
+    odds: Odds = DEFAULT_ODDS
 
     @property
-    def chance(self) -> int:
-        return chance(self.missed)
+    def chance(self) -> float:
+        return chance(self.missed, self.odds)
 
 
 @dataclass
@@ -183,9 +175,19 @@ class Summary:
 def summarize(grouped: list[ArkPool], now: float) -> Summary:
     """分好卡池的记录 -> 各卡池的六星、各类的统计和当前保底。"""
     views, chains = [], defaultdict(list)
+    periods = None
     for pool in grouped:
         view = PoolView(pool.pool_id, pool.name, rule_of(pool), pool.opened, pool.closed, pool.up_six)
         view.newest = max(pull.ts for pull in pool.pulls)
+        if not (pool.opened or pool.closed or view.policy.beginner):
+            if periods is None:
+                from plugins.game_calendar import ark_pool_periods  # 用到时再取：不依赖插件的加载顺序
+
+                periods = ark_pool_periods()
+            for name, start, end in periods:
+                if pool.name == name and start <= view.newest <= end:
+                    view.closed = end
+                    break
         views.append(view)
         chains[view.chain] += [(pull, view) for pull in pool.pulls]
     left = {chain: _walk(sorted(items, key=itemgetter(0))) for chain, items in chains.items()}
@@ -235,8 +237,12 @@ def _mark_batches(view: PoolView) -> None:
 
 def _pity(pools: list[PoolView], left: dict[str, int], now: float) -> list[Pity]:
     """这一类卡池现在的保底：共用的那条，加上还开着的、自己计保底的卡池。"""
-    out = [Pity(CHAIN_LABEL[chain], left[chain]) for chain in CHAIN_LABEL if any(pool.chain == chain for pool in pools)]
-    out += [Pity(pool.name, pool.left) for pool in pools if not pool.shared and pool.is_open(now)]
+    shared: dict[str, Pity] = {}
+    for pool in pools:  # 同组有多期时，概率按最近一期
+        if pool.shared and pool.chain not in shared:
+            shared[pool.chain] = Pity(PITY_LABEL.format(pool.chain), left[pool.chain], pool.policy.odds)
+    out = list(shared.values())
+    out += [Pity(pool.name, pool.left, pool.policy.odds) for pool in pools if not pool.shared and pool.is_open(now)]
     return out
 
 
@@ -394,15 +400,15 @@ def _span(pool: PoolView) -> str:
     return start.strftime("%Y.%m.%d") + (end.strftime(" - %m.%d") if end and end.year == start.year else end.strftime(" - %Y.%m.%d") if end else "")
 
 
-def _level(pulls: int) -> str:
-    return "hi" if pulls > UNLUCKY else "mid" if pulls > SOFT_PITY else "lo"
+def _level(pulls: int, odds: Odds) -> str:
+    return "hi" if pulls > UNLUCKY else "mid" if pulls > odds.soft else "lo"
 
 
 def _img(url: str, cls: str = "") -> str:
     return f'<img src="{escape(url)}"{f" class={chr(34)}{cls}{chr(34)}" if cls else ""}>'
 
 
-def _six_row(six: Six, avatar) -> str:
+def _six_row(six: Six, avatar, odds: Odds) -> str:
     tags = []
     if six.up is True:
         tags.append('<span class="t up">UP</span>')
@@ -414,7 +420,7 @@ def _six_row(six: Six, avatar) -> str:
         tags.append('<span class="t lucky">超欧</span>')
     elif six.pulls >= UNLUCKY:
         tags.append('<span class="t unlucky">超非</span>')
-    width = min(100, 18 + six.pulls / HARD_PITY * 82)
+    width = min(100, 18 + six.pulls / odds.hard * 82)
     fives = "".join(f'<div>{_img(avatar(char_id))}{f"<span>{count}</span>" if count > 1 else ""}</div>' for char_id, count in six.fives)
     group = f'<div class="grp"><span>十连{six.batch}金</span></div>' if six.lead else ""
     classes = "rec" + (" multi" if six.batch > 1 else "") + (" lead" if six.lead else "")
@@ -422,7 +428,7 @@ def _six_row(six: Six, avatar) -> str:
         f'<div class="{classes}">{group}<div class="rr">'
         f'<div class="ra">{_img(avatar(six.char_id), "av")}<span class="date">{_md(six.ts)}</span></div>'
         f'<div class="rb"><div class="rn"><b>{escape(six.name)}</b>{"".join(tags)}</div>'
-        f'<div class="bar {_level(six.pulls)}" style="width: {width:.1f}%"><span>{six.pulls}抽</span></div>'
+        f'<div class="bar {_level(six.pulls, odds)}" style="width: {width:.1f}%"><span>{six.pulls}抽</span></div>'
         + (f'<div class="fives">{fives}</div>' if fives else "")
         + "</div></div></div>"
     )
@@ -435,7 +441,7 @@ def pool_card(pool: PoolView, avatar, now: float) -> str:
     span = _span(pool)
     six_label = "6★/歪" if pool.up_six else "6★"
     spooks = f'<i>/</i><span class="spook">{pool.spooks}</span>' if pool.up_six else ""
-    rows = [_six_row(six, avatar) for six in reversed(pool.sixes)]
+    rows = [_six_row(six, avatar, pool.policy.odds) for six in reversed(pool.sixes)]
     if pool.shared and pool.carried:
         rows.append(f'<div class="rec carry">接着前面卡池已垫的 {pool.carried} 抽算</div>')
     if not pool.sixes:
@@ -451,18 +457,33 @@ def pool_card(pool: PoolView, avatar, now: float) -> str:
 
 
 def _meter(pity: Pity) -> str:
+    hard = pity.odds.hard
+    average = pulls_to_six(pity.missed, pity.odds)
     return (
-        f'<div class="pity-meter"><div class="pl"><span>{escape(pity.label)}</span><span>{pity.missed}/{HARD_PITY}<em>下一抽 {pity.chance}%</em></span></div>'
-        f'<div class="meter"><u class="{_level(pity.missed)}" style="width: {min(100, pity.missed / HARD_PITY * 100):.0f}%"></u></div>'
-        f'<div class="ahead"><span>平均再抽 <b>{pulls_to_six(pity.missed):.0f}</b> 抽出六星</span><span>最多 {max(1, HARD_PITY - pity.missed)}</span></div></div>'
+        f'<div class="pity-meter"><div class="pl"><span>{escape(pity.label)}</span><span>{pity.missed}/{hard}<em>下一抽 {pity.chance:g}%</em></span></div>'
+        f'<div class="meter"><u class="{_level(pity.missed, pity.odds)}" style="width: {min(100, pity.missed / hard * 100):.0f}%"></u></div>'
+        f'<div class="ahead"><span>平均再抽 <b>{average:.0f}</b> 抽出六星</span><span>最多 {max(1, hard - pity.missed)}</span></div></div>'
     )
 
 
-RULE_NOTE = {
-    "limited": "限定、联动寻访的保底每期单独计算，卡池结束清零",
-    "standard": "标准寻访的保底在各期之间继承；归航、新手寻访单独计算",
-    "kernel": "中坚寻访的保底在各期之间继承，中坚甄选也接着算",
-}
+def rule_note(kind: KindSummary) -> str:
+    """按本类的规则列出继承、清零的寻访，联动各期只列一次。"""
+    rules = [rule for rule in gacha_table_data.rules.by_id.values() if rule.kind == kind.key]
+    rules.extend(pool.policy for pool in kind.pools)
+    shared = dict.fromkeys(r.label for r in rules if r.shared)
+    single = dict.fromkeys(r.label for r in rules if not r.shared)
+    notes = []
+    if shared:
+        note = SHARED_NOTE.format("、".join(shared))
+        selections = dict.fromkeys(r.selection for r in rules if r.shared and r.group == KERNEL and r.selection)
+        if selections:
+            note += SELECTION_NOTE.format("、".join(selections))
+        notes.append(note)
+    if single:
+        names = "、".join(name.removesuffix("寻访") for name in single) + "寻访" if all(
+            name.endswith("寻访") for name in single) else "、".join(single)
+        notes.append((SEPARATE_NOTE if shared else SINGLE_NOTE).format(names))
+    return "；".join(notes)
 
 
 def tile(kind: KindSummary) -> str:
@@ -474,7 +495,7 @@ def tile(kind: KindSummary) -> str:
         f'<div class="kv"><div><b><span class="six">{sixes}</span>{spooks}</b><small>{"6★/歪" if kind.has_up else "6★"}</small></div>'
         f'<div><b>{average}</b><small>平均几抽一个6★</small></div></div>'
         + "".join(_meter(pity) for pity in kind.pity)
-        + f'<div class="rule">{RULE_NOTE[kind.key]}</div></div>'
+        + f'<div class="rule">{escape(rule_note(kind))}</div></div>'
     )
 
 

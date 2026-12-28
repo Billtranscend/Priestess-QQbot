@@ -10,8 +10,9 @@ from zoneinfo import ZoneInfo
 from loguru import logger
 
 from plugins import ark_theme
+from plugins.ark_tables import numeral
 
-from .data import AMIYA, MASTERY, PHASES, STATS, TRIGGER, version_label
+from .data import MASTERY, STATS, TRIGGER, phase_name, version_label
 
 WIDTH = 860
 KICKER = "Rhodes Island · Operator File"
@@ -22,7 +23,7 @@ RANGE = "攻击范围"
 TALENTS = "天赋"
 SKILLS = "技能"
 MODULES = "模组"
-GRADE = "3 级"
+GRADE = "{} 级"
 POTENTIAL = "潜能"
 LOGISTICS = "后勤技能"
 TRAIT = "特性"
@@ -35,11 +36,12 @@ TOO_FEW = "持有这名干员的账号不足 3 个，暂无统计。"
 OWNED = "持有率"
 HOLDERS = "{n} 个账号"
 AMONG_HOLDERS = "持有者中"
-MAXED = ("满级", "精一满级", "精二满级")
+MAXED = "满级"
+ELITE_MAXED = "精{}满级"
 FULL = "满潜"
 DEFAULT = "常带"
 UNLOCKED = "已解锁"
-THIRD = "三级"
+MODULE_LEVEL = "{}级"
 NOTE = "统计自已绑定用户的明日方舟账号，每天更新；只有汇总比例。"
 SOURCE = "数据来源 PRTS（prts.wiki）"
 MEMBER_SOURCE = "练度统计来自森空岛"
@@ -169,7 +171,7 @@ def _head(op: dict, colors: dict, images: dict) -> str:
     job = f'{_image(images, "job")}{escape(op["profession"])} · {escape(op["branch"])}'
     facts = " · ".join(filter(None, (op["team"], op["obtain"])))
     eng = f'<span>{escape(op["eng"])}</span>' if op["eng"] and op["eng"] != op["name"] else ""
-    return f"""<div class="ak-head op" style="--rar:{ark_theme.RARITY_COLOR[rarity]}">
+    return f"""<div class="ak-head op" style="--rar:{ark_theme.rarity_color(rarity)}">
 <i class="ak-corner tl"></i><i class="ak-corner br"></i>
 <div class="ava">{_image(images, "avatar")}</div>
 <div class="inf"><div class="k">{KICKER}</div>
@@ -206,7 +208,7 @@ def _attributes(op: dict) -> str:
         unit = f"<small>{SECONDS}</small>" if key in ("respawnTime", "baseAttackTime") else ""
         cells.append(f'<div class="stat"><span>{label}</span><b>{op["stats"][key]:g}{unit}</b></div>')
     body = f'<div class="attr"><div class="stats">{"".join(cells)}</div>{_board(op["range"])}</div>'
-    return _section(ATTRIBUTES, body, TRUST.format(phase=PHASES[op["maxPhase"]], level=op["maxLevel"]))
+    return _section(ATTRIBUTES, body, TRUST.format(phase=phase_name(op["maxPhase"]), level=op["maxLevel"]))
 
 
 def _item(title: str, labels: str, body: str, icon: str = "") -> str:
@@ -226,9 +228,11 @@ def _skill(row: dict, colors: dict, images: dict, number: int) -> str:
     labels = _tag(row["level"], blue=True)
     numbers = []
     if row["trigger"] != TRIGGER["PASSIVE"]:
-        labels += _tag(row["recovery"])
+        if row["recovery"]:
+            labels += _tag(row["recovery"])
         numbers.append(SP.format(**row))
-    labels += _tag(row["trigger"])
+    if row["trigger"]:
+        labels += _tag(row["trigger"])
     if row["duration"] > 0:
         numbers.append(DURATION.format(seconds=row["duration"]))
     if numbers:
@@ -239,7 +243,8 @@ def _skill(row: dict, colors: dict, images: dict, number: int) -> str:
 
 def _module(row: dict, colors: dict, images: dict) -> str:
     bonus = "".join(f'<span class="chip">{escape(k)}<b>{v:+g}</b></span>' for k, v in row["bonus"].items())
-    labels = _tag(row["type"], blue=True) + _tag(GRADE) + f'<span class="chips">{bonus}</span>'
+    grade = GRADE.format(row.get("maxLevel", 3))
+    labels = _tag(row["type"], blue=True) + _tag(grade) + f'<span class="chips">{bonus}</span>'
     body = "".join(f'<div class="ds">{_tag(line["label"])} {rich(line["text"], colors)}</div>'
                    for line in row["changes"])
     return _item(row["name"], labels, body, f'<div class="ic mod">{_image(images, row["id"])}</div>')
@@ -254,8 +259,8 @@ def _kpis(op: dict, info: dict, total: int) -> str:
     phase = op["maxPhase"]
     values = [(OWNED, _percent(n, total), HOLDERS.format(n=n))]
     if phase:
-        values.append((PHASES[phase], _percent(info["elite"], n), AMONG_HOLDERS))
-    values.append((MAXED[phase], _percent(info["maxed"], n), AMONG_HOLDERS))
+        values.append((phase_name(phase), _percent(info["elite"], n), AMONG_HOLDERS))
+    values.append((ELITE_MAXED.format(numeral(phase)) if phase else MAXED, _percent(info["maxed"], n), AMONG_HOLDERS))
     if op["maxPotentialLevel"]:
         values.append((FULL, _percent(info["full"], n), AMONG_HOLDERS))
     cells = "".join(f'<div class="kpi"><span>{label}</span><b>{rate}</b><small>{note}</small></div>'
@@ -274,18 +279,22 @@ def _rates(op: dict, info: dict, key: str) -> str:
     if not records:
         return ""
     if key == "skills":
-        columns = {"mastery": MASTERY, "default": DEFAULT}
-        if not any(r["level"] == MASTERY for r in records):
-            del columns["mastery"]
+        columns = {}
+        levels = {r["level"] for r in records if r.get("maxMastery", r["level"] == MASTERY.format(numeral(3)))}
+        if levels:
+            columns["mastery"] = next(iter(levels)) if len(levels) == 1 else MAXED
+        columns["default"] = DEFAULT
         title = SKILLS
     else:
-        columns = {"unlocked": UNLOCKED, "third": THIRD}
+        grades = {r.get("maxLevel", 3) for r in records}
+        label = MODULE_LEVEL.format(numeral(grades.pop())) if len(grades) == 1 else MAXED
+        columns = {"unlocked": UNLOCKED, "third": label}
         title = MODULES
     rows = []
     for record in records:
         counts = info[key].get(record["id"])
-        # 阿米娅各形态共用持有数据，未观测到的技能、模组无法确定是否开放。
-        if counts is None and op["owner"] == AMIYA:
+        # 升变前后共用持有数据，未观测到的技能、模组无法确定是否开放。
+        if counts is None and op.get("hasForms", op["id"] != op["owner"]):
             continue
         name = escape(record["name"])
         if key == "modules":

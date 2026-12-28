@@ -6,8 +6,8 @@ from plugins import ef_theme
 from priestess import Asked, command, finish, logger
 
 from .data import load_data
-from .render import RECRUIT_ROBOT, WIDTH, render
-from .services import ROBOT, calculate, parse_tags
+from .render import WIDTH, render, robot_note
+from .services import calculate, parse_tags
 
 RECRUIT_USAGE = "发 /公招 加上游戏里刷出的标签，我算哪些组合能保底高星，比如 /公招 重装 防护 生存 近战位 输出"
 RECRUIT_UNKNOWN = "没认出「{words}」。标签照游戏里的写，用空格隔开，比如 /公招 重装 防护 生存 近战位 输出"
@@ -24,18 +24,18 @@ async def recruit(asked: Asked) -> None:
     data = load_data()
     if data is None:
         await finish(RECRUIT_NO_DATA)
-    tags, unknown = parse_tags(asked.text, data.tags)
+    tags, unknown = parse_tags(asked.text, data.table)
     if unknown:
         await finish(RECRUIT_UNKNOWN.format(words=unknown[:20]))
     if not tags:
         await finish(RECRUIT_USAGE)
     if len(tags) > 5:
         await finish(RECRUIT_TOO_MANY)
-    rows = calculate(tags, data.pool)
+    rows = calculate(tags, data.pool, data.table)
     if not rows:
-        await finish(RECRUIT_NOTHING + ("\n" + RECRUIT_ROBOT if ROBOT in tags else ""))
+        await finish(RECRUIT_NOTHING + ("\n" + note if (note := robot_note(tags, data.table)) else ""))
     try:
-        image = await ef_theme.render_page(render(tags, rows), WIDTH, height=1)
+        image = await ef_theme.render_page(render(tags, rows, data.table), WIDTH, height=1)
     except Exception as e:
         logger.warning(f"Arknights recruit image failed: {type(e).__name__}")
         await finish(RECRUIT_FAILED)

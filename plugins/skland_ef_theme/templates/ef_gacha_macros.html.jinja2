@@ -34,10 +34,10 @@
                     {% endif %}
 {% endmacro %}
 
-{# 一个付费抽出的六星。标签和颜色看用了保底的多少：80 抽的卡池 10 抽以内超欧，45 抽起变色，70 抽起超非；武器池 40 抽，是 5、23、35 抽 #}
+{# 一个付费抽出的六星。标签和颜色看用了保底的多少：80 抽的卡池 10 抽以内超欧，45 抽起变色，70 抽起超非；武器池和新手池 40 抽，是 5、23、35 抽 #}
 {% macro paid_six(pool, row) %}
         {% set several = row.sixes > 1 %}
-        {% set early, middle, late = row.count <= pool.limit / 8, row.count >= pool.limit * 9 / 16, row.count >= pool.limit * 7 / 8 %}
+        {% set early, middle, late = row.count <= pool.rule.limit / 8, row.count >= pool.rule.limit * 9 / 16, row.count >= pool.rule.limit * 7 / 8 %}
         <div class="rec{% if several %} multi{% endif %}{% if several and row.last %} lead{% endif %}">
             {% if several and row.last %}
             <div class="grp">
@@ -68,7 +68,7 @@
                     </div>
                     {# 进度条（抽数显示在条内，限定最小宽度） #}
                     <div class="pity {% if late %}red{% elif middle %}yellow{% else %}green{% endif %}-stripe-bar"
-                        style="width: {{ [15 + (row.count / pool.limit) * 85, 100] | min }}%; min-width: 40px;">
+                        style="width: {{ [15 + (row.count / pool.rule.limit) * 85, 100] | min }}%; min-width: 40px;">
                         <span>{{ row.count }}抽</span>
                     </div>
                     {{ five_stars(row.fives) }}
@@ -154,11 +154,10 @@
 {# 终末地单卡池渲染宏。pool：services/gacha.py 的 EfPool；rows：skland_ef_theme/gacha.py 的 rows_of #}
 {% macro ef_pool_card(pool, rows) %}
 <div class="pool">
-    {# Banner 装饰图 (1151×146 宽幅横条)；无图时不占位。官方横幅缺失时按官方寻访记录页的拼法用 up6_banner 拼出（POOL_ART） #}
-    {% set banner = pool.banner or (pool.pool_id | pool_art) %}
-    {% if banner %}
+    {# Banner 装饰图 (1151×146 宽幅横条)；无图时不占位。官方横幅缺失时按官方寻访记录页的拼法用 up6_banner 拼出（gacha.py 的 weapon_banner） #}
+    {% if pool.banner %}
     <div class="banner">
-        <img src="{{ banner }}" />
+        <img src="{{ pool.banner }}" />
     </div>
     {% endif %}
 

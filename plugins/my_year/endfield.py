@@ -8,6 +8,7 @@ from datetime import date
 from plugins.endfield_roster.missing import PLAYER
 from plugins.endfield_roster.query import rarity_of
 from plugins.endfield_roster.training import Training, rank
+from plugins.endfield_wiki.data import RECORDED
 from plugins.open_box import SANITY
 from plugins.skland.schemas.ef_year import YearCard
 from plugins.skland.services.gacha import Pull
@@ -19,7 +20,7 @@ from .story import (
 
 OPENED = date(2026, 1, 22)  # 开服
 NEARLY = 3  # 差这么几位就写出来
-HARDEST = "残酷"  # 战争回响最高的难度
+HARDEST = RECORDED["战争回响"][-1]  # 战争回响最高的难度
 CREW = 6  # 上场最多的列几位
 
 

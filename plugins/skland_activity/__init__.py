@@ -83,6 +83,17 @@ def _tally(game: str, unusable: int, total: int, now: float) -> None:
         logger.warning(f"activity tiers ({game}): {counts['unusable']} of {counts['read']} role statuses unreadable tonight, nobody skipped from now on")
 
 
+def _rounds(activities: list[dict]) -> list[datetime]:
+    """终末地的战争回响、影拓丰碑每一轮什么时候开放：资料库里每一周的时间，和森空岛给的每个丰碑的时间。
+    新丰碑的时间要等有人的记录读过一遍才有，头一晚看日历上它的活动。"""
+    starts = [a["start"] for a in activities if (a.get("id") or "").startswith("activity_high_difficulty")]
+    if guide := sys.modules.get("plugins.endfield_guide"):
+        endgame = guide._endgame()
+        starts += [start for season in endgame.get("tower_seasons", []) for week in season["weeks"] if (start := guide._parse_time(week["open"]))]
+        starts += [datetime.fromtimestamp(series["open"], tiers.BEIJING) for series in endgame["monument"] if series["open"]]
+    return starts
+
+
 def boosted(game: str, now: float) -> bool:
     """C：这款游戏刚开了新卡池；终末地还有新的战争回响、影拓丰碑轮次。日历（plugins.game_calendar）没加载、读不了时为 False。"""
     calendar = sys.modules.get("plugins.game_calendar")
@@ -90,15 +101,14 @@ def boosted(game: str, now: float) -> bool:
         return False
     try:
         data = (calendar.ENDFIELD if game == "endfield" else calendar.ARKNIGHTS).load()
+        rounds = _rounds(data.get("activities") or []) if game == "endfield" else []
     except Exception as e:
         logger.warning(f"activity tiers: calendar unreadable ({type(e).__name__})")
         return False
     moment = datetime.fromtimestamp(now, tiers.BEIJING)
     if any(moment - timedelta(days=tiers.POOL_BOOST_DAYS) <= pool["start"] <= moment for pool in data.get("pools") or []):
         return True
-    return game == "endfield" and any(
-        a.get("kind") in ("回响", "高难") and moment - timedelta(days=tiers.ROUND_BOOST_DAYS) <= a["start"] <= moment for a in data.get("activities") or []
-    )
+    return any(moment - timedelta(days=tiers.ROUND_BOOST_DAYS) <= start <= moment for start in rounds)
 
 
 def _boosted_tonight(game: str, now: float) -> bool:

@@ -38,7 +38,7 @@ SHOWN_RARITY = "{}★"
 SHOWN_NAME = "名称：{}"
 TWO_NAMES = "一次只能使用一个名称筛选"
 BAD_LEVEL = "无效{}：{}"
-LEVEL_RANGE = "{}范围必须在 1-6：{}"
+LEVEL_RANGE = "{}范围必须在 1-{}：{}"
 UNKNOWN = "无法识别筛选词：{}{}；筛选词之间请使用空格"
 SIMILAR = "；可能是：{}"
 
@@ -46,7 +46,7 @@ ROLE = re.compile(r"(?<!\S)(?:-r|--role)\s*(\d+)(?!\S)", re.I)
 PAGE_WORD = re.compile(r"第\s*(\d+)\s*页")
 SEPARATORS = re.compile(r"[,，\s]+")
 RARITY_WORD = re.compile(r"(.+?)(?:星级|星|★)")
-CHINESE_DIGITS = str.maketrans("一二三四五六", "123456")
+CHINESE_DIGITS = str.maketrans("一二三四五六七八九", "123456789")
 
 
 # ── 指令后面写了什么 ──────────────────────────────────────────────
@@ -209,16 +209,16 @@ def price(left: float) -> str:
 
 # ── 筛选词 ───────────────────────────────────────────────────────
 
-def parse_levels(text: str, label: str) -> set[int]:
-    """读出 "5" 或者 "3-5" 这样的星级、潜能。读不懂抛 ValueError，文字直接回给成员。"""
+def parse_levels(text: str, label: str, highest: int = 6) -> set[int]:
+    """读出 "5" 或者 "3-5" 这样的星级、潜能，最高是 highest。读不懂抛 ValueError，文字直接回给成员。"""
     text_range = text.replace("~", "-").removesuffix("星").removesuffix("潜")
     first, dash, last = text_range.partition("-")
     try:
         low, high = sorted((int(first), int(last if dash else first)))
     except ValueError:
         raise ValueError(BAD_LEVEL.format(label, text)) from None
-    if low < 1 or high > 6:
-        raise ValueError(LEVEL_RANGE.format(label, text_range if dash else low))
+    if low < 1 or high > highest:
+        raise ValueError(LEVEL_RANGE.format(label, highest, text_range if dash else low))
     return set(range(low, high + 1))
 
 

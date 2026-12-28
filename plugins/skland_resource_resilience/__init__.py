@@ -77,7 +77,7 @@ async def renew_data() -> None:
 
 
 async def check_images(repair: bool = False) -> None:
-    """repair：版本没变也按目录树补缺；已有的图片两种情况都不重下。"""
+    """repair：版本没变也按目录树补缺；已缓存的图片按目录树的内容编号核对。"""
     if _images.locked():
         return
     async with _images:

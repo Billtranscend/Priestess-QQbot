@@ -22,6 +22,7 @@ SPECIAL = "「{game}」特别篇「{name}」"
 SEASON = "「{game}」{name}"
 SECTIONS = ("全新寻访及申领", "全新活动", "活动及玩法更新")
 UP_LINE = re.compile(r"6星(?:干员|武器)")
+KIND = re.compile(r"」\s*(?:限时|常驻)*+([^「」\s]{1,4})活动$")  # 只写着“限时活动”的说不出是哪一种
 
 
 def _date(text: str) -> datetime:
@@ -126,6 +127,7 @@ def _item(section: str, heading: str, lines: list[str], version: Version | None)
         logger.debug("Endfield official item skipped: missing name")
         return []
     base = name = names[0]
+    kind = found[1] if (found := KIND.search(heading)) else ""
     category = _pool_type(heading) if section == SECTIONS[0] else "limited"
     series = ""
     if "系列" in heading and len(names) > 1:
@@ -144,9 +146,9 @@ def _item(section: str, heading: str, lines: list[str], version: Version | None)
     for line in lines:
         if match := re.match(r"[○●◯◎]\s*「([^」]+)」", line):  # 赛季小项的圆点写法不固定
             name = SEASON.format(game=base, name=match[1])
-            category = "limited"
+            category, kind = "limited", ""
         elif match := re.search(r"同步开放「([^」]+)」限时挑战", line):
-            name, category = match[1], "limited"
+            name, category, kind = match[1], "limited", ""
         elif series and "后开放第" in line:
             for stamp in re.findall(rf"({STAMP.pattern})(?:（服务器时间）)?后开放第", line):
                 if event := _event(series + LEVEL, "update", stamp, version):
@@ -165,12 +167,21 @@ def _item(section: str, heading: str, lines: list[str], version: Version | None)
         title = name + " " + UPDATE if update else name
         attempted = True
         if event := _event(title, "update" if update else category, span, version):
+            event.kind = kind
             if event.pool:
                 event.up = _up(base, lines)
             result.append(event)
     if not result and not attempted:
         logger.debug("Endfield official item skipped: no supported schedule")
     return result
+
+
+def unread(article: Article, version: Version | None) -> list[str]:
+    """SECTIONS 里一条都没读出来的小节：官方改了小节名，或者换了写法。"""
+    starts = [n for n, line in enumerate(article.lines) if line.startswith(("■", "▼"))]
+    parts = [article.lines[n:end] for n, end in zip(starts, [*starts[1:], None])]  # 「系统」这样的小节名，一篇里会出现几次
+    read = {part[0][1:].strip() for part in parts if release(article.model_copy(update={"lines": part}), version)}
+    return [name for name in SECTIONS if name not in read]
 
 
 def release(article: Article, version: Version | None) -> list[Event]:

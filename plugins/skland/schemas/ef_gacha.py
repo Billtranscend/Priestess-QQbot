@@ -5,21 +5,20 @@
 
 from __future__ import annotations
 
-from enum import Enum
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, Field, model_validator
 
 
-class EndfieldPoolType(Enum):
-    """抽卡记录按这几种卡池分开给，值就是请求里的写法。武器池是另一个接口，不用写。"""
-
-    STANDARD = "E_CharacterGachaPoolType_Standard"
-    SPECIAL = "E_CharacterGachaPoolType_Special"
-    BEGINNER = "E_CharacterGachaPoolType_Beginner"
-    JOINT = "E_CharacterGachaPoolType_Joint"
-    RERUN = "E_CharacterGachaPoolType_Rerun"
-    WEAPON = ""
+# 抽卡记录按卡池的种类分开给：卡池页的 pool_type -> 请求里的写法。以后新出的由 plugins/skland_ef_pools/official_page.py 从官方网页读到
+RECORD_KINDS = {
+    "normal": "E_CharacterGachaPoolType_Standard",
+    "special": "E_CharacterGachaPoolType_Special",
+    "newbie": "E_CharacterGachaPoolType_Beginner",
+    "extra": "E_CharacterGachaPoolType_Joint",
+    "rerun": "E_CharacterGachaPoolType_Rerun",
+}
+WEAPON_POOLS = ""  # 武器池是另一个接口，不用写种类
 
 
 # ── 抽卡记录 ───────────────────────────────────────────────────
@@ -112,6 +111,21 @@ class EfGachaContentChar(BaseModel):
     rarity: int
 
 
+class EfPoolRule(BaseModel, frozen=True):
+    """一种卡池的规则，资料库从游戏的表里读出来（plugins/endfield_wiki/data.py 的 _pool_rule）；默认值是表里读不到时用的。"""
+
+    name: str = ""  # 游戏里的叫法：特许寻访、重构寻访……武器池没有
+    limit: int = 80  # 最多抽这么多，必出一个六星
+    sure: int = 120  # 同一个卡池里抽满这么多，必得一次 UP；0 是没有这一条
+    shared: bool = False  # 没出六星的抽数带到同一种的下一期
+    most: int = 0  # 一共只能抽这么多；0 是不限
+    chance: float = 0.008  # 每抽出六星的概率
+    soft: int = 65  # 垫满这么多抽以后，每多一抽概率再加 step
+    step: float = 0.05
+    earned: tuple[int, int, int] = (20, 200, 2000)  # 角色池：抽到一个四、五、六星各送多少武库配额
+    cost: int = 1980  # 武器池：一次十连花多少武库配额
+
+
 class EfGachaContentPool(BaseModel):
     """一个卡池：名称、UP 和阵容。卡池表（plugins/skland_pools.py）里的也是这个样子。"""
 
@@ -119,6 +133,8 @@ class EfGachaContentPool(BaseModel):
     pool_name: str = ""
     pool_type: str = ""
     up6_name: str = ""
+    up_ids: list[str] = Field(default_factory=list)  # 全部的 UP；只有卡池表里有，卡池页的回答没有
+    rule: EfPoolRule | None = None  # 也只有卡池表里有
     up6_image: str = ""  # 横幅图；没有时用 rotate_image
     rotate_image: str = ""
     up6_banner: str = ""  # 武器池的武器自身的图
@@ -126,11 +142,11 @@ class EfGachaContentPool(BaseModel):
 
     @property
     def up_six_char_ids(self) -> list[str]:
-        """UP 的六星。辉光庆典（extra）里每个六星都是。"""
-        sixes = [char for char in self.all if char.rarity == 6]
-        if self.pool_type != "extra":
-            sixes = [char for char in sixes if self.up6_name and char.name == self.up6_name]
-        return [char.id for char in sixes]
+        """UP 的六星。没有 up_ids 时按名字对；辉光庆典（extra）有几个 UP，卡池页只写了一个名字，先把每个六星都算上。"""
+        sixes = {char.id: char.name for char in self.all if char.rarity == 6}
+        if self.up_ids:
+            return [char_id for char_id in self.up_ids if char_id in sixes]
+        return [char_id for char_id, name in sixes.items() if self.pool_type == "extra" or name and name == self.up6_name]
 
 
 class EfGachaContentResponse(BaseModel):

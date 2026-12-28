@@ -13,6 +13,9 @@ from html import escape
 from pathlib import Path
 
 from plugins import ef_theme
+from plugins import endfield_wiki as wiki
+from plugins.endfield_wiki.data import element_icon_url, profession_icon_url
+from plugins.endfield_wiki.facts import Limits, limits, words
 from plugins.open_box import COUNT, PAGE, UNOWNED
 from plugins.skland.schemas.ef_card import Domain, EndfieldCard, Equip, Operator, PlayerBase, Weapon
 
@@ -33,16 +36,12 @@ ORDER = "练度高的在前"
 FULL = "已回满"
 FULL_IN = "{}小时{}分后回满"
 CONTROL_CENTER = 0  # 总控中枢在 spaceShip 里的房间类型
-REGIONS = {"domain_1": "四号谷地", "domain_2": "武陵"}  # 回答里没写地区名时按编号认
 UNKNOWN_REGION = "未知据点"
 SLOTS = ("bodyEquip", "armEquip", "firstAccessory", "secondAccessory")
-MASTERY_FROM = 10  # 技能 10-12 级是专精；游戏里显示为三个依次点亮的六边形
-MAX_POTENTIAL = 5
 
 PLAIN_COLOR = "#7d7d7d"  # 认不出稀有度时
 ICONS = Path(__file__).with_name("icons")
 ELEMENT_ICON = dict(zip(ELEMENTS, ("fire", "cryst", "pulse", "natural", "physical")))
-ELEMENT_COLOR = {"灼热": "#ff623d", "寒冷": "#21c6d0", "电磁": "#ffc000", "自然": "#9edc23", "物理": "#888888"}  # 和图标自带的底色一样
 PROFESSION_ICON = dict(zip(PROFESSIONS, ("striker", "guard", "defender", "vanguard", "caster", "supporter")))
 MODEL = re.compile(r"·(.型)$")  # 几件装备用同一张图，名字只差这个型号
 
@@ -222,39 +221,39 @@ def _of(held: int, limit: int) -> str:
     return f"{held}<s> / {limit}</s>"
 
 
-def _home_head(card: EndfieldCard, now: float) -> str:
+def _home_head(card: EndfieldCard, now: float, said: dict[str, str]) -> str:
     base, dungeon = card.base, card.dungeon
     held, limit = int(dungeon.curStamina or 0), int(dungeon.maxStamina or 0)
     left = max(0.0, float(dungeon.maxTs) - now) if dungeon.maxTs else 0.0
     note = FULL if held >= limit or left <= 0 else FULL_IN.format(int(left // 3600), int(left % 3600 // 60))
     day = _day(base.createTime)
-    numbers = "".join(f"<div><i>{name}</i><b>{value}</b></div>" for name, value in (
-        ("理智", _of(held, limit)),
-        ("权限等级", base.level),
+    numbers = "".join(f"<div><i>{escape(name)}</i><b>{value}</b></div>" for name, value in (
+        (said["理智"], _of(held, limit)),
+        (said["权限等阶"], base.level),
         ("日常活跃", _of(card.dailyMission.dailyActivation, card.dailyMission.maxDailyActivation)),
-        ("探索等级", base.worldLevel),
+        (said["探索等级"], base.worldLevel),
         ("周常分数", _of(card.weeklyMission.score, card.weeklyMission.total)),
-        ("通行证", _of(card.bpSystem.curLevel, card.bpSystem.maxLevel)),
+        (said["通行证"], _of(card.bpSystem.curLevel, card.bpSystem.maxLevel)),
     ))
-    more = " · ".join(filter(None, (f"理智 {note}", escape(base.serverName), day and f"苏醒日 {day}")))
+    more = " · ".join(filter(None, (f"{escape(said['理智'])} {note}", escape(base.serverName), day and f"{escape(said['苏醒日'])} {day}")))
     return hero(base, f'<div class="kv">{numbers}</div>{more}')
 
 
-def _saved(card: EndfieldCard) -> str:
+def _saved(card: EndfieldCard, said: dict[str, str]) -> str:
     collections = [collection for domain in card.domain for collection in domain.collections]
-    cells = "".join(f"<div><b>{value}</b><small>{name}</small></div>" for name, value in (
+    cells = "".join(f"<div><b>{value}</b><small>{escape(name)}</small></div>" for name, value in (
         ("干员", card.base.charNum or len(card.chars)),
         ("武器", card.base.weaponNum),
-        ("醚质", sum(collection.puzzleCount for collection in collections)),
-        ("储藏箱", sum(collection.trchestCount for collection in collections)),
-        ("光荣之路", card.achieve.count),
-        ("总控中枢", next((room.level for room in card.spaceShip.rooms if room.type == CONTROL_CENTER), 0)),
+        (said["醚质"], sum(collection.puzzleCount for collection in collections)),
+        (said["储藏箱"], sum(collection.trchestCount for collection in collections)),
+        (said["光荣之路"], card.achieve.count),
+        (said["总控中枢"], next((room.level for room in card.spaceShip.rooms if room.type == CONTROL_CENTER), 0)),
     ))
     return f'<div class="saved">{cells}</div>'
 
 
-def _area(domain: Domain) -> str:
-    """一个地区的调度券，和下属聚落的库存。"""
+def _area(domain: Domain, regions: dict[str, str]) -> str:
+    """一个地区的调度券，和下属聚落的库存。回答里没写地区名时按编号在 regions 里找。"""
     held = domain.moneyMgr
     money = f"<span>调度券 {_sum(_number(held.count), _number(held.total))}</span>" if held else ""
     towns = []
@@ -262,7 +261,7 @@ def _area(domain: Domain) -> str:
         left, limit = _number(town.remainMoney), _number(town.moneyMax)
         share = min(round(left / limit * 100), 100) if left and limit and limit > 0 else 0
         towns.append(f'<div class="town">{escape(town.name)}{_sum(left, limit)}<u style="--held:{share}%"></u></div>')
-    name = domain.name or REGIONS.get(domain.domainId, UNKNOWN_REGION)
+    name = domain.name or regions.get(domain.domainId, UNKNOWN_REGION)
     return f'<div class="area"><h4>{escape(name)}<i>LV {domain.level}</i>{money}</h4>{"".join(towns)}</div>'
 
 
@@ -272,13 +271,13 @@ def _color(stars: int) -> str:
     return f"--c:{ef_theme.RARITY_COLOR.get(stars, PLAIN_COLOR)}"
 
 
-def _potential(level: int) -> str:
+def _potential(level: int, highest: int) -> str:
     """潜能标太小，数不清亮了几条，旁边写上数字。"""
     edges = "".join(
         f'<polygon points="{STAR_EDGE}" transform="rotate({turn})"{" class=\"on\"" if n < level else ""}/>'
         for n, turn in enumerate(STAR_TURNS)
     )
-    full = " full" if level >= MAX_POTENTIAL else ""
+    full = " full" if level >= highest else ""
     return f'<span class="pot{full}"><svg viewBox="-100 -100 200 200">{edges}</svg>{level}</span>'
 
 
@@ -287,8 +286,8 @@ def _hexagon(cx: float, cy: float) -> str:
     return " ".join(f"{cx + 5.6 * x:.2f},{cy + 5.6 * y:.2f}" for x, y in corners)
 
 
-def _mastery(level: int) -> str:
-    lit = level - MASTERY_FROM + 1
+def _mastery(lit: int) -> str:
+    """游戏里专精是三个依次点亮的六边形。"""
     hexagons = "".join(
         f'<polygon points="{_hexagon(x, y)}" class="{"on" if n < lit else ""}"/>'
         for n, (x, y) in enumerate(((10.0, 16.5), (19.5, 11.0), (19.5, 22.0)))
@@ -296,8 +295,8 @@ def _mastery(level: int) -> str:
     return f'<svg viewBox="3 4 23 25">{hexagons}</svg>'
 
 
-def _skill(icon: str, level: int | None) -> str:
-    shown = _mastery(level) if level and level >= MASTERY_FROM else f"<b>{'?' if level is None else level}</b>"
+def _skill(icon: str, level: int | None, mastery_from: int) -> str:
+    shown = _mastery(level - mastery_from + 1) if level and level >= mastery_from else f"<b>{'?' if level is None else level}</b>"
     return f'<div class="sk">{_img(icon)}{shown}</div>'
 
 
@@ -332,37 +331,50 @@ def _gear(worn: list[Equip | None]) -> str:
     return f'<div class="gear">{"".join(map(_piece, worn))}{_suits(worn)}</div>'
 
 
-def _held(weapon: Weapon) -> str:
+def _held(weapon: Weapon, highest: int) -> str:
     data = weapon.weaponData
     if not data.name:
         return f'<div class="wp none">{NO_WEAPON}</div>'
     return (
         f'<div class="wp" style="{_color(rarity_of(data.rarity.key))}">{_img(data.iconUrl)}'
-        f"<div><em>{escape(data.name)}</em><small><i>LV</i>{weapon.level}</small></div>{_potential(weapon.refineLevel)}</div>"
+        f"<div><em>{escape(data.name)}</em><small><i>LV</i>{weapon.level}</small></div>{_potential(weapon.refineLevel, highest)}</div>"
     )
+
+
+def element_icon(name: str, index: dict) -> str:
+    """属性的图标；游戏新出的用资料库的，也没有时是空的。"""
+    if name in ELEMENT_ICON:
+        return _img((ICONS / "property" / f"{ELEMENT_ICON[name]}.png").as_uri())
+    icon = ((index.get("elements") or {}).get(name) or {}).get("icon")
+    return _img(element_icon_url(icon)) if icon else ""
+
+
+def _profession_icon(name: str, index: dict) -> str:
+    if name in PROFESSION_ICON:
+        return _img((ICONS / "profession" / f"{PROFESSION_ICON[name]}.png").as_uri())
+    icon = (index.get("professions") or {}).get(name)
+    return _img(profession_icon_url(icon)) if icon else ""
 
 
 def _icons(element: str, profession: str) -> str:
     """职业和属性；没有图标的写名字。"""
-    return "".join(
-        _img((ICONS / folder / f"{icons[name]}.png").as_uri()) if name in icons else escape(name)
-        for folder, icons, name in (("profession", PROFESSION_ICON, profession), ("property", ELEMENT_ICON, element))
-    )
+    index = wiki._index() or {}
+    return (_profession_icon(profession, index) or escape(profession)) + (element_icon(element, index) or escape(element))
 
 
 def _name(name: str, after: str = "") -> str:
     return f'<div class="nm{" long" if len(name) > LONG_NAME else ""}">{escape(name)}{after}</div>'
 
 
-def _tile(char: Operator) -> str:
+def _tile(char: Operator, most: Limits) -> str:
     data = char.charData
     worn = [getattr(char, slot) for slot in SLOTS]
-    skills = "".join(_skill(*skill) for skill in skill_levels(char))
+    skills = "".join(_skill(*skill, most.mastery_from) for skill in skill_levels(char))
     return (
         f'<div class="op" style="{_color(rarity_of(data.rarity.key))}">'
         f'<div class="card"><div class="pic">{_img(data.avatarRtUrl or data.avatarSqUrl)}</div><i class="strip"></i>'
         f"<p><b><i>LV</i>{char.level}</b>{_icons(data.property.value, data.profession.value)}</p></div>"
-        f'{_name(data.name, _potential(char.potentialLevel))}{_held(char.weapon)}<div class="sks">{skills}</div>{_gear(worn)}</div>'
+        f'{_name(data.name, _potential(char.potentialLevel, most.potential))}{_held(char.weapon, most.potential)}<div class="sks">{skills}</div>{_gear(worn)}</div>'
     )
 
 
@@ -374,7 +386,8 @@ def _missing_tile(operator: MissingOperator, picture: str) -> str:
 
 
 def wall(chars: list[Operator]) -> str:
-    return f'<div class="wall">{"".join(map(_tile, chars))}</div>'
+    most = limits(wiki._index())
+    return f'<div class="wall">{"".join(_tile(char, most) for char in chars)}</div>'
 
 
 def missing_wall(operators: list[MissingOperator], pictures: list[str]) -> str:
@@ -402,10 +415,11 @@ def title(kicker: str, text: str, note: str = "") -> str:
 
 def home_html(card: EndfieldCard, chars: list[Operator], total: int) -> str:
     """首页：chars 是练度最高的一页，一共 total 页。"""
-    now = taken_at(card)
-    areas = f'<div class="areas">{"".join(map(_area, card.domain))}</div>' if card.domain else ""
+    now, index = taken_at(card), wiki._index() or {}
+    said, regions = words(index), index.get("domains") or {}
+    areas = f'<div class="areas">{"".join(_area(domain, regions) for domain in card.domain)}</div>' if card.domain else ""
     place = f"<b>{PAGE.format(1, total)}</b>" if total > 1 else ""
-    return page_html(f'{_home_head(card, now)}{_saved(card)}{areas}{title("Operators", "干员", ORDER + place)}', wall(chars), now)
+    return page_html(f'{_home_head(card, now, said)}{_saved(card, said)}{areas}{title("Operators", "干员", ORDER + place)}', wall(chars), now)
 
 
 def list_html(card: EndfieldCard, summary: str, tiles: str, *, count: int, number: int, total: int) -> str:

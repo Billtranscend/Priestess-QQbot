@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
-TOPICS = {  # 主题名 → 接口里的编号
+TOPICS = {  # 六条总览指令的简称，包括全名里没有的“萨米”；完整名单看回答里的 topics
     "傀影": "rogue_1", "水月": "rogue_2", "萨米": "rogue_3", "萨卡兹": "rogue_4", "界园": "rogue_5", "黑流树海": "rogue_6",
 }
 

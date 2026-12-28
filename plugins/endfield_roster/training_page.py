@@ -8,13 +8,15 @@ from __future__ import annotations
 import math
 from html import escape
 
+from plugins import endfield_wiki as wiki
+from plugins.endfield_wiki.facts import Limits, limits, words
 from plugins.open_box import NOTHING, SANITY, TRAINING, amount, average, lacking, lacking_title, percent, price
 from plugins.skland.schemas.ef_card import EndfieldCard
 
-from .page import ELEMENT_COLOR, ELEMENT_ICON, ICONS, _img, hero, page_html, taken_at, title
+from .page import PLAIN_COLOR, _img, element_icon, hero, page_html, taken_at, title
 from .query import ELEMENTS, rarity_of
 from .sanity import KINDS
-from .training import Parts, Training, mean_parts, tally
+from .training import ATTRIBUTES, Parts, Training, digits, mean_parts, tally
 
 EDGES = ("等级", "技能", "专精", "天赋", "武器", "基质")  # 从右上那条边起顺时针
 KIND_COLOR = dict(zip(KINDS, ("#e4dc5c", "#f0a92e", "#d9702c", "#f4f4f4", "#b5b5b5", "#7d7d7d"), strict=True))
@@ -22,12 +24,13 @@ CLOSEST = 12
 WORTH = 0.6  # 练到这么多才列出还差什么：刚开始练的样样都差，说不出重点
 ALL_DONE = "全部练满了"
 LEGEND = "练满的边又粗又亮，没满的又细又暗；六条全满就有镀层，六星金、其余银"
+# 空着的几处写游戏现在的上限和叫法
 RULES = (
-    "天赋不算基建的；基质最高 663，潜能加的不算",
-    "精锻不算进练度，单独统计六星的；装备上的力量、敏捷、智识、意志只看干员的主、副能力",
+    "天赋不算基建的；基质最高 {etching}，潜能加的不算",
+    "精锻不算进练度，单独统计六星的；装备上的{abilities}只看干员的主、副能力",
 )
 SANITY_LEFT = "全部练满还差"
-SANITY_RULE = f"{SANITY}：材料都按刷本算，白送的也算；基质按平均要喂几个算；装备和刷不到的存续的痕迹不算"
+SANITY_RULE = SANITY + "：材料都按刷本算，白送的也算；基质按平均要喂几个算；装备和刷不到的{crown}不算"
 
 WALL = 940  # 蜂巢的宽，两边各留 6
 PER_ROW, ROWS = 8, 6  # 一行几格；这么排超过几行就换成一行 DENSE 格
@@ -204,10 +207,10 @@ def _whole(trained: list[Training]) -> str:
     )
 
 
-def _sums(trained: list[Training]) -> str:
+def _sums(trained: list[Training], most: Limits) -> str:
     cells = "".join(
         f'<div><small>{name}</small><b>{f"{done}<i> / {most}</i>" if most else NOTHING}</b></div>'
-        for name, done, most in tally(trained))
+        for name, done, most in tally(trained, most))
     return f'<div class="sum">{cells}</div>'
 
 
@@ -231,9 +234,9 @@ def _sanity(trained: list[Training]) -> str:
 
 
 def _kind(element: str, count: int, place: str) -> str:
-    """一枚属性的徽章，写着有几位。"""
-    icon = _img((ICONS / "property" / f"{ELEMENT_ICON[element]}.png").as_uri()) if element in ELEMENT_ICON else ""
-    color = ELEMENT_COLOR.get(element, "#888888")
+    """一枚属性的徽章，写着有几位。颜色和图标自带的底色一样。"""
+    index = wiki._index() or {}
+    icon, color = element_icon(element, index), ((index.get("elements") or {}).get(element) or {}).get("color") or PLAIN_COLOR
     said = f"<b>{escape(element)}<i>{count}</i></b>"
     return f'<div class="hx kind" style="{place};--k:{color}"><i></i>{icon}{said}</div>'
 
@@ -284,13 +287,20 @@ def _todo(trained: list[Training], filtered: bool) -> str:
     return title("Operators", "干员", ALL_DONE) if trained and not unfinished else ""
 
 
+def _rules(most: Limits, said: dict[str, str], priced: bool) -> list[str]:
+    """最下面的几句说明。"""
+    facts = {"etching": digits(most.etching), "abilities": "、".join(said[name] for name in ATTRIBUTES.values()), "crown": said["存续的痕迹"]}
+    return [rule.format(**facts) for rule in (*RULES, *([SANITY_RULE] if priced else []))]
+
+
 def training_html(card: EndfieldCard, trained: list[Training], summary: str) -> str:
     """trained 练得好的在前；summary 是筛选词，没筛时是空的。"""
-    sanity = _sanity(trained)
-    rules = "".join(f'<p class="rule">{rule}</p>' for rule in (*RULES, SANITY_RULE if sanity else "") if rule)
-    head = hero(card.base, f'权限等级<strong>{card.base.level}</strong>', TRAINING, summary)
+    sanity, index = _sanity(trained), wiki._index()
+    most, said = limits(index), words(index)
+    rules = "".join(f'<p class="rule">{escape(rule)}</p>' for rule in _rules(most, said, bool(sanity)))
+    head = hero(card.base, f'{escape(said["权限等阶"])}<strong>{card.base.level}</strong>', TRAINING, summary)
     body = (
-        f'<style>{CSS}</style>{head}<div class="top">{_whole(trained)}{_sums(trained)}</div>{sanity}'
+        f'<style>{CSS}</style>{head}<div class="top">{_whole(trained)}{_sums(trained, most)}</div>{sanity}'
         f'{title("All Operators", "全部干员", LEGEND)}{_hive(trained)}{_todo(trained, bool(summary))}{rules}'
     )
     return page_html(body, "", taken_at(card))

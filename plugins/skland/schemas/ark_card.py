@@ -12,7 +12,12 @@ from typing import Any
 
 from pydantic import BaseModel
 
-AP_SECONDS = 360  # 恢复 1 点理智要几秒
+
+def ap_seconds() -> float:
+    """资料库还没同步时用默认的理智恢复时间。"""
+    from plugins.arknights_wiki import services  # 用到时再取：不依赖插件的加载顺序
+
+    return (services.index() or {}).get("ap_seconds") or 360
 
 
 class Progress(BaseModel):
@@ -44,7 +49,7 @@ class AP(BaseModel):
         """现在的理智。吃药、领奖励超过上限的部分不会自己少掉，照原样。"""
         if self.current >= self.max:
             return self.current
-        recovered = self.max - math.ceil((self.completeRecoveryTime - time.time()) / AP_SECONDS)
+        recovered = self.max - math.ceil((self.completeRecoveryTime - time.time()) / ap_seconds())
         return min(max(recovered, self.current), self.max)
 
 
@@ -245,7 +250,12 @@ class Routine(BaseModel):
     weekly: Progress
 
 
+class StageInfo(BaseModel):
+    code: str | None = None
+
+
 class ArkCard(BaseModel):
+    stageInfoMap: dict[str, StageInfo | None] | None = None
     status: Status
     medal: Medal
     assistChars: list[AssistChar]

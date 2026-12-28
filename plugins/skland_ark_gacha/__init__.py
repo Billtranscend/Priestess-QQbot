@@ -43,7 +43,7 @@ from plugins.skland.db_handler import keep_renewed
 from plugins.skland.errors import RoleGone, SklandException
 from plugins.skland.model import Character, SkUser
 from plugins.skland.replies import OTHER_RESCAN, check_user_character, refused, rescan_text
-from plugins.skland.schemas.account import CRED
+from plugins.skland.schemas.account import CRED, ark_server
 from plugins.skland.schemas.ark_card import ArkCard
 from plugins.skland.schemas.ark_gacha import GachaInfo
 from plugins.skland.services.auth import CredentialState, refresh_credentials
@@ -85,7 +85,6 @@ _resume_at = 0.0  # 暂停到这个时刻（time.monotonic）
 
 # ── 指令 ───────────────────────────────────────────────────────
 
-SERVERS = {"1": "官服"}  # 其余渠道都是 B 服
 KINDS = tuple(layout.TITLES.values())  # 指令后面能写的卡池类型
 CARD_TTL = 120  # 秒：取到的角色卡这么久之内接着用（看完一类卡池接着看下一类，不再取）
 _cards: dict[tuple[int, str], tuple[ArkCard, float]] = {}  # 角色 → （角色卡，取到时的 time.monotonic()）
@@ -139,6 +138,7 @@ async def show(owner: int, session: AsyncSession, wanted: PullsAsked, *, fetched
 
 async def _picture(
     summary: layout.Summary, key: str, card: ArkCard | None, nickname: str, channel: str, uid: str, page: int | None,
+    server_name: str = "",
 ) -> tuple[Sheet, bytes, int, int]:
     """返回所选页的排版、图片、实际页码和总页数。"""
     pools = summary.kinds[key].pools
@@ -149,7 +149,7 @@ async def _picture(
         return layout.page_html(
             summary, sheet, avatar=skland_ark_assets.charId_to_avatarUrl,
             avatar_url=card.status.avatar.url if card else "", level=card.status.level if card else "",
-            nickname=nickname, server=SERVERS.get(channel, "B服"), uid=uid, now=now,
+            nickname=nickname, server=ark_server(channel, server_name, short=True), uid=uid, now=now,
         )
 
     sheets = await layout.sheets(summary, key, draw, pools)
@@ -200,7 +200,7 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, fetch
     if key is None:
         await finish(NOT_ON_RECORD.format(kind, "、".join(titles)), reply_to=True)
     sheet, image, number, total = await _picture(
-        summary, key, card, character.nickname, character.channel_master_id, character.uid, wanted.page)
+        summary, key, card, character.nickname, character.channel_master_id, character.uid, wanted.page, character.server_name)
     await answer(image, reply_to=not own)
     try:  # 图已经发出去了：后面补的一句和按钮发不出时只记一条，不再说“生成失败”
         if target_id != viewer_id and login_lost(target_id):  # 对方的记录停在登录过期之前

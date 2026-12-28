@@ -14,14 +14,13 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from dataclasses import replace
 from datetime import timedelta
 from html import escape
 
 from plugins import ark_theme, ef_theme
-from plugins.ark_tables import OperatorCatalog, OperatorCatalogEntry, gacha_table_data
+from plugins.ark_tables import BADGE, OperatorCatalog, OperatorCatalogEntry, gacha_table_data, numeral
 from plugins.command_words import CODE_EXPIRED, MENTION_NOT_SEEN, glues, typed_mention
 from plugins.members import MemberId, member_id
 from plugins.open_box import NO_OPERATORS, PAGE, CardRequest, page_of
@@ -39,9 +38,15 @@ from priestess.qq.outbox import NotSent
 from . import operators, rogue, training, training_page  # noqa: F401  加载时注册肉鸽战绩的指令
 from .query import OperatorOwnership, OperatorQuery, read_query
 from .roster import OperatorCard, list_operators
-from .tiles import AVATAR_TIMEOUT, PAGE_CSS, WIDTH, _avatar, _img, _rarity, _res, _skill_icon, fill_avatars, foot, module_type
+from .tiles import (
+    AVATAR_TIMEOUT, PAGE_CSS, WIDTH, _avatar, _img, _rarity, _res, _skill_icon, fill_avatars, foot, module_type,
+    rank_icon,
+)
 
 CARD_FAILED = "角色卡生成失败，请稍后再试"
+STAGE = " · 主线 {}"
+CLEARED = " · 主线已全部通关"
+MASTERY_LABEL = "专精{}技能"
 TRAINING_ORDER = "练度高的在前"
 NO_RECRUIT = "未开放"
 RECRUIT_DONE = "招募已全部完成"
@@ -102,12 +107,12 @@ CSS = PAGE_CSS + operators.GRID_CSS + """
 def _assist(char: AssistChar, card: ArkCard, catalog: dict[str, OperatorCatalogEntry]) -> str:
     entry = catalog.get(char.charId)
     rarity = _rarity(entry)
-    color = ark_theme.RARITY_COLOR.get(rarity, "#777")
-    elite = _res(f"ark_card/elite/elite_{char.evolvePhase}.png")
-    potential = _res(f"ark_card/potential/potential_{char.potentialRank}.png") if char.potentialRank else ""
+    color = ark_theme.rarity_color(rarity) if rarity else "#777"
+    elite = rank_icon("elite", char.evolvePhase)
+    potential = rank_icon("potential", char.potentialRank) if char.potentialRank else ""
     trained = f"专精 {char.specializeLevel}" if char.specializeLevel else f"技能 {char.mainSkillLvl}"
     module = card.equipmentInfoMap.get(char.equip.id) if char.equip else None
-    if module and module.typeIcon != "original":
+    if module and module.typeIcon != BADGE:
         trained += f" · 模组 {module_type(module.typeIcon)} 等级{char.equip.level}"
     return (
         f'<div class="as"><div class="pic" style="border-bottom-color:{color}">'
@@ -115,7 +120,7 @@ def _assist(char: AssistChar, card: ArkCard, catalog: dict[str, OperatorCatalogE
         f'<div><div class="nm">{escape(entry.name if entry else card.name_of(char.charId))}</div>'
         f'<div class="meta">{_img(elite) if elite else ""}<b>Lv.{char.level}</b>'
         f'{_img(potential) if potential else ""}<span>{rarity}★</span></div>'
-        f'<div class="sk">{_img(_skill_icon(char.skillId))}<span>{trained}</span></div></div></div>'
+        f'<div class="sk">{_img(_skill_icon(char.skillId, char.charId))}<span>{trained}</span></div></div></div>'
     )
 
 
@@ -166,22 +171,32 @@ def _training(card: ArkCard) -> str:
 
 
 def _base(card: ArkCard) -> str:
+    from plugins.arknights_wiki import services  # 用到时再取：不依赖插件的加载顺序
+
+    index = services.index() or {}
+    rooms, limits = index.get("rooms", {}), index.get("limits", {})
     b = card.building
     icon = lambda n: _res(f"ark_card/building/{n}.png")
     levels = lambda rooms: "·".join(str(r.level) for r in rooms) or "-"
+    clues = len(b.meeting.clue.board) if b.meeting else 0
+    refreshes = b.hire.refreshCount if b.hire else 0
+    capacity = sum(t.stockLimit for t in b.tradings)
     cells = [
-        (icon("manufact"), "制造站", f"{len(b.manufactures)}<span> 座 Lv{levels(b.manufactures)}</span>"),
-        (icon("trading"), "贸易站", f"{b.trading_stock}/{sum(t.stockLimit for t in b.tradings)}<span> 订单</span>"),
-        (icon("dorm"), "宿舍", f"{len(b.dormitories)}<span> 间 Lv{levels(b.dormitories)}</span>"),
-        (icon("meeting"), "会客室", f"{len(b.meeting.clue.board) if b.meeting else 0}/7<span> 线索</span>"),
+        (icon("manufact"), rooms.get("MANUFACTURE", "制造站"),
+         f"{len(b.manufactures)}<span> 座 Lv{levels(b.manufactures)}</span>"),
+        (icon("trading"), rooms.get("TRADING", "贸易站"), f"{b.trading_stock}/{capacity}<span> 订单</span>"),
+        (icon("dorm"), rooms.get("DORMITORY", "宿舍"), f"{len(b.dormitories)}<span> 间 Lv{levels(b.dormitories)}</span>"),
+        (icon("meeting"), rooms.get("MEETING", "会客室"), f"{clues}/{limits.get('clues', 7)}<span> 线索</span>"),
         (icon("labor"), "无人机", f"{b.labor.labor_now}/{b.labor.maxValue}"),
-        ("", "控制中枢", f"Lv{b.control.level}"),
-        ("", "发电站", f"{len(b.powers)}<span> 座 Lv{levels(b.powers)}</span>"),
-        ("", "办公室", f"{b.hire.refreshCount if b.hire else 0}/3<span> 次刷新</span>"),
-        ("", "训练室", escape(_training(card))),
+        ("", rooms.get("CONTROL", "控制中枢"), f"Lv{b.control.level}"),
+        ("", rooms.get("POWER", "发电站"), f"{len(b.powers)}<span> 座 Lv{levels(b.powers)}</span>"),
+        ("", rooms.get("HIRE", "办公室"), f"{refreshes}/{limits.get('refresh', 3)}<span> 次刷新</span>"),
+        ("", rooms.get("TRAINING", "训练室"), escape(_training(card))),
         (icon("tired"), "疲劳干员", f"{len(b.tiredChars)}<span> 位</span>"),
     ]
-    return "".join(f'<div>{_img(i) if i else ""}<div><small>{a}</small><b>{v}</b></div></div>' for i, a, v in cells)
+    return "".join(
+        f'<div>{_img(i) if i else ""}<div><small>{escape(a)}</small><b>{v}</b></div></div>' for i, a, v in cells
+    )
 
 
 def _status_tiles(card: ArkCard, now: float) -> str:
@@ -202,20 +217,23 @@ def _status_tiles(card: ArkCard, now: float) -> str:
         ("家具", str(max(st.furnitureCnt, card.building.furniture.total)), "已拥有"),
         ("蚀刻章", str(card.medal.total), "已获得"),
     ]
-    return "".join(f"<div><small>{a}</small><b>{b}</b><i>{c}</i></div>" for a, b, c in tiles)
+    return "".join(f"<div><small>{escape(a)}</small><b>{b}</b><i>{c}</i></div>" for a, b, c in tiles)
 
 
 def _stats(card: ArkCard, catalog: dict[str, OperatorCatalogEntry]) -> str:
-    e2 = sum(1 for c in card.chars if c.evolvePhase == 2)
-    six = sum(1 for c in card.chars if _rarity(catalog.get(c.charId)) == 6)
-    m3 = sum(1 for c in card.chars for s in c.skills if s.specializeLevel == 3)
+    caps = training.limits()
+    elite = sum(c.evolvePhase >= caps.elite for c in card.chars)
+    top = sum(_rarity(catalog.get(c.charId)) == caps.top for c in card.chars)
+    mastered = sum(caps.mastered(char) for char in card.chars)
+    elite_label = training.ELITE_LABEL.format(numeral(caps.elite))
+    mastery_label = MASTERY_LABEL.format(numeral(caps.mastery))
     modules = sum(
         1 for c in card.chars if c.defaultEquipId
-        and (info := card.equipmentInfoMap.get(c.defaultEquipId)) and info.typeIcon != "original"
+        and (info := card.equipmentInfoMap.get(c.defaultEquipId)) and info.typeIcon != BADGE
     )
     return (
-        f'<span class="ak-tag b">6★ {six}</span><span class="ak-tag">精英二 {e2}</span>'
-        f'<span class="ak-tag">专精三技能 {m3}</span><span class="ak-tag">已装备模组 {modules}</span>'
+        f'<span class="ak-tag b">{caps.top}★ {top}</span><span class="ak-tag">{elite_label} {elite}</span>'
+        f'<span class="ak-tag">{mastery_label} {mastered}</span><span class="ak-tag">已装备模组 {modules}</span>'
     )
 
 
@@ -224,8 +242,10 @@ def render(card: ArkCard, catalog: dict[str, OperatorCatalogEntry], cards: list[
     st = card.status
     order = TRAINING_ORDER + (" · " + PAGE.format(1, total) if total > 1 else "")
     joined = time.strftime("%Y-%m-%d", time.localtime(st.registerTs))
-    stage = re.sub(r"^(st|main)_", "", st.mainStageProgress)
-    stage_text = f" · 主线 {escape(stage)}" if stage else " · 主线已全部通关"
+    stage = (card.stageInfoMap or {}).get(st.mainStageProgress)
+    stage_text = CLEARED if not st.mainStageProgress else ""
+    if st.mainStageProgress and stage and stage.code:
+        stage_text = STAGE.format(escape(stage.code))
     assists = "".join(_assist(c, card, catalog) for c in card.assistChars) or '<div class="ak-empty">未设置助战干员</div>'
 
     return (
@@ -317,7 +337,7 @@ async def _send_page(
             raise
         logger.warning(f"Arknights operator page failed: {type(e).__name__}")
         await finish(CARD_FAILED if request.home or request.training else operators.OPERATORS_FAILED, at_sender=own, reply_to=not own)
-    await operators.BOX.offer(request, number, total, own)
+    await operators.box(catalog).offer(request, number, total, own)
 
 
 @command(

@@ -36,11 +36,11 @@ from priestess import Asked, AsyncSession, answer, command, finish, logger
 from priestess.qq.outbox import NotSent
 
 from . import missing, page, training_page
-from .query import PROFESSIONS, OperatorQuery, list_operators, read_query, skill_levels
+from .query import OperatorQuery, filter_words, list_operators, read_query, skill_levels
 from .training import rank
 
 BOX = Box(
-    code="endfield_operators", command="/zmd开盒", filters=(*PROFESSIONS, "6星", UNOWNED, TRAINING),
+    code="endfield_operators", command="/zmd开盒", filters=(),  # 有哪些照资料库，发的时候填（_with_filters）
     log_name="Endfield operator",
     per_row=4,  # 连翻页的一行一共四排，一条消息放得下
     pages_in_words=True,
@@ -123,15 +123,18 @@ async def _list_html(
     return page.list_html(card, query.summary, tiles, count=count, number=number, total=total)
 
 
+def _with_filters(box: Box) -> Box:
+    """资料库还没有的时候列不出未拥有的。"""
+    return replace(box, filters=(*filter_words(), *([UNOWNED] if missing.ready() else []), TRAINING))
+
+
 async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bool) -> None:
     try:
         query = read_query(request.filters, card.chars)
     except ValueError as e:
         await finish(str(e), at_sender=True)
-    if not missing.ready():
-        if query.unowned:
-            await finish(ZMD_NOT_READY, at_sender=True)
-        box = replace(box, filters=tuple(word for word in box.filters if word != UNOWNED))
+    if query.unowned and not missing.ready():
+        await finish(ZMD_NOT_READY, at_sender=True)
     if query.unowned:
         request = replace(request, words=request.filters)  # 没有的干员没有养成统计，只列出来
     found = await _find(card, query)
@@ -158,7 +161,7 @@ async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bo
         logger.warning(f"Endfield roster: page failed ({type(e).__name__})")
         await finish(CARD_FAILED)
     if found:
-        await box.offer(request, number, total, own)
+        await _with_filters(box).offer(request, number, total, own)
 
 
 @command(

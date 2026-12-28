@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,6 +23,9 @@ from . import official
 from .merge import normalize
 
 FAILED = "终末地日历：官方公告 已连续 24 小时刷新失败，我会继续使用已有数据。"
+UNREAD = "终末地日历：这一版的更新说明可能换了写法，我没有全读懂，/zmd活动 上会缺东西。{}"
+UNREAD_SECTION = "「{}」这一节一条都没读出来（这一版本来就没有的话不用管）。"
+UNREAD_NAMES = "解包里这一版开的 {} 个活动，有 {} 个在公告里对不上：{}。"
 WHO = "Endfield calendar"
 SOURCE_LIMIT = 300  # 秒：读一次公告的上限，平时几秒。httpx 的超时管不住一点一点发数据的服务器
 RETRY_SECONDS = 10  # 官方公告偶尔回 522 或超时：同一次刷新里隔一会儿再取一次
@@ -56,20 +58,12 @@ def _carry(notices: dict[str, Article], previous: dict[str, Article]) -> None:
             notices[cid] = old
 
 
-def _version(article: Article, data: dict) -> Version | None:
+def _version(article: Article, data: dict, last: Version | None) -> Version | None:
+    """公告只写“维护前”，没有日子：什么时候结束看解包里这个版本的时间；解包一时没有（索引正在重建）就用上次的。"""
     version = official.version_of(article)
     if version:
-        # 公告只写“维护前”：取多个对应解包条目共同的截止时间，不把最后一次活动更新当成维护。
-        rows = data["activities"] + data["pools"]
-        ends = Counter(
-            row["end"] for event in official.release(article, version)
-            if event.until_maintenance
-            for row in rows if row["end"] and normalize(row["name"]) == normalize(event.title)
-            and abs(row["start"] - event.start) <= timedelta(days=3)
-        )
-        common = ends.most_common(2)
-        if common and common[0][1] >= 2 and (len(common) == 1 or common[0][1] > common[1][1]):
-            version.endsAt = common[0][0]
+        known = last.endsAt if last and last.title == version.title else None
+        version.endsAt = next((end for start, end in data["versions"] if start and end and start <= version.startsAt < end), known)
     return version
 
 
@@ -77,7 +71,7 @@ def _parse(notices: dict[str, Article], snapshot: Snapshot, data: dict) -> bool:
     """解析公告，返回是否完整。取到的公告总是存下；版本说明解析不出时保留上一次的结果。"""
     snapshot.notices = notices
     release = next((a for a in notices.values() if a.title.endswith(api.VERSION_SUFFIX)), None)
-    version = _version(release, data) if release else None
+    version = _version(release, data, snapshot.version) if release else None
     events = official.release(release, version) if release else []
     if release and not events:
         return False
@@ -106,6 +100,26 @@ def _parse(notices: dict[str, Article], snapshot: Snapshot, data: dict) -> bool:
 
 def _worse(events: list, version: Version | None, snapshot: Snapshot) -> bool:
     return len(events) < snapshot.release_events or snapshot.version is not None and version is None
+
+
+def _doubts(snapshot: Snapshot, data: dict) -> str:
+    """这一版的更新说明哪里没读懂；都读懂了是空的。"""
+    version, release = snapshot.version, snapshot.notices[snapshot.release]
+    opened = [a["name"] for a in data["activities"] if version.closedAt <= a["start"] < version.endsAt]
+    said = {normalize(event.title) for event in snapshot.official if not event.pool}
+    lost = [name for name in opened if normalize(name) not in said]
+    names = UNREAD_NAMES.format(len(opened), len(lost), "、".join(lost)) if len(lost) * 2 > len(opened) else ""
+    return "".join(map(UNREAD_SECTION.format, official.unread(release, version))) + names
+
+
+async def _check(path: Path, snapshot: Snapshot, data: dict) -> None:
+    """一篇新的版本说明，等解包也换到这一版（知道它哪天结束）再对一遍；一篇只说一次。"""
+    if snapshot.checked == snapshot.release or not (snapshot.version and snapshot.version.endsAt):
+        return
+    if (doubts := _doubts(snapshot, data)) and not await _tell(UNREAD.format(doubts), WHO):
+        return
+    snapshot.checked = snapshot.release
+    _save(path, snapshot)
 
 
 async def _tell(text: str, who: str) -> bool:
@@ -176,3 +190,5 @@ async def refresh(path: Path, raw: Callable[[], dict], now: datetime) -> None:
         except Exception as e:
             error = e
         await settle(path, snapshot, error, now, WHO, FAILED)
+        if error is None:
+            await _check(path, snapshot, data)

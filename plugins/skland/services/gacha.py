@@ -7,8 +7,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
+from itertools import pairwise
 from typing import NamedTuple
 
 from sqlalchemy import select
@@ -18,6 +19,7 @@ from plugins.ark_tables import gacha_table_data
 from plugins.skland_pools import ef_gacha_pool_data
 
 from ..model import GachaRecord
+from ..schemas.ef_gacha import EfPoolRule
 
 
 class Pull(NamedTuple):
@@ -36,11 +38,13 @@ class Pull(NamedTuple):
     rarity: int  # 明日方舟从 0 数起（六星是 5），终末地就是星数
     is_new: bool
     is_free: bool
+    period: int | None = None  # 终末地重构寻访、重构申领的第几期；别的卡池、存得早的和导入的记录没有
 
 
 PULL_COLUMNS = (
     GachaRecord.gacha_ts, GachaRecord.pos, GachaRecord.pool_id, GachaRecord.pool_name, GachaRecord.item_type,
     GachaRecord.char_id, GachaRecord.char_name, GachaRecord.rarity, GachaRecord.is_new, GachaRecord.is_free,
+    GachaRecord.pool_version,
 )
 
 
@@ -70,7 +74,7 @@ class ArkPool:
 
     pool_id: str
     name: str
-    opened: int  # 开放、结束的时间和规则类型取自卡池表；表里没有的卡池（刚开的、新手寻访）都是 0
+    opened: int  # 开放、结束的时间和规则类型取自卡池表；表里没有的卡池（刚开的）都是 0
     closed: int
     rule: int
     up_six: list[str]  # UP 的六星；没有 UP 的卡池是空的
@@ -99,25 +103,48 @@ def group_gacha_records(pulls: Iterable[Pull]) -> list[ArkPool]:
 # ── 终末地 ─────────────────────────────────────────────────────
 
 EF_SIX = 6
-EF_PITY = 80  # 角色池最多抽这么多，必出一个六星
-EF_CHANCE, EF_SOFT, EF_STEP, EF_UP = 0.008, 65, 0.05, 0.5  # 出六星的概率：平时，垫满这么多抽以后每抽加多少；六星有一半是 UP
-EF_SURE = 120  # 同一个角色池里抽满这么多，必得一次 UP
-WEAPON_PITY = 40  # 武器池的：存下的记录里，同一个池两个六星之间最多正好隔 40 抽
-LIMITED_KINDS = ("special", "rerun", "joint")  # 能出限定干员的卡池；id 以种类开头
-QUOTA_EARNED = {4: 20, 5: 200, 6: 2000}  # 角色池每抽到一个四、五、六星送多少武库配额，免费十连的也算
-QUOTA_PER_TEN = 1980  # 武器申领一次十连花的武库配额
+WEAPON = "weapon"
+# 角色池 id 的开头 -> 种类（和卡池页的 pool_type 同名）。只在卡池表里还没有这个池、或者读不到种类时用
+KIND_STARTS = {"special": "special", "rerun": "rerun", "joint": "extra", "standard": "normal", "beginner": "newbie"}
+PLACES = {WEAPON: "weapon", "normal": "standard", "newbie": "beginner"}  # 种类 -> 放在 EfRecord 的哪里；别的都是限定池
+RULES = {  # 卡池表里没有的（资料库还没建好、游戏的表换了写法）用这些
+    "special": EfPoolRule(shared=True), "rerun": EfPoolRule(name="重构寻访", shared=True),
+    "newbie": EfPoolRule(limit=40, most=40), WEAPON: EfPoolRule(limit=40),
+}
+
+
+def kind_of(pool_id: str, item_type: str) -> str:
+    """卡池的种类：special、rerun 这些，武器池都是 weapon。先看卡池表，表里没有的看 id 开头，都认不出时是空的。"""
+    name, table = pool_id.lower(), ef_gacha_pool_data.get_pool(pool_id)
+    if item_type == WEAPON or name.startswith(("weapon", "wepon", "rerun_wpn_")):  # 有一部分武器池的 id 拼成 wepon
+        return WEAPON
+    if table and table.pool_type:
+        return table.pool_type
+    return next((kind for start, kind in KIND_STARTS.items() if name.startswith(start)), "")
+
+
+def rule_of(kind: str, pool_id: str = "") -> EfPoolRule:
+    """卡池的规则。表里还没有的卡池，照表里同一种的别的卡池；规则里缺的几项用 RULES 里的。"""
+    table, usual = ef_gacha_pool_data.get_pool(pool_id), RULES.get(kind, EfPoolRule())
+    same = (other.rule for other in ef_gacha_pool_data.pool_table.values()
+            if (WEAPON if other.pool_gacha_type == WEAPON else other.pool_type) == kind)
+    listed = table and table.rule or next(filter(None, same), None)
+    return usual.model_copy(update=listed.model_dump(exclude_unset=True)) if listed else usual
 
 
 @lru_cache(maxsize=4096)
-def ef_pulls_to_up(pity: int, sure: int = EF_SURE) -> float:
-    """角色池里垫了 pity 抽，平均还要几抽拿到 UP；最多再抽 sure 次必得。和存着的记录对过：八百多次 UP，差不到百分之二。"""
+def ef_pulls_to_up(pity: int, sure: int, rule: EfPoolRule, up_rate: float) -> float:
+    """角色池里垫了 pity 抽，平均还要几抽拿到 UP；最多再抽 sure 次必得，出六星时有 up_rate 的可能是 UP。
+
+    和存着的记录对过：八百多次 UP，差不到百分之二。
+    """
     waiting, left, average = {pity: 1.0}, 1.0, 0.0  # 垫了几抽、还没拿到 UP 的各有多大可能
     for _ in range(sure):
         average += left
         after = {0: 0.0}
         for missed, share in waiting.items():
-            six = 1.0 if missed + 1 >= EF_PITY else EF_CHANCE + EF_STEP * max(0, missed + 1 - EF_SOFT)
-            after[0] += share * six * (1 - EF_UP)
+            six = 1.0 if missed + 1 >= rule.limit else rule.chance + rule.step * max(0, missed + 1 - rule.soft)
+            after[0] += share * six * (1 - up_rate)
             after[missed + 1] = share * (1 - six)
         waiting, left = after, sum(after.values())
     return average
@@ -133,7 +160,8 @@ class EfPool:
     pool_id: str
     name: str
     pulls: list[Pull]  # 从早到晚
-    limit: int  # 最多抽这么多，必出一个六星
+    kind: str  # 见 kind_of
+    rule: EfPoolRule
     up_six: list[str] = field(default_factory=list)  # UP 的六星，由 mark_ups 填；空的是没有 UP，或者不知道
     banner: str = ""  # 横幅图的地址，由记录页填
 
@@ -166,9 +194,22 @@ class EfPool:
         return self.sixes - self.ups
 
     @property
+    def restarts(self) -> set[Pull]:
+        """武器池的保底只在一期里有效：重构申领再开一期，从这些抽重新数起。角色池一直连着数，没有这样的抽。"""
+        dated = [pull for pull in self.pulls if pull.period] if self.kind == WEAPON else []
+        return {pull for before, pull in pairwise(dated) if pull.period != before.period}
+
+    @property
     def pity(self) -> int:
         """只看这个卡池，已经垫了多少抽。"""
-        return _missed([self])
+        start = max(self.restarts, default=())
+        return _missed([replace(self, pulls=[pull for pull in self.pulls if pull >= start])])
+
+    @property
+    def quota(self) -> int:
+        """角色池送了多少武库配额，免费十连的也算。"""
+        each = dict(zip((4, 5, EF_SIX), self.rule.earned))
+        return sum(each.get(pull.rarity, 0) for pull in self.pulls)
 
 
 def _missed(pools: list[EfPool], *, up: bool = False) -> int:
@@ -187,25 +228,43 @@ def _up_average(ups: int, chains: list[list[EfPool]]) -> float | None:
     return sum(sum(pool.paid for pool in pools) - _missed(pools, up=True) for pools in chains) / ups
 
 
-@dataclass(slots=True)
-class EfRecord:
-    """一个角色的终末地记录：六种卡池，每种里最近抽过的在前。
+class Carried(NamedTuple):
+    """保底在各期之间继承的一种限定池：同一种的连着数，两种之间互不影响。"""
 
-    限定寻访的保底在各期之间继承，重构寻访的也是，但两种互不影响：存下的记录里，单看一种没有超过 80 抽不出六星的，
-    两种连起来数就有。其余卡池都是自己计自己的。
-    """
-
-    special: list[EfPool] = field(default_factory=list)  # 限定寻访
-    rerun: list[EfPool] = field(default_factory=list)  # 重构寻访，就是角色的复刻
-    joint: list[EfPool] = field(default_factory=list)  # 辉光庆典，也叫联合寻访
-    weapon: list[EfPool] = field(default_factory=list)  # 武器申领，含复刻的
-    standard: list[EfPool] = field(default_factory=list)  # 常驻，还有认不出种类的
-    beginner: list[EfPool] = field(default_factory=list)  # 新手，一共 40 抽
+    kind: str
+    rule: EfPoolRule
+    pools: list[EfPool]  # 最近抽过的在前；没抽过这一种时是空的
 
     @property
-    def limited(self) -> list[EfPool]:
-        """限定池：所有能出限定干员的卡池。"""
-        return _newest_first([*self.special, *self.rerun, *self.joint])
+    def pity(self) -> int:
+        return _missed(self.pools)
+
+
+@dataclass(slots=True)
+class EfRecord:
+    """一个角色的终末地记录，每一类里最近抽过的在前。
+
+    存下的记录里，特许寻访和重构寻访各自连着数都没有超过 80 抽不出六星的，两种连起来数就有。
+    """
+
+    limited: list[EfPool] = field(default_factory=list)  # 能出限定干员的：特许寻访、重构寻访、辉光庆典，还有认不出种类的
+    weapon: list[EfPool] = field(default_factory=list)  # 武器申领，含复刻的
+    standard: list[EfPool] = field(default_factory=list)  # 基础寻访，就是常驻
+    beginner: list[EfPool] = field(default_factory=list)  # 启程寻访，就是新手池，抽满就没有了
+
+    @property
+    def carried(self) -> list[Carried]:
+        """保底在各期之间继承的每一种限定池。特许寻访总在第一个，没抽过也在。"""
+        kinds: dict[str, list[EfPool]] = {"special": []}
+        for pool in self.limited:
+            if pool.rule.shared:
+                kinds.setdefault(pool.kind, []).append(pool)
+        return [Carried(kind, pools[0].rule if pools else rule_of(kind), pools) for kind, pools in kinds.items()]
+
+    @property
+    def chains(self) -> list[list[EfPool]]:
+        """限定池按保底连成的各条：继承的一种一条，不继承的一个卡池一条。"""
+        return [*(line.pools for line in self.carried), *([pool] for pool in self.limited if not pool.rule.shared)]
 
     @property
     def chars(self) -> list[EfPool]:
@@ -245,15 +304,7 @@ class EfRecord:
 
     @property
     def limited_up_average(self) -> float | None:
-        return _up_average(self.limited_ups, [self.special, self.rerun, *([pool] for pool in self.joint)])
-
-    @property
-    def special_pity(self) -> int:
-        return _missed(self.special)
-
-    @property
-    def rerun_pity(self) -> int:
-        return _missed(self.rerun)
+        return _up_average(self.limited_ups, self.chains)
 
     @property
     def weapon_ups(self) -> int:
@@ -286,11 +337,11 @@ class EfRecord:
 
     @property
     def quota_earned(self) -> int:
-        return sum(QUOTA_EARNED.get(pull.rarity, 0) for pool in self.chars for pull in pool.pulls)
+        return sum(pool.quota for pool in self.chars)
 
     @property
     def quota_spent(self) -> int:
-        return QUOTA_PER_TEN * sum(_tens(pool) for pool in self.weapon)
+        return sum(pool.rule.cost * _tens(pool) for pool in self.weapon)
 
 
 def _newest_first(pools: list[EfPool]) -> list[EfPool]:
@@ -307,37 +358,27 @@ def _tens(pool: EfPool) -> int:
     return tens
 
 
-def _kind_of(pool_id: str, item_type: str) -> str:
-    """卡池的种类，也是 EfRecord 里放它的地方。有一部分武器池的 id 拼成 wepon。"""
-    name = pool_id.lower()
-    if item_type == "weapon" or name.startswith(("weapon", "wepon", "rerun_wpn_")):
-        return "weapon"
-    if name == "beginner":
-        return "beginner"
-    return next((kind for kind in LIMITED_KINDS if name.startswith(kind)), "standard")
-
-
 def group_ef_gacha_records(pulls: Iterable[Pull]) -> EfRecord:
     """终末地的记录按卡池分开。UP 要再用 mark_ups 填，和 UP 有关的数在那之前都不对。"""
-    kinds: dict[str, list[EfPool]] = defaultdict(list)
+    places: dict[str, list[EfPool]] = defaultdict(list)
     for pool_id, own in _by_pool(pulls).items():
-        kind = _kind_of(pool_id, own[0].item_type)
-        limit = WEAPON_PITY if kind == "weapon" else EF_PITY
-        kinds[kind].append(EfPool(pool_id, own[0].pool_name, sorted(own), limit))
-    return EfRecord(**{kind: _newest_first(pools) for kind, pools in kinds.items()})
+        kind = kind_of(pool_id, own[0].item_type)
+        pool = EfPool(pool_id, own[0].pool_name, sorted(own), kind, rule_of(kind, pool_id))
+        places[PLACES.get(kind, "limited")].append(pool)
+    return EfRecord(**{place: _newest_first(pools) for place, pools in places.items()})
 
 
 def mark_ups(record: EfRecord) -> None:
     """填好各卡池的 UP 六星。卡池表里还没有的卡池，用已经填在 up_six 里的（记录页会先去问游戏的卡池页）。
 
-    限定寻访和武器申领只有当期的 UP 算 UP，限定寻访阵容里更早的限定干员算歪。辉光庆典和重构寻访里，
+    特许寻访、武器申领和新出的种类只有当期的 UP 算 UP，特许寻访阵容里更早的限定干员算歪。辉光庆典和重构寻访里，
     抽到的每个限定干员都算 UP：在辉光庆典里抽到洁尔佩塔算，抽到常驻的艾尔黛拉不算。
     """
-    for pool in (*record.special, *record.rerun, *record.joint, *record.weapon):
+    for pool in (*record.limited, *record.weapon):
         if table := ef_gacha_pool_data.get_pool(pool.pool_id):
             pool.up_six = table.up_six_char_ids
     limited = _limited_operators(record)
-    for pool in (*record.rerun, *record.joint):
+    for pool in (pool for pool in record.limited if pool.kind in ("rerun", "extra")):
         table = ef_gacha_pool_data.get_pool(pool.pool_id)
         lineup = [char.id for char in table.all if char.rarity == EF_SIX] if table else []
         pulled = sorted((pull for pull in pool.pulls if pull.rarity == EF_SIX), key=lambda pull: (pull.ts, -pull.pos))
@@ -347,9 +388,12 @@ def mark_ups(record: EfRecord) -> None:
 
 
 def _limited_operators(record: EfRecord) -> set[str]:
-    """限定干员：各期限定寻访和重构寻访的 UP。这个角色抽过的卡池也算上，它可能还没进卡池表。"""
+    """限定干员：各个角色池的 UP。这个角色抽过的卡池也算上，它可能还没进卡池表。
+
+    不知道 UP 编号的辉光庆典不算：它的 up_six 里也有常驻的。
+    """
     listed = [
         table.up_six_char_ids for table in ef_gacha_pool_data.pool_table.values()
-        if table.pool_gacha_type == "char" and table.pool_type in ("special", "rerun")
+        if table.pool_gacha_type == "char" and (table.up_ids or table.pool_type != "extra")
     ]
-    return set().union(*listed, *(pool.up_six for pool in (*record.special, *record.rerun)))
+    return set().union(*listed, *(pool.up_six for pool in record.limited if pool.kind != "extra"))

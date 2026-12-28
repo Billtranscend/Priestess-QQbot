@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import httpx
+
 from plugins import ef_theme, group_notice
 from plugins.shared import prepare_text, tell_superusers, write_json
 from priestess import Asked, Message, Work, answer, bot, command, finish, logger, on_message
@@ -36,7 +38,7 @@ INDEX_FILE = DATA_DIR / "index.json"
 STATE_FILE = DATA_DIR / "state.json"
 IMAGE_DIR = DATA_DIR / "img"
 ALIASES_FILE = Path(__file__).with_name("aliases.json")
-GOAL_RETRY_SECONDS = 6 * 3600
+LATE_FILES_SECONDS = 3600  # 收录之后隔这么久才看另外发布的文件换过没有：对方是一批批传的，每来一批就重建一次太费
 IMAGE_LIMIT = 60  # 秒：一张小图从头到尾的上限；取不到时资料卡照发，只少这张图
 RENEW_LIMIT = 10  # 秒：手里有旧图、只是去换新的时候，最多等这么久
 SYNC_LIMIT = 30 * 60  # 秒：一次收录的上限，平时几分钟。一直不结束的话，之后每一轮和手动更新都排在它后面
@@ -46,7 +48,8 @@ WHO = "Endfield wiki"  # 私聊超级用户失败时写日志用
 MANIFEST_FAILURES_BEFORE_ALERT = 3  # 数据站点暂时连不上不值得发消息
 ESSENCE_MAX = 3
 ESSENCE_NOT_FOUND = "没找到叫「{name}」的武器，换个名字试试，比如 /基质 寒夜幽影"
-ESSENCE_NONE = "{name} 没有基质词条（3 星武器装不了基质）"
+ESSENCE_NONE = "{name} 没有基质词条"
+ESSENCE_STARS = "（{stars} 星武器装不了基质）"
 ESSENCE_TOO_MANY = "一次最多查 3 把武器"
 ESSENCE_USAGE = "发 /基质 武器名，看这把武器的基质去哪个重度能量淤积点刷。一次最多写 3 把，比如 /基质 寒夜幽影 宏愿；也可以写干员名查他的专武。"
 ESSENCE_NO_DATA = "基质数据还没准备好，请稍后再试"
@@ -268,7 +271,7 @@ async def send_result(result: Result) -> None:
                 usage = await asyncio.to_thread(_loose_usage, equip_set)  # 每次都要读配装的整个文件
             else:
                 usage = stats["sets"].get(equip_set["name"])
-            html = render.equip_set_html(equip_set, icons, version, usage, min_sample, result.note)
+            html = render.equip_set_html(equip_set, icons, version, usage, min_sample, result.note, index)
         else:
             op = index["operators"][result.id]
             icon = await _cached_image(data.char_icon_url(op["id"]), f"chr_{op['id']}.png")
@@ -295,13 +298,19 @@ async def send_result(result: Result) -> None:
             names = {cid: o["name"] for cid, o in index["operators"].items()}
             html = render.operator_html(op, icon, version, sig, (weapons, carriers), builds, min_sample, pieces, dict(zip(ship, ship_srcs)),
                                         team, {c: {"src": s, "name": names.get(c, "")} for c, s in zip(mates, mate_srcs)},
-                                        dict(zip(used, used_srcs)))
+                                        dict(zip(used, used_srcs)), index)
         image = await _draw(html)
     except Exception as e:
         logger.warning(f"Endfield wiki render failed: {type(e).__name__}")
         await answer(RENDER_FAILED)
         return
     await answer(image)
+
+
+def _no_essence(index: dict, weapon: dict) -> str:
+    """这把武器没有基质词条。同星级的别的武器也都没有，才说这个星级装不了：新武器可能只是词条还没认出来。"""
+    others = {index["weapons"][wid]["rarity"] for wid in index["essence"]["weapons"] if wid in index["weapons"]}
+    return ESSENCE_NONE.format(name=weapon["name"]) + ("" if weapon["rarity"] in others else ESSENCE_STARS.format(stars=weapon["rarity"]))
 
 
 async def _essence_html(index: dict, selected: dict[str, str]) -> str:
@@ -344,7 +353,7 @@ async def essence(asked: Asked) -> None:
         if message := await _lookup_message(index, result):
             await finish(message)
         if result.id not in index["essence"]["weapons"]:
-            await finish(ESSENCE_NONE.format(name=index["weapons"][result.id]["name"]))
+            await finish(_no_essence(index, index["weapons"][result.id]))
         selected[result.id] = result.note or selected.get(result.id, "")
 
     try:
@@ -445,6 +454,22 @@ async def sync(force: bool = False) -> str:
         await _deliver_pending()
 
 
+async def _late_files(client: httpx.AsyncClient, state: dict) -> bool:
+    """同一个版本里，另外发布的文件（刷怪、buff、增辉条件）晚到了或者换过：要重建。问不到时当作没换，下一轮再问。"""
+    kept = state.get("files")
+    if not kept or time.time() - state.get("synced_at", 0) < LATE_FILES_SECONDS:
+        return False
+    before = kept["index"]
+    try:
+        late = await data.changed(client, kept)
+    except (httpx.HTTPError, LookupError, ValueError) as e:
+        logger.warning(f"Endfield wiki: files outside the tables not checked: {type(e).__name__}")
+        return False
+    if kept["index"] != before:
+        write_json(STATE_FILE, {**_read_json(STATE_FILE, {}), "files": kept})  # 重读：这期间群发可能又记下了几个发过的群
+    return late
+
+
 async def _sync(force: bool) -> str:
     async with _sync_lock:
         DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -453,15 +478,11 @@ async def _sync(force: bool) -> str:
             current = _index()  # 与查资料共用的缓存：每 10 分钟检查一次，不必每次重新解析整份索引
             outdated = current is None or current.get("schema", 1) < data.INDEX_SCHEMA
             current = current or {}
-            # 增辉条件的文件和数据表分开发布，可能晚一些才出。
-            late_goals = changes.goal_gaps(current) and time.time() - state.get("synced_at", 0) >= GOAL_RETRY_SECONDS
-            # 手写的活动名改了：同一个版本也要重建，日历才跟得上
-            renamed = (current.get("calendar") or {}).get("named", {}) != data.activity_names(DATA_DIR)
-            force = force or outdated or bool(late_goals) or renamed
+            force = force or outdated
             manifest = await data.fetch_manifest(client)
             latest = next(v for v in manifest["versions"] if v["id"] == manifest["latest"])
             previous = state.get("version")
-            if latest["id"] == previous and not force:  # 没有索引时 outdated 已经要求重建
+            if latest["id"] == previous and not force and not await _late_files(client, state):  # 没有索引时 outdated 已经要求重建
                 return f"已是最新版本 {previous}"
             if previous and latest.get("publishedAt", "") < state.get("published", "") and not force:
                 # CDN 偶尔给出过期的清单：不退回旧版本（否则回到新版本时又会把同一批新内容通知一遍）
@@ -472,7 +493,7 @@ async def _sync(force: bool) -> str:
             data.remove_tree(table_dir)
             building = INDEX_FILE.with_name("index.building.json")
             try:
-                await data.download_tables(client, latest["tableCfgPath"], table_dir)
+                files = await data.download_tables(client, latest["tableCfgPath"], table_dir)
                 counts = await asyncio.to_thread(data.build_index, table_dir, latest, building)
                 new_index = await asyncio.to_thread(_read_json, building, {})
                 # 先看一眼再替换：AKEData 改了字段名时，可能建出一份几乎是空的索引，那样所有查询都会没反应
@@ -481,10 +502,10 @@ async def _sync(force: bool) -> str:
                     raise ValueError(f"the new index has {counts['operators']} operators (was {before}); the old one is kept")
                 if gone := changes.emptied(old_index, new_index):
                     raise ValueError(f"the new index has nothing left in {', '.join(gone)}; the old one is kept")
-                found = changes.problems(new_index)
+                found = changes.problems(new_index, old_index)
                 unseen = [item for item in found if item not in set(state.get("problems", []))]
                 saved = {"version": latest["id"], "published": latest.get("publishedAt", ""),
-                         "synced_at": time.time(), "problems": found}
+                         "synced_at": time.time(), "problems": found, "files": files}
                 if previous and previous != latest["id"]:  # 通知先记下来，发出去之后才删：发送失败也不会丢
                     # 旧索引坏了就不知道新增了什么：当作没有，不能把全部干员都当成新增通知一遍
                     new_names = changes.added(old_index or new_index, new_index)

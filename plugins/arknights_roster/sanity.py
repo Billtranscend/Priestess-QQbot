@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from plugins.skland.schemas.ark_card import Character
 
 KINDS = ("专精", "模组", "等级", "精英化", "技能")
-SUPPLEMENTS = ("增补条", "增补仪")
+SUPPLEMENTS = {"mod_update_token_1": "数据增补条", "mod_update_token_2": "数据增补仪"}  # 旧索引没有材料名
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,17 +51,28 @@ def worth(char: Character, stars: int, modules: Collection[str], mastered: int, 
 
     不用材料练的（电弧、机械师）和资料库还没收录的新干员是 None。
     """
-    if (entry := costs["operators"].get(char.charId)) is None:
+    if (entry := costs.get("operators", {}).get(char.charId)) is None or stars > len(costs["caps"]):
         return None
     shared = costs["operators"][entry["base"]] if entry["base"] else entry
     caps, phase = costs["caps"][stars - 1], char.evolvePhase
     top = len(caps) - 1
+    if phase > top:
+        return None
     masteries = {skill.id: skill.specializeLevel for skill in char.skills}
     raised = {equip.id: equip.level for equip in char.equip if not equip.locked}
     listed = {module: costs["modules"][module] for module in modules if module in costs["modules"]}
     left_masteries = _closest(entry["mastery"], masteries, mastered)
     left_module = _closest({module: one["cost"] for module, one in listed.items()}, raised, 1)
     needed = [step for module in left_module for step in listed[module]["supplements"][raised.get(module, 0):]]
+    kinds = costs.get("supplements", SUPPLEMENTS)
+    counts = {key: sum(step[n] for step in needed) for n, key in enumerate(kinds)}
+    progress = {"skill": char.mainSkillLvl - 1, "elite": phase}
+    for key, step, item, count in shared.get("extra", ()):
+        if key in progress and step > progress[key]:
+            counts[item] += count
+    for key, step, item, count in entry.get("extra", ()):
+        if key in left_masteries and step > masteries.get(key, 0):
+            counts[item] += count
     body = (_levels(costs, caps, phase, char.level), _at(shared["elite"], phase), _at(shared["skill"], char.mainSkillLvl - 1))
     full = (_levels(costs, caps, top, caps[top]), _at(shared["elite"], top), _at(shared["skill"], len(shared["skill"])))
     spent = (
@@ -73,5 +84,5 @@ def worth(char: Character, stars: int, modules: Collection[str], mastered: int, 
     own = (1, 1, 0, 0, 0) if entry["base"] else (1,) * len(KINDS)
     return Worth(
         tuple(value * once for value, once in zip(spent, own, strict=True)), tuple(value * once for value, once in zip(left, own, strict=True)),
-        alone=sum(left), supplements=tuple(sum(step[n] for step in needed) for n in range(len(SUPPLEMENTS))),
+        alone=sum(left), supplements=tuple(counts.values()),
     )

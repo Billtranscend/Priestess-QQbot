@@ -19,9 +19,11 @@ from datetime import date, datetime, timedelta
 from loguru import logger
 
 from ..api.arknights import PICTURE
+from ..arknights import QUOTED_NAME, activity_word
 from ..schemas.arknights import Event, Notice
 from ..schemas.endfield import CN
 
+DATED = re.compile(r"\d{1,2}(?:月|[./-])\d{1,2}(?:日|\s|$)")
 SECTION = re.compile(r"^[一二三四五六七八九十]+、\s*(.+)$")
 _DAY, _CLOCK = r"(?:(\d{4})年)?\s*(\d{1,2})月(\d{1,2})日\s*", r"(\d{1,2})[:：](\d{2})"
 _START = rf"{_DAY}(?:{_CLOCK}|(?:版本)?(?:更新|维护)后)"
@@ -47,8 +49,8 @@ ONLINE = re.compile(r"网页活动|森空岛.*签到")
 
 RERUN = "复刻"
 KINDS = (
-    ("签到", "签到"), ("登录", "签到"), ("故事集", "故事集"), ("危机合约", "危机合约"), ("集成战略", "集成战略"), ("生息演算", "生息演算"),
-    ("矢量突破", "矢量突破"), ("引航者", "引航者"), ("卫戍协议", "卫戍协议"), ("争锋频道", "争锋频道"), ("多维合作", "多人"),
+    ("故事集", "故事集"), ("危机合约", "危机合约"), ("集成战略", "集成战略"), ("生息演算", "生息演算"),
+    ("矢量突破", "矢量突破"), ("引航者", "引航者"), ("卫戍协议", "卫戍协议"), ("争锋频道", "争锋频道"),
     ("主题曲", "主线"), ("主线", "主线"), ("SideStory", "活动"),
 )
 POOL_KINDS = (("限定寻访", "限定寻访"), ("联动", "联动寻访"), ("中坚", "中坚寻访"), ("定向寻访", "定向寻访"))
@@ -212,7 +214,8 @@ def _pool(heading: str, lines: list[str], day: date) -> list[Event]:
 
 
 def _activity(heading: str, lines: list[str], day: date) -> list[Event]:
-    name, kind = _name(heading), _label(heading, KINDS)
+    name = _name(heading)
+    kind = activity_word(heading) or _label(QUOTED_NAME.sub(" ", heading), KINDS)
     if RERUN in heading:
         name, kind = f"{name}·{RERUN}", f"{kind}·{RERUN}" if kind else ""
     overall, stages = _overall(lines, day), _stages(lines, day)
@@ -256,16 +259,21 @@ def _online(notice: Notice) -> list[Event]:
     return [Event(name=name, kind=kind, start=_midnight(notice.day), banner=notice.banner, web=True)]
 
 
-def read(notice: Notice) -> list[Event]:
+def read(notice: Notice, missed: set[str] | None = None) -> list[Event]:
     """一篇公告里的活动和卡池。"""
     found = _online(notice)
     for heading, banner, lines in _sections(notice) if notice.lines else []:
-        if not ("开启" in heading or CHAPTER.search(heading)) or SOLD.search(heading):
+        if not ("开启" in heading or CHAPTER.search(heading)):
             continue
-        try:
-            events = (_pool if POOL.search(heading) else _activity)(heading, lines, notice.day)
-        except ValueError:  # 没有名字，或者有一段的时间读不懂
-            logger.debug("Arknights official section skipped")
-            continue
+        events = []
+        if not SOLD.search(heading):
+            try:
+                events = (_pool if POOL.search(heading) else _activity)(heading, lines, notice.day)
+            except ValueError:  # 没有名字，或者有一段的时间读不懂
+                logger.debug("Arknights official section skipped")
+        if (not events and missed is not None and "开启" in heading and any(DATED.search(line) for line in lines)
+                and not SOLD.search(QUOTED.sub("", heading)) and not CHOSEN.search(_name(heading))):
+            # “家具”等词在活动名里面，也会让这一节被当成买卖跳过。
+            missed.add(_name(heading) or heading)
         found += [event.model_copy(update={"banner": banner}) for event in events]
     return found

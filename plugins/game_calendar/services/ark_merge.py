@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from ..arknights import SAME_DAY, SAME_MOMENT, plain
+from ..arknights import SAME_DAY, SAME_MOMENT, activity_word, plain
 from ..schemas.arknights import Event, Snapshot
 from .merge import OFFICIAL, SOURCE_SEPARATOR, key
 
@@ -65,7 +65,8 @@ def _new(event: Event) -> dict:
 
 def _merged(row: dict, event: Event) -> dict:
     """写在公告里的都照公告的。公告这边的 key 也是它的：两边先后出现，提醒过一次就不再提醒。"""
-    return {**row, "name": event.name, "kind": event.kind or row["kind"], "start": event.start,
+    kind = activity_word(f'{row["name"]} {event.kind}') or event.kind or row["kind"]
+    return {**row, "name": event.name, "kind": kind, "start": event.start,
             "end": event.end or row["end"], "shop_end": event.shop_end, "art": event.banner,
             "keys": row["keys"] | {key(event.name, event.start)}}
 

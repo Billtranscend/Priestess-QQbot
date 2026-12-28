@@ -10,25 +10,26 @@ import time
 from html import escape
 
 from plugins import ark_theme
-from plugins.ark_tables import gacha_table_data
+from plugins.ark_tables import gacha_table_data, numeral
 from plugins.open_box import BESIDES, NOTHING, SANITY, TRAINING, amount, lacking, lacking_title, percent, price
 from plugins.skland.schemas.ark_card import ArkCard
 
 from .sanity import KINDS, SUPPLEMENTS
-from .tiles import PROFESSION_ICON, _avatar, _half_body, _img, _res, foot
-from .training import Training, closest, shown, table
+from .tiles import PROFESSION_ICON, _avatar, _half_body, _img, foot, profession_icon
+from .training import Training, closest, limits, shown, table
 
-SIX_STARS = "六星"
+STAR_TITLE = "{}星"
 OPERATORS = "干员"
 LEGEND = "练得越好门开得越大，练满的有镀层"
 FINISHED = "练满 {} 位，练得越好门开得越大"
-RULE = "练满＝满级、技能 7 级、两个技能专三、一个三级模组（特限的不算）；职业下面是精英二几位、一共几位"
+RULE = "练满＝满级、技能 {} 级、两个技能专{}、一个{}级模组（特限的不算）；职业下面是精英{}几位、一共几位"
 WHOLE = "全部干员"
 SANITY_LEFT = "全部练满还差"
-SANITY_RULES = (
-    f"{SANITY}是材料的价钱，不是要花的理智：都按刷常驻关卡算，基建产的、活动送的也算",
-    "不算的：数据增补条、增补仪没有关卡给；电弧、机械师靠集成战略练，不用材料",
-)
+SANITY_RULE = f"{SANITY}是材料的价钱，不是要花的理智：都按刷常驻关卡算，基建产的、活动送的也算"
+EXCLUDED = "不算的：{}没有关卡给"
+FREE = "{}靠集成战略练，不用材料"
+FREE_FALLBACK = ("电弧", "机械师")
+SOURCE = "森空岛、企鹅物流"
 KIND_COLOR = dict(zip(KINDS, ("#1fa3e6", "#7fd0f7", "#e8e8ea", "#8d9099", "#5d6069"), strict=True))
 ALL_DONE = "全部练满了"
 
@@ -199,7 +200,7 @@ def _name(name: str, width: float) -> str:
 
 
 def _door(one: Training, width: float) -> str:
-    style = f"width:{width:.1f}px;--c:{ark_theme.RARITY_COLOR[one.stars]}"
+    style = f"width:{width:.1f}px;--c:{ark_theme.rarity_color(one.stars)}"
     if _shut(one):
         return f'<div class="door shut" style="{style}">{_picture(one)}</div>'
     name = _name(one.card.entry.name, width)
@@ -209,7 +210,8 @@ def _door(one: Training, width: float) -> str:
 
 
 def _deck(profession: str, members: list[Training], full: int, room: int) -> str:
-    icon = _img(_res(f"profession/icon_profession_{PROFESSION_ICON.get(profession, '')}.png"))
+    job = members[0].card.entry.profession_id.lower() or PROFESSION_ICON.get(profession, "")
+    icon = _img(profession_icon(job))
     counts = f"{sum(one.elite for one in members)}<i>/{len(members)}</i>"
     lines = "".join(
         f'<div class="line">{"".join(_door(one, width) for one, width in line)}</div>' for line in _lines(members, full, room))
@@ -243,7 +245,9 @@ def _tile(one: Training) -> str:
     """一位还没练满的：名字后面是材料折合多少理智，折合不出来的另起一行。"""
     left = price(one.worth.alone) if one.worth else ""
     left = f"<em>{left}</em>" if left else ""
-    besides = [f"{name} {count}" for name, count in zip(SUPPLEMENTS, one.worth.supplements, strict=True) if count] if one.worth else []
+    names = one.limits.costs.get("supplements", SUPPLEMENTS).values()
+    besides = [f"{escape(name.removeprefix('数据'))} {count}" for name, count in
+               zip(names, one.worth.supplements, strict=True) if count] if one.worth else []
     more = f'<small class="more">{BESIDES}{lacking(besides)}</small>' if besides else ""
     return (
         f'<div class="op">{_picture(one)}<p>{escape(one.card.entry.name)}<b>{percent(one.total)}</b>{left}</p>'
@@ -262,7 +266,7 @@ def _rarities(trained: list[Training]) -> str:
     rows = []
     for stars, counted in table(trained).items():
         cells = "".join(f"<td>{_of(*counts)}</td>" for _, *counts in counted)
-        rows.append(f'<tr style="--c:{ark_theme.RARITY_COLOR[stars]}"><td>{stars}★</td>{cells}</tr>')
+        rows.append(f'<tr style="--c:{ark_theme.rarity_color(stars)}"><td>{stars}★</td>{cells}</tr>')
     if not rows:
         return ""
     names = "".join(f"<th>{name}</th>" for name, _, _ in counted)
@@ -276,7 +280,8 @@ def _sanity(trained: list[Training], members: list[Training], filtered: bool) ->
         return ""
     spent = dict(zip(KINDS, map(sum, zip(*(worth.spent for worth in worths))), strict=True))
     left = sum(sum(one.worth.left) for one in members if one.worth)
-    whose = "" if filtered or any(one.stars != 6 for one in members) else SIX_STARS
+    top = trained[0].limits.top
+    whose = "" if filtered or any(one.stars != top for one in members) else STAR_TITLE.format(numeral(top))
     rest = f"<span>{whose}{SANITY_LEFT}<b>{amount(left)}</b></span>" if left >= 1 else ""
     bar = "".join(f'<i style="--v:{value:.0f};--c:{KIND_COLOR[kind]}"></i>' for kind, value in spent.items() if value)
     kinds = "".join(f'<span style="--c:{KIND_COLOR[kind]}"><i></i>{kind}<b>{amount(value)}</b></span>' for kind, value in spent.items())
@@ -290,13 +295,25 @@ def training_html(card: ArkCard, trained: list[Training], summary: str) -> str:
     """trained 练得好的在前；summary 是筛选词，没筛时是空的。"""
     filtered = bool(summary)
     members = shown(trained, filtered)
-    title = SIX_STARS if all(one.stars == 6 for one in members) else OPERATORS
+    caps = trained[0].limits if trained else limits()
+    title = STAR_TITLE.format(numeral(caps.top)) if all(one.stars == caps.top for one in members) else OPERATORS
     finished = sum(not one.missing for one in members)
     legend = FINISHED.format(finished) if finished else LEGEND
     sanity = _sanity(trained, members, filtered)
-    rules = "".join(f'<p class="rule">{rule}</p>' for rule in (RULE, *(SANITY_RULES if sanity else ())))
+    notes = [RULE.format(caps.skill, numeral(caps.mastery), numeral(caps.module), numeral(caps.elite))]
+    if sanity:
+        notes.append(SANITY_RULE)
+        skipped = []
+        materials = [name for key, name in caps.costs.get("supplements", SUPPLEMENTS).items() if key in SUPPLEMENTS]
+        if materials:
+            skipped.append(EXCLUDED.format("、".join(materials).replace("、数据", "、")))
+        if names := caps.costs.get("free", FREE_FALLBACK):
+            skipped.append(FREE.format("、".join(names)))
+        if skipped:
+            notes.append("；".join(skipped))
+    rules = "".join(f'<p class="rule">{escape(rule)}</p>' for rule in notes)
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{CSS}</style></head><body class="ak">'
         f"{_head(card, summary)}{_rarities(trained)}{sanity}<h3>{title}<b>{len(members)}</b><small>{legend}</small></h3>"
-        f'{_ship(members)}{_closest(members, filtered)}{rules}{foot(time.time())}</body></html>'
+        f'{_ship(members)}{_closest(members, filtered)}{rules}{foot(time.time(), SOURCE)}</body></html>'
     )

@@ -15,17 +15,19 @@ from pathlib import Path
 from plugins import ark_theme
 
 from .stats import Standing
-from .view import NO_RECORDS, PLAIN, PLAIN_AT, PLATED, PLATED_AT, Badge, Operator, Record, Title, View
+from .view import NO_RECORDS, PLAIN, PLATED, Badge, Operator, Record, Title, View
 
 ICONS = Path(__file__).with_name("icons")
-TIER_ICONS = {tier: (ICONS / f"chess_level_icon_{tier}.png").as_uri() for tier in range(1, 7)}
+TIER_ICONS = {int(path.stem.rsplit("_", 1)[1]): path.as_uri() for path in ICONS.glob("chess_level_icon_*.png")
+              if path.stem.rsplit("_", 1)[1].isdigit()}
 UNKNOWN = "未知"
 WIDTH = 860  # 手机上铺满屏宽时正文约 8pt；再宽，小字就看不清了
 BOARD_WIDTH = 860
 SCALE, QUALITY = 1.5, 80  # 全部图：1.25x q65 的小字发虚；2x 只有放大才看得出差别，图却大一倍
 NAMELESS = "未命名"
-SOURCES = "数据来源 森空岛 · 奖杯和场次算到最新一局，其余官方数据每天 10:00 刷新"
-BADGE_RULE = f"数据来源 森空岛 · 同一个策略完成 {PLAIN_AT} 次模拟得普通标，完成 {PLATED_AT} 次变彩标"
+SOURCES = "数据来源 森空岛 · 奖杯和场次算到最新一局，其余官方数据每天刷新一次"
+BADGE_SOURCE = "数据来源 森空岛"
+BADGE_RULE = " · 同一个策略完成 {} 次模拟得普通标，完成 {} 次变彩标"
 AT_MOST = " · 有些对局我没读到，实际要打的可能更少"
 SUMMARY_RECORDS = 4  # 第一张图上的最近对局数
 PAGE_RECORDS = 6  # 全部记录每张图的对局数
@@ -255,7 +257,7 @@ def _radar(ratings: dict[str, int | None]) -> str:
         x, y = point(i, 1.5)
         labels.append(
             f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="middle" class="v">{"-" if count is None else count}</text>'
-            f'<text x="{x:.1f}" y="{y + 19:.1f}" text-anchor="middle">{label}</text>'
+            f'<text x="{x:.1f}" y="{y + 19:.1f}" text-anchor="middle">{escape(label)}</text>'
         )
     return (
         f'<div class="radar"><svg width="290" height="290" viewBox="10 -8 320 320">{rings}{spokes}'
@@ -290,7 +292,7 @@ def _record(r: Record, avatars: dict[str, str], *, detail: bool = False) -> str:
         f'<div class="rh"><span class="res {"ok" if r.success else "fail"}">{"模拟完成" if r.success else "模拟中断"}</span>'
         f'<span class="no">#{r.index:02d}</span>'
         f'<span class="md">{escape(r.difficulty_label)}'
-        f'<small>{escape(r.mode_label)} · {r.rounds} 回合 · 用时 {r.duration_label}</small></span>'
+        f'<small>{escape(r.mode_label) + " · " if r.mode_label else ""}{r.rounds} 回合 · 用时 {r.duration_label}</small></span>'
         + ('<span class="star">★ 已收藏</span>' if r.is_favored else "")
         + f'<span class="tr">{trophy}奖杯（{r.trophy_after}）<br>{when}</span></div>'
     )
@@ -378,7 +380,7 @@ def badges_page(view: View) -> str:
     most = "" if view.recorded_all else "最多"
 
     def one(badge: Badge, look: str) -> str:
-        far = " far" if badge.left == PLAIN_AT else ""
+        far = " far" if badge.left == badge.threshold.victorCount else ""
         left = f'<div class="ct{far}">{most}再<b>{badge.left}</b>次</div>' if badge.left else ""
         return f'<div class="badge {look}"><div class="ic"><div>{_img(badge.icon_url)}</div></div><div class="nm">{escape(badge.name)}</div>{left}</div>'
 
@@ -388,6 +390,11 @@ def badges_page(view: View) -> str:
         return (f'<div class="ak-sec"><h3>{title}<span class="n">{len(some)}</span><small class="cjk">{note}</small></h3>'
                 f'<div class="badges">{cells}</div></div>') if some else ""
 
+    note = BADGE_SOURCE
+    limits = {badge.threshold for badge in view.badges}
+    if len(limits) == 1:
+        limit = limits.pop()
+        note += BADGE_RULE.format(limit.victorCount, limit.masterVictorCount)
     total = len(view.badges)
     meter = "".join(
         f'<div class="{look}" style="width:{100 * sum(badge.kind == kind for badge in view.badges) / (total or 1):.2f}%"></div>'
@@ -396,7 +403,7 @@ def badges_page(view: View) -> str:
         _head(view, "策略标识") + f'<div class="meter">{meter}</div>'
         + group(PLATED, PLATED, "foil", f"一共 {total} 个策略") + group(PLAIN, PLAIN, "plain", f"再完成几次变{PLATED}")
         + group("还没有标", "", "none", f"再完成几次得{PLAIN}"),
-        note=BADGE_RULE + ("" if view.recorded_all else AT_MOST))
+        note=note + ("" if view.recorded_all else AT_MOST))
 
 
 # ---------------------------------------------------------------- 卫戍榜

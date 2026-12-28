@@ -9,6 +9,8 @@ from collections import Counter
 from datetime import timedelta, timezone
 from html import escape
 
+from plugins.endfield_wiki.data import BALANCED_RESISTANCES, ENEMY_RESISTANCES, TERMS
+
 CN = timezone(timedelta(hours=8))
 
 
@@ -46,7 +48,7 @@ def live(series: dict, now: float) -> bool:
 
 # ── 页面 ───────────────────────────────────────────────────────────────
 
-ELEMENTS = ("物理", "灼热", "电磁", "寒冷", "自然")
+ELEMENTS = tuple(name for attr, name in ENEMY_RESISTANCES if attr in BALANCED_RESISTANCES)  # 关卡会一起拉平的那几种
 WIDTH = 860  # 手机上铺满屏宽时正文约 8pt；再宽，小字就看不清了
 WIDE = 3  # 难度比这么多还多时，数值表放到敌人下面，占满一行
 TALL = 5  # 难度比这么多还多时，横着排放不下，一行写一个难度
@@ -241,14 +243,14 @@ def _mechanics(stages: list[dict], stepwise: bool = False) -> str:
         if added is not None and no:
             text = f'<span class="dim">比上一级多：</span><br>{added[no]}' if added[no] else '<span class="dim">机制和上一级相同</span>'
         if stage.get("special_buff"):
-            text += f'<div class="sb"><b>特殊增益</b>{stage["special_buff"]}</div>'
+            text += f'<div class="sb"><b>{escape(GAME_TERMS["buff"])}</b>{stage["special_buff"]}</div>'
         if blocks and blocks[-1][1] == text:
             blocks[-1][0].append(stage["difficulty"])
         else:
             blocks.append(([stage["difficulty"]], text))
     rows = "".join(f'<div class="mech"><span class="dt">{"<br>".join(escape(d) for d in names)}</span><div class="desc">{text}</div></div>' for names, text in blocks)
-    goals = "".join(f'<div class="mech goal"><span class="dt">增辉</span><div class="desc">{escape(s["difficulty"])}难度：{escape(s["extra_goal"])}</div></div>' for s in stages if s.get("extra_goal"))
-    return rows + goals  # 增辉条件单独成行，所以机制相同的难度仍可合用一块
+    goals = "".join(f'<div class="mech goal"><span class="dt">{escape(GAME_TERMS["goal"])}</span><div class="desc">{escape(s["difficulty"])}难度：{escape(s["extra_goal"])}</div></div>' for s in stages if s.get("extra_goal"))
+    return rows + goals  # 附加目标单独成行，所以机制相同的难度仍可合用一块
 
 
 def _by_enemy(stages: list[dict]) -> list[list[dict | None]]:
@@ -319,7 +321,7 @@ def enemies_html(theme, kicker: str, title: str, chips: str, groups: list[dict],
 
 
 def leader_html(theme, leader: dict, icon: str, version: str) -> str:
-    """领袖敌人：背景、特性，以及它在危境挑战各级的默认属性。"""
+    """领袖敌人：背景、特性，以及它在自己的挑战各级的默认属性。"""
     levels = leader["levels"]
     traits = "".join(f'<div class="trait"><b>{n}</b><div>{escape(t)}</div></div>' for n, t in enumerate(leader["traits"], 1))
     lore = f'<div class="lore">{escape(leader["desc"])}</div>' if leader["desc"] else ""
@@ -328,9 +330,10 @@ def leader_html(theme, leader: dict, icon: str, version: str) -> str:
     if len(defense) == 1:
         notes.append(f"防御力均为 {defense.pop()}")
     if not leader["challenge"]:
-        notes.append(f"这个敌人没有自己的危境挑战（多为其他战斗的一部分），按 Lv{levels[0]['level']} 显示")
+        notes.append(f"这个敌人没有自己的专属挑战（多为其他战斗的一部分），按 Lv{levels[0]['level']} 显示")
     notes.append("在战争回响、影拓丰碑里的数值会被关卡加成改变，请发 /敌人 关卡名")
-    chips = '<span class="live">领袖敌人</span>' + (f'<span>危境挑战 · 共 {len(levels)} 级</span>' if leader["challenge"] else "")
+    challenge = escape(leader.get("challenge_name") or "专属挑战")
+    chips = '<span class="live">领袖敌人</span>' + (f'<span>{challenge} · 共 {len(levels)} 级</span>' if leader["challenge"] else "")
     columns = [f'{escape(lv["tier"] or "—")}<small>LV {lv["level"]}</small>' for lv in levels]
     stages = "".join(f"<span>{escape(lv['tier'])} {escape(lv['stage'])}</span>" for lv in levels if lv["tier"] and lv["stage"])
     resistance = _per_difficulty([(lv["tier"] or f"Lv{lv['level']}", res_html(lv)) for lv in levels])
@@ -355,10 +358,12 @@ ENEMY_NOTES = (
     "<b>关卡内数值 = 基础数值 ×（1 + 出生加成）×（1 + 关卡加成）</b>，固定数值的加成（如 失衡值上限 +40）直接相加",
     "<b>出生加成</b>是这只敌人自带的；<b>关卡加成</b>是本关卡额外给的，同一只敌人换一关数值就不同",
     "<b>失衡值上限</b>越高越难打进失衡；<b>抗性</b>越高，受到该属性的伤害越少",
-    "抗性的五个图标依次是 物理、灼热、电磁、寒冷、自然；表里的数值已是最终值，不需要再自己乘加成",
+    f"抗性的{'零一二三四五六七八九'[len(ELEMENTS)]}个图标依次是 {'、'.join(ELEMENTS)}；表里的数值已是最终值，不需要再自己乘加成",
 )
 
-RICH_CSS = ""  # 游戏的文字颜色和术语图标（endfield_wiki.rich_css），生成页面前设置
+# 生成页面前照资料库设置：游戏的文字颜色和术语图标（endfield_wiki.rich_css），战争回响里几样东西的叫法
+RICH_CSS = ""
+GAME_TERMS = TERMS
 
 
 def _page(theme, head: str, body: str, foot: str) -> str:

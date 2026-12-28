@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from html import escape
 
 from plugins import ark_theme
+from plugins.ark_tables import PROFESSION_NAMES, OperatorCatalog
 from plugins.open_box import COUNT, PAGE, TRAINING, UNOWNED, Box
 
-from .roster import OperatorCard
+from .roster import OperatorCard, module_types
 from .tiles import PAGE_CSS, TILE_CSS, _avatar, _img, foot, module_label, portrait, skills
 
 OPERATORS_PER_PAGE = 48  # 一行四位，正好排满
@@ -16,11 +18,11 @@ SCALE = 1.25
 QUALITY = 55
 BOX = Box(
     code="arknights_operators", command="/mrfz开盒", log_name="Arknights operator",
-    filters=("先锋", "近卫", "重装", "狙击", "术师", "医疗", "辅助", "特种", "6星", UNOWNED, TRAINING),
+    filters=(*PROFESSION_NAMES.values(), "6星", UNOWNED, TRAINING),  # 图鉴读进来以后用 box 的
 )
 OPERATORS_FAILED = "干员列表生成失败，请稍后再试"
 KICKER = "Rhodes Island · Operator Records"
-MODULES = "模组 X、Y、Δ 是普通的；α、β 是特限的，只在集成战略、生息演算里生效"
+MODULES = "模组 {} 是普通的；{} 是特限的，只在集成战略、生息演算里生效"
 
 HEADER_CSS = """
 .ak-head { padding-right: 210px; }
@@ -50,6 +52,15 @@ GRID_CSS = TILE_CSS + """
 CSS = PAGE_CSS + HEADER_CSS + GRID_CSS
 
 
+def box(catalog: OperatorCatalog) -> Box:
+    """职业按钮沿用游戏里的顺序，遇到新职业排在后面。"""
+    jobs = {entry.profession_id: entry.profession for entry in catalog.entries if entry.profession_id}
+    if not jobs:
+        return BOX
+    names = dict.fromkeys(jobs[key] for key in PROFESSION_NAMES | jobs if key in jobs)
+    return replace(BOX, filters=(*names, f"{catalog.top_stars}星", *BOX.filters[len(PROFESSION_NAMES) + 1:]))
+
+
 def operator_tile(card: OperatorCard) -> str:
     name = f'<div class="nm">{escape(card.entry.name)}</div>'
     if card.character is None:
@@ -57,7 +68,7 @@ def operator_tile(card: OperatorCard) -> str:
             f'<div class="op missing"><div class="pic">{_img(_avatar(card.entry.char_id), "av")}</div>'
             f'<div class="info">{name}<span class="ak-tag">{UNOWNED}</span></div></div>'
         )
-    mastery = skills(card.masteries[:3], card.character.mainSkillLvl) if card.masteries else ""  # 一行放得下三个
+    mastery = skills(card.masteries, card.character.mainSkillLvl) if card.masteries else ""
     modules = "".join(
         f'<span class="md{" selected" if m.selected else ""}">{escape(module_label(m.type_icon, m.level))}</span>'
         for m in card.modules
@@ -71,8 +82,13 @@ def operator_tile(card: OperatorCard) -> str:
 
 def operator_grid(cards: list[OperatorCard]) -> str:
     """一页的格子；这一页有特限模组的，下面说一句几个字母是什么。"""
-    special = any(m.type_icon.casefold().endswith(("-a", "-b")) for card in cards for m in card.modules)
-    note = f'<p class="note">{MODULES}</p>' if special else ""
+    note = ""
+    if any(m.special for card in cards for m in card.modules):
+        types = module_types()
+        ordinary = "、".join(name for name, special in types if not special)
+        limited = "、".join(name for name, special in types if special)
+        if ordinary and limited:
+            note = f'<p class="note">{escape(MODULES.format(ordinary, limited))}</p>'
     return f'<div class="wall">{"".join(operator_tile(card) for card in cards)}</div>{note}'
 
 

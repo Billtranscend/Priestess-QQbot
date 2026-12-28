@@ -1,16 +1,18 @@
 """明日方舟的技能图标、头像和半身立绘：按 GitHub 上图片仓库的目录树补齐本地缺的。
 
-版本没变就不用看；清晨那次（repair）版本没变也逐个核对，丢了的、零字节的都补上。一轮下载的数量和大小有上限，没补齐的
+版本没变就不用看；清晨那次（repair）版本没变也逐个核对，丢了的、零字节的和内容变了的都补上。一轮下载的数量和大小有上限，没补齐的
 下一轮接着补，全部齐了才把版本号写下来。
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import sys
 from collections import defaultdict
 from collections.abc import AsyncIterator, Iterator
 from contextlib import ExitStack, asynccontextmanager, contextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import BinaryIO, Literal
 from urllib.parse import quote
@@ -37,6 +39,8 @@ MAX_BYTES = 256 * 1024 * 1024
 class _TreeEntry(BaseModel):
     type: str
     path: str
+    sha: str = ""
+    size: int | None = None
 
 
 class _Tree(BaseModel):
@@ -44,28 +48,40 @@ class _Tree(BaseModel):
     tree: list[_TreeEntry]
 
 
-def _index_tree(content: bytes) -> dict[str, list[str]]:
+def _index_tree(content: bytes) -> dict[str, list[_TreeEntry]]:
     """文件夹 -> 其中的文件；用不到的文件夹不留。"""
-    index: dict[str, list[str]] = defaultdict(list)
+    index: dict[str, list[_TreeEntry]] = defaultdict(list)
     for item in _Tree.model_validate_json(content).tree:
         folder, slash, _ = item.path.partition("/")
         if item.type == "blob" and slash and folder in FOLDERS:
-            index[folder].append(item.path)
+            index[folder].append(item)
     return index
 
 
-def _scan(folder: Path, paths: list[str], limit: int) -> tuple[dict[Path, str], int, list[Path]]:
+@lru_cache(maxsize=32768)
+def _blob(path: Path, size: int, mtime: int) -> str:
+    """Git 的对象编号包含文件头。文件大小和修改时间没变，不必每天把整套立绘再读一遍。"""
+    digest = hashlib.sha1(f"blob {size}\0".encode(), usedforsecurity=False)
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(CHUNK_BYTES), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _scan(folder: Path, paths: list[_TreeEntry], limit: int) -> tuple[dict[Path, _TreeEntry], int, list[Path]]:
     """只为本轮能领取的缺图保留路径，其余计数，下一轮重新核对磁盘。"""
     jobs = {}
     empty = []
     total = 0
     for remote in paths:
-        path = folder / remote.rsplit("/", 1)[-1]
+        path = folder / remote.path.rsplit("/", 1)[-1]
         try:
-            if path.stat().st_size == 0:
+            info = path.stat()
+            if info.st_size == 0:
                 empty.append(path)
-            else:
-                continue
+            elif remote.size in (None, info.st_size):
+                if not remote.sha or _blob(path, info.st_size, info.st_mtime_ns) == remote.sha:
+                    continue
         except FileNotFoundError:
             pass
         total += 1
@@ -74,7 +90,7 @@ def _scan(folder: Path, paths: list[str], limit: int) -> tuple[dict[Path, str], 
     return jobs, total, empty
 
 
-async def _targets(folder: Path, paths: list[str], limit: int) -> tuple[dict[Path, str], int]:
+async def _targets(folder: Path, paths: list[_TreeEntry], limit: int) -> tuple[dict[Path, _TreeEntry], int]:
     jobs, total, empty = await asyncio.to_thread(_scan, folder, paths, limit)
     for path in empty:
         ark_images.remove_empty(path)
@@ -116,12 +132,13 @@ class Round:
         self.remaining = MAX_BYTES
         self.exhausted = False
         self.last_error: str | None = None
+        self.targets: dict[Path, _TreeEntry] = {}
 
-    def jobs(self, targets: dict[Path, str]) -> Iterator[tuple[Path, str]]:
-        for path, remote in targets.items():
+    def jobs(self) -> Iterator[tuple[Path, str]]:
+        for path, remote in self.targets.items():
             if self.exhausted or self.remaining <= 0:
                 break
-            yield path, FILE_URL + quote(remote)  # 名字里有 #、+ 和空格
+            yield path, FILE_URL + quote(remote.path)  # 名字里有 #、+ 和空格
 
     async def fetch(self, path: Path, url: str) -> bool:
         if self.exhausted or self.remaining <= 0:
@@ -159,6 +176,15 @@ class Round:
                 await ark_images.file_io(output.write, chunk)
             if not written or (size and written != size):
                 raise ValueError
+            if entry := self.targets.get(path):
+                if entry.size is not None and entry.size != written:
+                    raise ValueError
+                if entry.sha:
+                    # CDN 可能还在发旧文件，核对通过才原子替换。
+                    await ark_images.file_io(output.flush)
+                    tmp = Path(output.name)
+                    if await ark_images.file_io(_blob, tmp, written, tmp.stat().st_mtime_ns) != entry.sha:
+                        raise ValueError
 
     async def run(self, repair: bool) -> None:
         version = await fetch(self.client, VERSION_URL, one_word)
@@ -168,13 +194,13 @@ class Round:
 
         content = await fetch(self.client, TREE_URL, bytes, pauses=TREE_PAUSES)
         index = await asyncio.to_thread(_index_tree, content)
-        targets, total, got = {}, 0, 0
+        targets, total, got = self.targets, 0, 0
         for folder in FOLDERS:
             jobs, count = await _targets(CACHE_DIR / folder, index.get(folder, []), MAX_FILES - len(targets))
             targets.update(jobs)
             total += count
         if targets:
-            got = await ark_images.run(self.jobs(targets), self.fetch, len(targets))
+            got = await ark_images.run(self.jobs(), self.fetch, len(targets), refresh=True)
         if got < total:
             logger.warning(f"Skland image round incomplete: {got}/{total}, last error: {self.last_error}")
         else:

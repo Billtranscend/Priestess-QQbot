@@ -3,7 +3,7 @@
 {# 抽数：不含免费十连，免费十连单列 #}
 {% macro counted(pools, unit='<small>抽</small>') %}{{ pools | sum(attribute='paid') }}{{ unit | safe }}{% if pools | sum(attribute='free') %}<em>另 免费{{ pools | sum(attribute='free') }}</em>{% endif %}{% endmacro %}
 {# 保底进度条：抽满 limit 必出六星 #}
-{% macro meter(label, pity, limit=80) %}
+{% macro meter(label, pity, limit) %}
                     <div class="pity-meter">
                         <div class="pl">
                             <span>{{ label }}</span>
@@ -13,8 +13,8 @@
                     </div>
 {% endmacro %}
 {# 小保底下面的一行：平均再抽几次拿到 UP，最多几次 #}
-{% macro next_up(pools, pity) %}
-{% set found = ahead(pools, pity) %}
+{% macro next_up(line) %}
+{% set found = ahead(line) %}
 {% if found %}
                     <div class="ahead"><span>{{ found[0] }}平均再抽 <b>{{ found[1] }}</b> 抽拿到 UP</span><span>最多 {{ found[2] }}</span></div>
 {% endif %}
@@ -246,12 +246,13 @@ img { display: block; }
                             <small>UP平均</small>
                         </div>
                     </div>
-                    {{ meter("限定寻访小保底" if record.rerun else "小保底", record.special_pity) }}
-                    {{ next_up(record.special, record.special_pity) }}
-                    {% if record.rerun %}
-                    {{ meter("重构寻访小保底", record.rerun_pity) }}
-                    {{ next_up(record.rerun, record.rerun_pity) }}
-                    {% endif %}
+                    {# 保底在各期之间继承的每一种各一条；只有限定寻访时不写种类 #}
+                    {% set lines = record.carried %}
+                    {% for line in lines %}
+                    {% set name = "限定寻访" if line.kind == "special" else line.rule.name %}
+                    {{ meter((name if lines | length > 1 else "") ~ "小保底", line.pity, line.rule.limit) }}
+                    {{ next_up(line) }}
+                    {% endfor %}
                 </div>
 {% endif %}
 {% if 'weapon' in view.tiles %}
@@ -272,7 +273,7 @@ img { display: block; }
                     </div>
                     {# 口径说明：旧池抽了没出 UP 的抽数也算成本，小黑盒不算 #}
                     {% if average is not none %}<div class="upnote">UP平均含旧池未出 UP 的抽数，与小黑盒口径不同</div>{% endif %}
-                    {{ meter("保底", record.weapon_pity, record.weapon[0].limit) }}
+                    {{ meter("保底", record.weapon_pity, record.weapon[0].rule.limit) }}
                 </div>
 {% endif %}
 {% if 'standard' in view.tiles %}
@@ -291,7 +292,7 @@ img { display: block; }
                             <small>6★平均</small>
                         </div>
                     </div>
-                    {{ meter("保底", record.standard_pity) }}
+                    {{ meter("保底", record.standard_pity, record.standard[0].rule.limit) }}
                 </div>
 {% endif %}
 {% if 'beginner' in view.tiles %}
@@ -305,7 +306,8 @@ img { display: block; }
                             <small>6★</small>
                         </div>
                         <div>
-                            <b>{{ record.beginner | sum(attribute='total') }}/40</b>
+                            {% set most = record.beginner[0].rule.most %}
+                            <b>{{ record.beginner | sum(attribute='total') }}{% if most %}/{{ most }}{% endif %}</b>
                             <small>进度</small>
                         </div>
                     </div>

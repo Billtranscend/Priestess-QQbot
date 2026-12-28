@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from html import escape
 
 from plugins import ef_theme
 
 from . import data
-from .data import SKILL_LEVELS
+from .facts import Limits, limits, skill_columns, words
 
 WIDTH = 860  # 手机上铺满屏宽时正文约 8pt；再宽，小字就看不清了
 ESSENCE_NOTE = "挑战一次消耗 {stamina} 理智。"
@@ -27,11 +28,11 @@ ESSENCE_FOOT = "数据来源 AKEData · 基质<br>数据版本 {version}"
 SKILL_GREY = "#888888"
 _FAN = '<path d="M64 64 115.5 86A56 56 0 0 1 12.5 86Z"/>'
 _RING = '<circle cx="64" cy="64" r="{}" fill="none" stroke="#fff" stroke-width="{}" stroke-opacity="{}"/>'
-SKILL_MARKS = {
-    "普通攻击": _FAN,
-    "战技": _RING.format(57.5, 3, .5) + _RING.format(51, 4, 1) + _FAN,
-    "连携技": _RING.format(53, 4, 1) + _FAN,
-    "终结技": '<circle cx="64" cy="64" r="56"/>',
+SKILL_MARKS = {  # 技能的种类（data.SKILL_TYPES）→ 底图
+    0: _FAN,
+    1: _RING.format(57.5, 3, .5) + _RING.format(51, 4, 1) + _FAN,
+    3: _RING.format(53, 4, 1) + _FAN,
+    2: '<circle cx="64" cy="64" r="56"/>',
 }
 
 CSS = """
@@ -49,7 +50,7 @@ body { width: %dpx; padding: 20px; }
 .ef-tail .ln { font-size: 17px; }
 .ef-foot { font-size: 15px; }
 
-/* 最上面：图在左、短信息在右，干员的 Lv90 属性再放在它们右边 */
+/* 最上面：图在左、短信息在右，干员的满级属性再放在它们右边 */
 .facts { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 10px; }
 .facts .ef-sec { display: flex; flex-direction: column; }
 .facts .tiles { flex: 1; }
@@ -436,7 +437,7 @@ def _share(count: int, total: int) -> str:
     return f"{round(count / total * 100)}%" if count * 200 >= total else "&lt;1%"
 
 
-def _weapons_box(weapons: list[dict], carriers: int, min_sample: int) -> str:
+def _weapons_box(weapons: list[dict], carriers: int, min_sample: int, most: Limits = Limits()) -> str:
     """推荐武器：群友给这个干员装备最多的几把，weapons 每把是 {"name", "rarity", "count", "own": 是不是专武, "src": 图}。
     carriers 是一共统计了几个人，0 是人还太少，列的是游戏自己推荐的。"""
     if not weapons:
@@ -447,12 +448,12 @@ def _weapons_box(weapons: list[dict], carriers: int, min_sample: int) -> str:
         + (f'<p>{_share(w["count"], carriers)}<i>{w["count"]} 人</i></p>' if carriers else "") + "</div></div>"
         for w in weapons
     )
-    how = ("统计自已绑定用户 Lv70 以上的该干员装备着的武器，每天更新；不是官方推荐。" if carriers
+    how = (f"统计自已绑定用户 Lv{most.gear_level} 以上的该干员装备着的武器，每天更新；不是官方推荐。" if carriers
            else f"装备武器的用户不足 {min_sample} 人，暂时列出游戏推荐的武器。")
     return _sec(WEAPONS_TITLE, f'<div class="arms">{cells}</div><div class="hint">{how}</div>', f"{carriers} 人已装备" if carriers else "")
 
 
-def _builds_box(builds: dict | None, min_sample: int, pieces: dict[str, dict], by_potential: bool = False) -> str:
+def _builds_box(builds: dict | None, min_sample: int, pieces: dict[str, dict], by_potential: bool = False, most: Limits = Limits()) -> str:
     """已绑定用户给这个干员用的配装；游戏数据里没有官方推荐。
 
     by_potential（6 星干员）：每个潜能分组（endfield_guide.builds.POTENTIAL_GROUPS）一块，展示该组
@@ -479,12 +480,12 @@ def _builds_box(builds: dict | None, min_sample: int, pieces: dict[str, dict], b
             refined = refined or chips
             detail = f'<div class="lo">这套完整配装 <b>{build["count"]}</b> 人在穿</div>{rows}'
         blocks += f'<div class="typ build">{head}<div class="use">{share}</div>{detail}</div>'
-    refine_hint = "词条后的数字是这样穿的用户对该词条的平均精锻次数（满 3 次），黄字是这件装备上用户精锻最多的词条。" if refined else ""
-    how = ("按干员潜能分两组，每组是用得最多的套装，以及该套装下最多用户穿的完整配装（4 件一起算）。" if by_potential
-           else "每个套装下面是穿这套的用户里最多人穿的完整配装（4 件一起算）。")
+    refine_hint = f"词条后的数字是这样穿的用户对该词条的平均精锻次数（满 {most.refine} 次），黄字是这件装备上用户精锻最多的词条。" if refined else ""
+    how = ("按干员潜能分两组，每组是用得最多的套装，以及该套装下最多用户穿的完整配装（{0} 件一起算）。" if by_potential
+           else "每个套装下面是穿这套的用户里最多人穿的完整配装（{0} 件一起算）。").format(len(most.slots))
     body = (
         f"{blocks}"
-        f'<div class="hint">{how}{refine_hint}统计自已绑定用户 Lv70 以上、已凑齐 3 件套的该干员，每天更新；不是官方推荐。发送 /套装名 查看套装详情。</div>'
+        f'<div class="hint">{how}{refine_hint}统计自已绑定用户 Lv{most.gear_level} 以上、已凑齐 3 件套的该干员，每天更新；不是官方推荐。发送 /套装名 查看套装详情。</div>'
     )
     return _sec(BUILDS_TITLE, body, f"{total} 人已成套")
 
@@ -515,7 +516,17 @@ def _partners_box(team: dict | None, mates: dict[str, dict], self_id: str, self_
     return _sec(TEAM_TITLE, body, f'{team["n"]} 人带过')
 
 
-def equip_set_html(equip_set: dict, icons: dict[str, str], version: str, usage: dict | None, min_sample: int, asked: str = "") -> str:
+def _wearing(most: Limits, said: dict[str, str]) -> str:
+    """每样部位能穿几件：1 护甲、1 护手、2 配件。"""
+    worn = Counter(most.slots)
+    return "、".join(f"{worn[part]} {said[name]}" for part, name in data.EQUIP_PARTS.items() if worn[part])
+
+
+def equip_set_html(
+    equip_set: dict, icons: dict[str, str], version: str, usage: dict | None, min_sample: int, asked: str = "", index: dict | None = None,
+) -> str:
+    """index 是资料库的索引，上限和叫法从里面读；operator_html 也一样。"""
+    most = limits(index)
     parts: dict[str, list[dict]] = {}
     for piece in equip_set["pieces"]:
         parts.setdefault(piece["part"], []).append(piece)
@@ -530,16 +541,16 @@ def equip_set_html(equip_set: dict, icons: dict[str, str], version: str, usage: 
             icon = f'<img src="{escape(icons[piece["id"]])}">' if icons.get(piece["id"]) else ""
             rows += (
                 f'<tr{" class=hit" if piece["name"] == asked else ""}><td class="ic">{icon}</td>'
-                f'<td class="nm"><b>{escape(piece["name"])}</b><small>{"★" * piece["rarity"]} · Lv{piece["level"]} · 防御力 {piece["defense"]}</small></td>'
+                f'<td class="nm"><b>{escape(piece["name"])}</b><small>{"★" * piece["rarity"]} · Lv{piece["level"]} · {escape(piece.get("main_attr") or "防御力")} {piece["defense"]}</small></td>'
                 f'<td><div class="at">{attrs}</div></td></tr>'
             )
         tables += _sec(escape(part), f'<table class="eq">{rows}</table>', f"{len(pieces)} 件可选")
     loose = bool(equip_set.get("loose"))
     if usage and usage["n"] >= min_sample:
-        share = ("百分比为该干员（Lv70 以上）的用户中至少穿了这个系列一件的比例" if loose else "百分比为该干员已成套的用户中使用本套装的比例")
+        share = (f"百分比为该干员（Lv{most.gear_level} 以上）的用户中至少穿了这个系列一件的比例" if loose else "百分比为该干员已成套的用户中使用本套装的比例")
         use_body = (
             f'<div class="use two">{_usage_rows(usage["operators"])}</div>'
-            f'<div class="hint">{share}；统计自已绑定用户 Lv70 以上的干员，每天更新。</div>'
+            f'<div class="hint">{share}；统计自已绑定用户 Lv{most.gear_level} 以上的干员，每天更新。</div>'
         )
         use_box = _sec(WEARERS_TITLE, use_body, f'{usage["n"]} 人在穿' if loose else f'{usage["n"]} 套')
     else:
@@ -558,7 +569,7 @@ def equip_set_html(equip_set: dict, icons: dict[str, str], version: str, usage: 
         _sec("套装效果", '<div class="body desc">散件不属于任何套装，没有套装效果。</div>') if loose
         else _sec(f'套装效果<span class="ef-tag y">{equip_set["count"]} 件</span>', f'<div class="body desc">{equip_set["effect"]}</div>')
     )
-    wear_note = "每个干员可穿 1 护甲、1 护手、2 配件。" if loose else f'每个干员可穿 1 护甲、1 护手、2 配件，任意 {equip_set["count"]} 件同套装即生效。'
+    wear_note = f"每个干员可穿 {escape(_wearing(most, words(index)))}" + ("。" if loose else f'，任意 {equip_set["count"]} 件同套装即生效。')
     body = f"""
 <div class="ef-sec">
   <h3>{"系列信息" if loose else "套装信息"}</h3>
@@ -579,15 +590,15 @@ def equip_set_html(equip_set: dict, icons: dict[str, str], version: str, usage: 
     return _page(head, body, foot)
 
 
-def _skill_table(rows: list[dict]) -> str:
-    """技能最后四个等级的各项数值，最高等级那一列突出显示；四级都一样的排在表下面，两项一行。"""
+def _skill_table(rows: list[dict], columns: list[str]) -> str:
+    """技能专精前后各级的数值，最高等级那一列突出显示；每级都一样的排在表下面，两项一行。"""
     fixed = [row for row in rows if len(set(row["values"])) == 1]
     rows = [row for row in rows if row not in fixed]
     flat = "".join(f'<div>{escape(row["label"])}<b>{escape(row["values"][0])}</b></div>' for row in fixed)
     flat = f'<div class="flat">{flat}</div>' if fixed else ""
     if not rows:
         return flat
-    head = "".join(f"<th>{escape(level)}</th>" for level in SKILL_LEVELS)
+    head = "".join(f"<th>{escape(level)}</th>" for level in columns)
     body = "".join(
         f'<tr><th>{escape(row["label"])}</th>'
         + "".join(f'<td{" class=\"same\"" if i and value == row["values"][i - 1] else ""}>{escape(value)}</td>' for i, value in enumerate(row["values"]))
@@ -600,7 +611,7 @@ def _skill_table(rows: list[dict]) -> str:
 def _skill_mark(skill: dict, icons: dict[str, str]) -> str:
     src = icons.get(skill["icon"], "")
     icon = f'<image href="{escape(src)}" x="1" y="1" width="126" height="126"/>' if src else ""
-    return f'<svg viewBox="0 0 128 128" fill="{escape(skill.get("colour") or SKILL_GREY)}">{SKILL_MARKS.get(skill["type"], _FAN)}{icon}</svg>'
+    return f'<svg viewBox="0 0 128 128" fill="{escape(skill.get("colour") or SKILL_GREY)}">{SKILL_MARKS.get(skill.get("kind"), _FAN)}{icon}</svg>'
 
 
 def _skill_form(form: dict) -> str:
@@ -612,12 +623,13 @@ def _skill_form(form: dict) -> str:
 def operator_html(
     op: dict, icon_src: str, version: str, signature_name: str, weapons: tuple[list[dict], int] = ([], 0), builds: dict | None = None, min_sample: int = 3, pieces: dict | None = None,
     logistics_icons: dict[str, str] | None = None, team: dict | None = None, mates: dict[str, dict] | None = None,
-    skill_icons: dict[str, str] | None = None,
+    skill_icons: dict[str, str] | None = None, index: dict | None = None,
 ) -> str:
+    most, columns = limits(index), skill_columns(limits(index))
     stats = "".join(f'<div class="tile"><small>{escape(k)}</small><b class="n">{v}</b></div>' for k, v in op["stats"])
     skills = "".join(
         f'<div class="ef-sec sk"><h3>{_skill_mark(s, skill_icons or {})}{escape(s["name"])}<span>{escape(s["type"])}</span></h3><div class="in">'
-        f'<div class="body desc">{s["desc"]}{"".join(_skill_form(form) for form in s.get("forms", ()))}</div>{_skill_table(s.get("table") or [])}</div></div>'
+        f'<div class="body desc">{s["desc"]}{"".join(_skill_form(form) for form in s.get("forms", ()))}</div>{_skill_table(s.get("table") or [], columns)}</div></div>'
         for s in op["skills"]
     )
     talents = "".join(
@@ -659,17 +671,17 @@ def operator_html(
     </div>
   </div>
   <div class="ef-sec">
-    <h3>Lv90 基础属性</h3>
+    <h3>Lv{op.get("stat_level") or most.level} 基础属性</h3>
     <div class="tiles">{stats}</div>
   </div>
 </div>
-{_weapons_box(*weapons, min_sample)}
-{_builds_box(builds, min_sample, pieces or {}, op.get("rarity") == 6)}
+{_weapons_box(*weapons, min_sample, most)}
+{_builds_box(builds, min_sample, pieces or {}, op.get("rarity") == 6, most)}
 {_partners_box(team, mates or {}, op["id"], icon_src)}
 <div class="mh"><b>干员资料</b><span>Operator Profile</span></div>
 {skills}
 {talents}
 {_sec("潜能", f'<table class="pots">{potentials}</table>') if potentials else ""}
-{_sec("后勤技能", f'<div class="lgs">{logistics}</div>', "进驻帝江号舱室时生效") if logistics else ""}"""
+{_sec("后勤技能", f'<div class="lgs">{logistics}</div>', f"进驻{escape(words(index)['帝江号'])}舱室时生效") if logistics else ""}"""
     foot = ef_theme.foot(f'数据来源 AKEData · 干员/{escape(op["name"])}（技能为满级数值）<br>数据版本 {escape(version)}')
     return _page(head, body, foot)

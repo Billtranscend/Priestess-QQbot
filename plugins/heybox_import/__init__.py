@@ -59,6 +59,7 @@ from plugins.members import MemberId
 from plugins.shared import tell_superusers, write_json
 from plugins.skland.model import Character, CharacterDefault, GachaRecord, SkUser
 from plugins.skland.replies import not_bound
+from plugins.skland.schemas.account import ark_server
 from plugins.skland_pools import ef_gacha_pool_data
 from plugins.skland_roles import default_role, other_roles, switch_default
 from priestess import Asked, Message, answer, command, finish, logger, send_buttons, whisper
@@ -389,10 +390,12 @@ def _pool_windows() -> dict[str, tuple[int, int]]:
 def _game_pools() -> PoolIndex:
     """卡池表更新时整张换掉，同一个版本重新加载也一样：换了就重新整理。"""
     global _ark_cache
-    table, version = gacha_table_data.gacha_table, gacha_table_data.version
-    if _ark_cache is None or _ark_cache[0] is not table or _ark_cache[1] != version:
-        index = PoolIndex(GamePool(p.gachaPoolId, p.gachaPoolName, p.openTime, p.endTime) for p in table)
-        _ark_cache = table, version, index
+    rules = gacha_table_data.rules
+    if _ark_cache is None or _ark_cache[0] is not rules or _ark_cache[1] != gacha_table_data.version:
+        index = PoolIndex(GamePool(p.gachaPoolId, "" if p.gachaPoolName == rules.generic else p.gachaPoolName,
+                                   p.openTime, p.endTime, rules.get(p.gachaPoolId, p.gachaRuleType).kind)
+                          for p in rules.pools if not p.gachaTimes)
+        _ark_cache = rules, gacha_table_data.version, index
     return _ark_cache[2]
 
 
@@ -663,14 +666,11 @@ class GameImport:
     role_name: str = ""  # 这个角色在回复里的叫法
 
 
-ARK_SERVERS = {"1": "官服", "2": "bilibili服"}  # 同 /skl角色 卡片的叫法
-
-
 def _role_name(character: Character) -> str:
     """回复里怎么叫这个角色：昵称；明日方舟加上区服（同一账号可能官服、bilibili服各有一个同名角色）。"""
     if character.app_code == "endfield":
         return character.nickname
-    return f"{character.nickname}（{ARK_SERVERS.get(character.channel_master_id, character.server_name)}）"
+    return f"{character.nickname}（{ark_server(character.channel_master_id, character.server_name)}）"
 
 
 def _expire_run(key: tuple[int, str], at: float) -> None:

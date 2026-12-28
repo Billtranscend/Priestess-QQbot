@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
@@ -23,8 +24,9 @@ from pathlib import Path
 import httpx
 from loguru import logger
 
-from plugins.ark_tables import gacha_table_data
+from plugins.ark_tables import gacha_table_data, generic_name
 from plugins.shared import write_json
+from plugins.skland.schemas.garrison import GarrisonIndex
 from plugins.skland.services.gacha import ark_ups
 
 REPO = "yuanyan3060/ArknightsGameResource"
@@ -41,22 +43,42 @@ USER_AGENT = "QQBot-GameCalendar/1.0 (non-commercial QQ group bot; activity cale
 KEEP_ENDED = 30 * 86400  # 结束超过这么久的活动不保留
 PERMANENT = 180 * 86400  # 开放时间比这更长的卡池（归航寻访……）不算限时
 NEW_MODE = 7 * 86400  # 持续一年的模式在开放后保留这么久（日历在开放前后一周内显示它）
-GENERIC_POOL_NAME = "适合多种场合的强力干员"
+SCHEMA = 3
+GARRISON_ISSUE = "卫戍协议活动表或敌人图鉴无法读取，请核对游戏表"
+ACTIVITY_WORDS = (("签到", "签到"), ("登录", "签到"), ("合作", "合作"), ("纪念", "纪念"))
+QUOTED_NAME = re.compile(r'「[^」]*」|【[^】]*】|“[^”]*”|『[^』]*』|《[^》]*》|"[^"]*"')
 # 活动类型前缀 -> 类型标签。
 KINDS = (
     ("CHECKIN", "签到"), ("LOGIN", "签到"), ("BLESS", "签到"), ("PRAY", "签到"), ("UNIQUE", "签到"),
     ("MINISTORY", "故事集"), ("TYPE_MAINSS", "主线"), ("TYPE_ACT", "活动"), ("VEC_BREAK", "矢量突破"),
     ("BOSS_RUSH", "引航者"), ("AUTOCHESS", "卫戍协议"), ("ENEMY_DUEL", "争锋频道"), ("MULTIPLAY", "多人"),
-    ("ROGUE", "集成战略"), ("SANDBOX", "生息演算"), ("SWITCH", "合作"),
-)
-# 卡池 id 前缀 -> 卡池类型；什么都没匹配上的 id 跳过（新手池和回归池）。
-POOL_KINDS = (
-    ("FESCLASSIC", "中坚甄选"), ("CLASSIC", "中坚寻访"), ("LIMITED", "限定寻访"), ("LINKAGE", "联动寻访"),
-    ("SPECIAL", "定向甄选"), ("DOUBLE", "标准寻访"), ("SINGLE", "标准寻访"), ("NORM", "标准寻访"),
+    ("ROGUE", "集成战略"), ("SANDBOX", "生息演算"),
 )
 
 
-def _kind(activity_type: str, replicate: bool, activity_id: str = "") -> str:
+def garrison_index(table: dict, handbook: dict) -> GarrisonIndex:
+    """图鉴编号与战斗编号可能不同，名字和图标都按图鉴取。"""
+    bosses = table["autoChessData"]["bossInfoDict"]
+    enemies = {bid: row["handbookEnemyId"] for bid, row in bosses.items() if row.get("handbookEnemyId")}
+    names = {eid: row["name"] for eid, row in handbook["enemyData"].items() if eid in enemies.values() and row.get("name")}
+    if not names or not table["activity"]["AUTOCHESS"]:
+        raise ValueError("empty garrison tables")
+    index = GarrisonIndex(enemies=enemies, names=names, activities=table["activity"]["AUTOCHESS"])
+    for versions in index.activities.values():
+        for version in versions.values():
+            version.max_level = max(version.shopLevelDisplayDataDict, default=0)
+    return index
+
+
+def activity_word(text: str) -> str:
+    """引号内是活动的专名，不能用来判断活动类型。"""
+    outside = QUOTED_NAME.sub(" ", text)
+    return next((label for word, label in ACTIVITY_WORDS if word in outside), "")
+
+
+def _kind(activity_type: str, replicate: bool, activity_id: str = "", name: str = "") -> str:
+    if word := activity_word(name):
+        return word
     label = next((label for prefix, label in KINDS if activity_type.startswith(prefix)), "")
     if not label and "autochess" in activity_id:  # 卫戍协议的行类型是 DEFAULT
         label = "卫戍协议"
@@ -83,20 +105,28 @@ def note_of(six: list[str]) -> str:
 def build(activity_table: dict, gacha_table: dict, now: float) -> tuple[list[dict], list[dict]]:
     """从游戏数据表得到 (活动, 卡池)：正在进行、即将开始或最近结束的。"""
     activities = [
-        {"id": row["id"], "name": row["name"], "kind": _kind(row.get("type", ""), bool(row.get("isReplicate")), row["id"]), "start": row["startTime"], "end": row["endTime"]}
+        {"id": row["id"], "name": row["name"], "start": row["startTime"], "end": row["endTime"],
+         "kind": _kind(row.get("type", ""), bool(row.get("isReplicate")), row["id"], row["name"])}
         for row in (activity_table.get("basicInfo") or {}).values()
         if row.get("name") and row.get("startTime") and row.get("endTime", 0) > now - KEEP_ENDED
         and (row["endTime"] - row["startTime"] <= PERMANENT or row["startTime"] >= now - NEW_MODE)
     ]
     pools = []
-    for row in gacha_table.get("gachaPoolClient") or []:
-        kind = next((label for prefix, label in POOL_KINDS if str(row.get("gachaPoolId", "")).startswith(prefix)), "")
+    rows = gacha_table.get("gachaPoolClient") or []
+    rules = gacha_table_data.rules
+    generic = rules.generic or generic_name([row.get("gachaPoolName") or "" for row in rows])
+    for row in rows:
         start, end = row.get("openTime") or 0, row.get("endTime") or 0
-        if not kind or not start or end <= now - KEEP_ENDED or end - start > PERMANENT:
+        if not start or end <= now - KEEP_ENDED or end - start > PERMANENT:
             continue
+        pid = row["gachaPoolId"]
+        number = row.get("gachaRuleType", rules.guess(pid))
+        policy = rules.get(pid, number)
+        kind = policy.calendar_kind
         name = row.get("gachaPoolName") or ""
-        pools.append({"id": row["gachaPoolId"], "name": kind if not name or name == GENERIC_POOL_NAME else name, "kind": kind,
-                      "six": (row.get("dynMeta") or {}).get("charIdList") or [], "start": start, "end": end})
+        pools.append({"id": pid, "name": kind if not name or name == generic else name, "kind": kind,
+                      "six": (row.get("dynMeta") or {}).get("charIdList") or [], "start": start, "end": end,
+                      "rule": number})
     return sorted(activities, key=lambda a: a["start"]), sorted(pools, key=lambda p: p["start"])
 
 
@@ -126,7 +156,7 @@ async def refresh(cache_file: Path, on_new_version: Callable[[], Awaitable[None]
     cached = load(cache_file)
     async with httpx.AsyncClient(timeout=httpx.Timeout(90, connect=20), follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         version = (await _fetch(client, VERSION_URL)).text.strip()
-        if cached.get("version") == version:
+        if cached.get("version") == version and cached.get("schema") == SCHEMA:
             return "unchanged"
         await on_new_version()
         try:
@@ -137,6 +167,20 @@ async def refresh(cache_file: Path, on_new_version: Callable[[], Awaitable[None]
         except BROKEN as e:
             logger.warning(f"Arknights calendar: game data not rebuilt, the old one is kept: {type(e).__name__}")
             return "unchanged"
+        garrison = cached.get("garrison", {})
+        issue = False
+        if tables[0].get("autoChessData"):
+            try:
+                handbook = await _fetch(client, f"{RAW}/{commit}/gamedata/excel/enemy_handbook_table.json")
+                garrison = garrison_index(tables[0], handbook.json()).model_dump(mode="json")
+            except (httpx.HTTPError, TimeoutError) as e:
+                logger.warning(f"Arknights calendar: handbook request failed: {type(e).__name__}")
+                version = ""  # 请求失败才重试；已发布的坏表反复下载也不会变好
+            except BROKEN as e:
+                logger.warning(f"Arknights calendar: garrison tables unreadable: {type(e).__name__}")
+                issue = True
+        else:
+            issue = True
     # 一条都没有，多半是表换了字段名。真没有的话留着旧的也不碍事：过了结束时间就不会显示
     if not activities or not pools:
         logger.warning(f"Arknights calendar: the new tables hold {len(activities)} activities and "
@@ -144,5 +188,6 @@ async def refresh(cache_file: Path, on_new_version: Callable[[], Awaitable[None]
     activities = activities or cached.get("game_activities") or []
     pools = pools or cached.get("pools") or []
     cache_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    write_json(cache_file, {"version": version, "game_activities": activities, "pools": pools}, ensure_ascii=False)
+    write_json(cache_file, {"schema": SCHEMA, "version": version, "game_activities": activities, "pools": pools,
+                            "garrison": garrison, "garrison_issue": issue}, ensure_ascii=False)
     return f"game data {version}: {len(activities)} activities, {len(pools)} pools"

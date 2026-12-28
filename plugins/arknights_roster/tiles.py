@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from html import escape
 from pathlib import Path
@@ -11,7 +12,7 @@ import httpx
 from loguru import logger
 
 from plugins import ark_images, ark_theme
-from plugins.ark_tables import OperatorCatalogEntry
+from plugins.ark_tables import PROFESSION_NAMES, OperatorCatalogEntry, module_type
 from plugins.skland.config import CACHE_DIR
 from plugins.skland.schemas.ark_card import Character
 from plugins.skland.schemas.rogue import Char as RogueChar
@@ -21,13 +22,13 @@ LEVEL = "LV"
 SKILL_LEVEL = "技能 {}"
 MASTERY = "M{}"
 NO_MASTERY = "-"
-GREEK = {"D": "Δ", "A": "α", "B": "β"}
-FOOT = "数据来源 森空岛<br>生成时间 {}"
+SOURCE = "森空岛"
+FOOT = "数据来源 {}<br>生成时间 {}"
 ICONS = Path(__file__).with_name("icons")
 AVATAR_URL = "https://web.hycdn.cn/arknights/game/assets/char/avatar/{}.png"
 AVATAR_TIMEOUT = 6  # 每个头像的秒数；仍缺的头像就不画，照常出图
-PROFESSION_ICON = {"先锋": "pioneer", "近卫": "warrior", "重装": "tank", "狙击": "sniper",
-                   "术师": "caster", "医疗": "medic", "辅助": "support", "特种": "special"}
+PROFESSION_ICON = {name: job.lower() for job, name in PROFESSION_NAMES.items()}
+ASSETS = "https://torappu.prts.wiki/assets/"
 
 PAGE_CSS = """
 body { width: %dpx; padding: 16px; }
@@ -58,6 +59,19 @@ def _local(path: Path) -> str:
 
 def _res(path: str) -> str:
     return _local(ICONS / path)
+
+
+def profession_icon(job: str) -> str:
+    """本地用的是终端样式的图标，新职业先用游戏的图标。"""
+    if not re.fullmatch(r"[a-z0-9_]+", job):
+        return ""
+    name = f"icon_profession_{job}.png"
+    return _res("profession/" + name) or ASSETS + "profession_icon/" + name
+
+
+def rank_icon(kind: str, rank: int) -> str:
+    name = f"{kind}_{rank}.png"
+    return _res(f"ark_card/{kind}/{name}") or f"{ASSETS}{kind}_icon/{name}"
 
 
 def _cached(folder: str, key: str) -> str:
@@ -125,22 +139,21 @@ async def fill_avatars(char_ids: set[str], *, cached: dict[str, str] | None = No
     return added
 
 
-def _skill_icon(skill_id: str) -> str:
-    return _local(CACHE_DIR / "skill" / f"skill_icon_{skill_id}.png")
+def _skill_icon(skill_id: str, char_id: str) -> str:
+    from plugins.arknights_wiki import services  # 用到时再取：不依赖插件的加载顺序
+
+    op = (services.index() or {}).get("operators", {}).get(char_id, {})
+    icon = next((s.get("icon") for s in op.get("skills", ()) if s["id"] == skill_id), None)
+    return _local(CACHE_DIR / "skill" / f"skill_icon_{icon or skill_id}.png")
 
 
 def _img(url: str, cls: str = "") -> str:
-    return f'<img class="{cls}" src="{escape(url)}">' if url else f'<div class="{cls} ph"></div>'
+    fallback = ' onerror="this.remove()"' if url.startswith(ASSETS) else ""
+    return f'<img class="{cls}" src="{escape(url)}"{fallback}>' if url else f'<div class="{cls} ph"></div>'
 
 
 def _rarity(entry: OperatorCatalogEntry | None) -> int:
     return (entry.rarity + 1) if entry else 0
-
-
-def module_type(type_icon: str) -> str:
-    """模组的型号，像 TAC-Δ、ISW-α：数据里的 d、a、b，游戏里写的是希腊字母。"""
-    line, dash, branch = type_icon.upper().rpartition("-")
-    return f"{line}{dash}{GREEK.get(branch, branch)}"
 
 
 def module_label(type_icon: str, level: int) -> str:
@@ -168,11 +181,11 @@ def portrait(
     else:
         avatar = _avatar(char.charId, char.skinId)
         rarity = _rarity(entry)
-        profession = PROFESSION_ICON.get(entry.profession, "") if entry else ""
-        potential = _res(f"ark_card/potential/potential_{char.potentialRank}.png")
-    color = ark_theme.RARITY_COLOR.get(rarity, "#777")
-    prof = _res(f"profession/icon_profession_{profession}.png") if profession else ""
-    elite = _res(f"ark_card/elite/elite_{char.evolvePhase}.png")
+        profession = (entry.profession_id.lower() or PROFESSION_ICON.get(entry.profession, "")) if entry else ""
+        potential = rank_icon("potential", char.potentialRank)
+    color = ark_theme.rarity_color(rarity) if rarity else "#777"
+    prof = profession_icon(profession)
+    elite = rank_icon("elite", char.evolvePhase)
     icons = "".join(
         _img(url, cls) for url, cls in ((prof, "pf"), (elite, "el"), (potential, "pt")) if url or not compact
     )
@@ -183,5 +196,5 @@ def portrait(
     )
 
 
-def foot(now: float) -> str:
-    return ark_theme.foot(FOOT.format(time.strftime("%Y-%m-%d %H:%M", time.localtime(now))))
+def foot(now: float, source: str = SOURCE) -> str:
+    return ark_theme.foot(FOOT.format(source, time.strftime("%Y-%m-%d %H:%M", time.localtime(now))))

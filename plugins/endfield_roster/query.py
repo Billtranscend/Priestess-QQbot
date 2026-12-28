@@ -7,15 +7,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from plugins import endfield_wiki as wiki
+from plugins.endfield_wiki.facts import limits
 from plugins.open_box import (
     RARITY, SEPARATORS, SHOWN_NAME, SHOWN_RARITY, TWO_NAMES, UNOWNED, UNOWNED_WORDS, high_first, parse_levels,
     rarity_text, unknown,
 )
 from plugins.skland.schemas.ef_card import Operator
 
+# 图上和按钮的先后；游戏新出的排在后面
 PROFESSIONS = ("突击", "近卫", "重装", "先锋", "术师", "辅助")
 ELEMENTS = ("灼热", "寒冷", "电磁", "自然", "物理")
-WEAPON_TYPES = ("单手剑", "双手剑", "长柄武器", "手铳", "施术单元")
 
 
 def rarity_of(key: str) -> int:
@@ -25,7 +26,7 @@ def rarity_of(key: str) -> int:
 
 
 def skill_levels(char: Operator) -> list[tuple[str, int | None]]:
-    """前四个技能的图标和等级；回答里没有等级时是 None。"""
+    """前四个技能的图标和等级，图上只有四个位置；回答里没有等级时是 None。"""
     levels = ((skill.iconUrl, char.userSkills.get(skill.id)) for skill in char.charData.skills[:4])
     return [(icon, held.level if held else None) for icon, held in levels]
 
@@ -76,12 +77,18 @@ class OperatorQuery:
 
 def _condition_words(chars: list[Operator]) -> dict[str, str]:
     """认得的词 → 属于哪个条件。卡上和资料库里出现的也算：游戏新出的属性、武器类型当天就能筛。"""
-    known = {"professions": PROFESSIONS, "elements": ELEMENTS, "weapon_types": WEAPON_TYPES}
-    words = {word: condition for condition, listed in known.items() for word in listed}
+    words = {word: condition for condition, listed in (("professions", PROFESSIONS), ("elements", ELEMENTS)) for word in listed}
     listed_by_wiki = ((wiki._index() or {}).get("operators") or {}).values()
     for kinds in (*map(entry_kinds, listed_by_wiki), *map(_kinds, chars)):
         words |= {value: condition for condition, value in kinds.items() if value}
     return words
+
+
+def filter_words() -> tuple[str, ...]:
+    """按钮上的筛选词：各种职业，和最高的星级。"""
+    index = wiki._index() or {}
+    listed = (entry.get("profession") for entry in (index.get("operators") or {}).values())
+    return (*dict.fromkeys((*PROFESSIONS, *filter(None, listed))), f"{limits(index).stars}星")
 
 
 def _operator_name(token: str, chars: list[Operator]) -> str:
@@ -105,7 +112,7 @@ def read_query(words: tuple[str, ...], chars: list[Operator]) -> OperatorQuery:
         if token.casefold() in UNOWNED_WORDS:
             unowned = True
         elif (levels := rarity_text(token)) and (any(map(str.isdigit, levels)) or not _operator_name(token, chars)):
-            stars |= parse_levels(levels, RARITY)
+            stars |= parse_levels(levels, RARITY, limits(wiki._index()).stars)
         elif condition := known.get(token):
             chosen[condition].add(token)
         elif found := _operator_name(token, chars):

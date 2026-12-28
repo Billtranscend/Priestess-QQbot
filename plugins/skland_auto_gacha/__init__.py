@@ -25,8 +25,9 @@ from plugins.shared import begin_write, insert_new, retry_deadlock
 from plugins.skland.api import SklandAPI, SklandLoginAPI
 from plugins.skland.errors import RequestException, RoleGone
 from plugins.skland.model import Character, GachaRecord, SkUser
-from plugins.skland.schemas.ef_gacha import EndfieldPoolType
+from plugins.skland.schemas.ef_gacha import RECORD_KINDS, WEAPON_POOLS
 from plugins.skland_away import paused_owners
+from plugins.skland_pools import record_page
 from priestess.app import on_start, on_stop, scheduler
 from priestess.database import get_session
 
@@ -80,7 +81,6 @@ STATE = ROOT / "data/skland_auto_gacha/queue.sqlite3"
 DAILY_ID = "skland_auto_efgacha_daily_v1"
 WORKER_ID = "skland_auto_efgacha_worker_v1"
 TRIGGER = CronTrigger(hour=DAY_STARTS[0], minute=DAY_STARTS[1], second=0, timezone=TZ)
-POOL_TYPES = tuple(EndfieldPoolType)  # 官方 API 保存记录的每一种卡池（含重构寻访）
 _queue: Queue | None = None
 _busy = asyncio.Lock()
 _active: asyncio.Task | None = None
@@ -110,15 +110,31 @@ async def stored_rows(role_ids: list[int]) -> dict[int, Stored]:
     return stored
 
 
-async def read_pools(read: Callable[[EndfieldPoolType], Awaitable[list]], gap: float) -> list[list]:
+def pool_types() -> tuple[str, ...]:
+    """官方 API 保存记录的每一种卡池，照官方抽卡记录页列着的读。"""
+    return (*record_page().kinds.values(), WEAPON_POOLS)
+
+
+async def _read_one(read: Callable[[str], Awaitable[list]], pool: str) -> list:
+    """官方网页上新列出的种类，接口那边可能还没开放：读不到只记一条，下次再读，不连累别的卡池。"""
+    try:
+        return await read(pool)
+    except RequestException as exc:
+        if pool not in {*record_page().kinds.values()} - {*RECORD_KINDS.values()}:
+            raise
+        logger.warning("auto-efgacha new_kind_unreadable kind={} error_type={}", pool, type(exc).__name__)
+        return []
+
+
+async def read_pools(read: Callable[[str], Awaitable[list]], gap: float) -> list[list]:
     """每个卡池读一遍：gap 为 0 时同时读（成员在等，一个失败就停下其余的），否则一个接一个、每个之后等 gap 秒。"""
     if gap:
         pools = []
-        for pool in POOL_TYPES:
-            pools.append(await read(pool))
+        for pool in pool_types():
+            pools.append(await _read_one(read, pool))
             await asyncio.sleep(gap)
         return pools
-    tasks = [asyncio.create_task(read(pool)) for pool in POOL_TYPES]
+    tasks = [asyncio.create_task(_read_one(read, pool)) for pool in pool_types()]
     try:
         return list(await asyncio.gather(*tasks))
     except BaseException:

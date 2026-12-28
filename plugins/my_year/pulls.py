@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date
 from operator import itemgetter
 
-from plugins.skland.services.gacha import ARK_SIX, EF_PITY, EF_SIX, Pull, group_ef_gacha_records, group_gacha_records
+from plugins.skland.services.gacha import ARK_SIX, EF_SIX, Pull, group_ef_gacha_records, group_gacha_records
 from plugins.skland_ark_gacha.page import summarize
 
 from .story import YEAR, Moment, Newcomer, Panel, day_of, figures, this_year, written
@@ -83,18 +83,18 @@ def _missing_before(since: int, began: date) -> date | None:
 
 
 def endfield(pulls: list[Pull], face: Face, began: date) -> Panel | None:
-    """只算角色池。限定寻访的保底一期带到下一期，重构寻访的也是，连着数；别的卡池各数各的。began 是建号那天。"""
+    """只算角色池。保底带到下一期的（限定寻访、重构寻访）连着数，别的卡池各数各的。began 是建号那天。"""
     record = group_ef_gacha_records(pulls)
     drawn, sixes = [pull for pool in record.chars for pull in pool.pulls], []
     if not drawn:
         return None
     since = _missing_before(_since(drawn, EF_SIX), began)
-    for linked in (record.special, record.rerun, *([pool] for pool in (*record.joint, *record.standard, *record.beginner))):
-        count, known = 0, since is None
+    for linked in (*record.chains, *([pool] for pool in (*record.standard, *record.beginner))):
+        count, known, limit = 0, since is None, max((pool.rule.limit for pool in linked), default=0)
         for pull in sorted(pull for pool in linked for pull in pool.pulls if not pull.is_free):
             count += 1
             if pull.rarity == EF_SIX:
-                sixes.append(Six(pull.item_id, pull.name, pull.ts, count, known and count <= EF_PITY))
+                sixes.append(Six(pull.item_id, pull.name, pull.ts, count, known and count <= limit))
                 count, known = 0, True
     return _panel("角色池", drawn, sixes, since, face)
 

@@ -70,4 +70,5 @@ class Snapshot(BaseModel):
     notices: dict[str, Notice] = Field(default_factory=dict)
     events: list[Event] = Field(default_factory=list)
     banners: dict[str, str] = Field(default_factory=dict)  # 卡池 id -> 官方横幅
+    reported: set[str] = Field(default_factory=set)  # 已经私聊过的缺漏，沿用公告的存盘和重试
     failure: Failure | None = None  # 从什么时候起一直没刷新成功

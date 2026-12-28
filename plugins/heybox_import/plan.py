@@ -16,7 +16,7 @@
 小黑盒还会报告它在每种卡池类型里见过的最新官方 seqId。比这更新的官方行是它快照之后的抽卡：
 这些行不参与比较，所以同一份快照无论何时重建计划，结果都一样（见 __init__.py 的 `reconcile`）。
 
-纯函数：没有 I/O，不碰数据库。
+不碰数据库，也不发请求；卡池是哪一种，看已经加载好的卡池表（plugins/skland/services/gacha.py 的 kind_of）。
 """
 
 from __future__ import annotations
@@ -25,17 +25,11 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
+from plugins.skland.services.gacha import kind_of
+from plugins.skland_pools import record_page
+
 PLACEHOLDER_NAME = "小黑盒导入"
 PLACEHOLDER_RARITY = 4
-SUPPORTED_PREFIXES = ("special", "rerun", "joint", "wepon", "weapon")  # 外加下面列出的确切 id
-SUPPORTED_IDS = ("standard", "beginner")
-SEQ_KEYS = (  # 卡池 id 前缀 -> 小黑盒 gacha_type_latest_seq_id 里的键（武器池共用 "weapon"）
-    ("special", "E_CharacterGachaPoolType_Special"),
-    ("rerun", "E_CharacterGachaPoolType_Rerun"),
-    ("joint", "E_CharacterGachaPoolType_Joint"),
-    ("standard", "E_CharacterGachaPoolType_Standard"),
-    ("beginner", "E_CharacterGachaPoolType_Beginner"),
-)
 
 
 @dataclass
@@ -172,9 +166,9 @@ def _opening(pool: dict, window: tuple[int, int] | None, account_start: int) -> 
     return start if start > 0 else account_start
 
 
-def _snapshot_seq(result: dict, pool_id: str, weapon: bool) -> int | None:
-    """小黑盒在这个卡池类型里拿到的最新官方 seqId（如果它给了的话）。"""
-    key = "weapon" if weapon else next((key for prefix, key in SEQ_KEYS if pool_id.lower().startswith(prefix)), "")
+def _snapshot_seq(result: dict, kind: str) -> int | None:
+    """小黑盒在这种卡池里拿到的最新官方 seqId（如果它给了的话）。键和官方问记录时的写法一样，武器池共用 "weapon"。"""
+    key = record_page().kinds.get(kind, kind)
     value = (result.get("gacha_type_latest_seq_id") or {}).get(key)
     return int(value) if value else None
 
@@ -283,10 +277,11 @@ def build_plan(result: dict, uid: str, official: list[Official], pool_windows: d
                 plan.error = "小黑盒返回的记录里出现了其他 UID，已拒绝导入"
                 plan.rows, plan.pools = [], []
                 return plan
-            if not (pool_id.lower().startswith(SUPPORTED_PREFIXES) or pool_id in SUPPORTED_IDS):
+            kind = kind_of(pool_id, "weapon" if weapon else "char")
+            if not kind and pool_id not in by_pool:  # 卡池表和官方记录里都没有
                 outcome.skipped = "暂不支持的卡池类型"
             else:
-                seq = _snapshot_seq(result, pool_id, weapon)
+                seq = _snapshot_seq(result, kind)
                 known = [row for row in by_pool.get(pool_id, []) if seq is None or row.pos <= seq]
                 events, reason = _pool_events(pool, known, weapon, (pool_windows or {}).get(pool_id), account_start)
                 outcome.skipped = reason

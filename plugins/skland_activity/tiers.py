@@ -1,4 +1,4 @@
-"""活跃档的规则：纯函数，不涉及数据库和网络。
+"""活跃档的规则：不涉及数据库和网络。
 
 每人每款游戏一个分数，三项各 1 分：
 - A：最近 SANITY_WINDOW 天里至少 SANITY_DAYS 天，最后一次在线时理智不到上限的一半；
@@ -24,7 +24,6 @@ INTERVALS = {0: 7, 1: 2}  # 分数 -> 隔几晚读一次；2 分以上每晚
 NEW_DAYS = 7
 IDLE_MARGIN = 6 * 3600  # 最后在线早于上次读取这么久以上才算没在线过：时间差、保存晚一点都不至于漏
 FLOOR_DAYS = 30  # 远在官方抽卡记录的保留期（约 90 天）之内
-SECONDS_PER_POINT = {"arknights": 360, "endfield": 432}  # 理智回复一点要多少秒（终末地 11-28 用 10 张名片量过）
 READ, IDLE, NOT_DUE = "read", "idle", "not_due"
 
 # 指令属于哪款游戏：只属于一款游戏的插件，或者指令名里写着游戏。两款都用的（帮助、绑定、全体签到）哪边都不算。
@@ -57,11 +56,22 @@ def command_game(plugin: str, text: str) -> str | None:
     return next((game for game, plugins in GAME_PLUGINS.items() if plugin in plugins), None)
 
 
+def _seconds(game: str) -> float:
+    # 用到时再取：不依赖插件的加载顺序
+    if game == "arknights":
+        from plugins.skland.schemas.ark_card import ap_seconds
+
+        return ap_seconds()
+    from plugins import endfield_wiki
+
+    return (endfield_wiki._index() or {}).get("ap_seconds") or 432
+
+
 def sanity_spent(game: str, last_online: int, full_at: int, maximum: int) -> bool | None:
     """最后一次在线时理智不到上限的一半：用回满时间倒推那一刻的理智。上限不对时为 None。"""
     if maximum <= 0:
         return None
-    left = 0 if full_at <= last_online else math.ceil((full_at - last_online) / SECONDS_PER_POINT[game])
+    left = 0 if full_at <= last_online else math.ceil((full_at - last_online) / _seconds(game))
     return maximum - left < maximum / 2
 
 

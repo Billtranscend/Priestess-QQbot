@@ -16,6 +16,12 @@ from pathlib import Path
 
 RARITY_COLOR = {6: "#ff8a1f", 5: "#ffd21f", 4: "#c7a4ff", 3: "#3fb2ff", 2: "#dbe64a", 1: "#b5b5b5"}
 
+
+def rarity_color(stars: int) -> str:
+    """新星级还没有配色时沿用最高档。"""
+    return RARITY_COLOR.get(stars, RARITY_COLOR[max(RARITY_COLOR)])
+
+
 # 思源黑体要自己装（Google 的 Noto Sans SC 或者系统包 fonts-noto-cjk），没装就用 --ak-cjk 里后面的字体。
 # 上下留白换成量出来的，字在标签、进度条这些矮框里才在正中；它的间隔号和弯引号占一整个字宽，留给后面的字体。
 _LETTERS = "U+0-B6, U+B8-2017, U+201E-10FFFF"

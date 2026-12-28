@@ -26,8 +26,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import functools
+import hashlib
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -52,9 +54,9 @@ from plugins.skland.replies import OTHER_RESCAN, check_user_character, refused
 from plugins.skland.schemas.account import CRED
 from plugins.skland.services.auth import CredentialState, refresh_credentials
 from plugins.skland.services.gacha import (
-    EF_SIX, EF_SURE, EfPool, EfRecord, Pull, ef_pulls_to_up, group_ef_gacha_records, mark_ups, read_pulls,
+    EF_SIX, Carried, EfPool, EfRecord, Pull, ef_pulls_to_up, group_ef_gacha_records, mark_ups, read_pulls,
 )
-from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data
+from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data, record_page
 from priestess import Asked, AsyncSession, answer, command, escaped, finish, logger, send_buttons
 from priestess.buttons import PAGE_COMMANDS, PAGE_POSITION, page_row
 from priestess.paths import data_dir
@@ -84,7 +86,7 @@ NOT_ON_RECORD = "没有「{}」的抽卡记录，可以看的有：{}"
 # ── 卡池卡片上的各行 ─────────────────────────────────────────────
 
 FIVE = 5
-UNLISTED_OPEN = 14 * 86400  # 资料库里还没有的卡池：最后一抽在两周内就当它还开着
+UNLISTED_OPEN = 14 * 86400  # 资料库和官方公告里都没有的卡池：最后一抽在两周内就当它还开着
 
 
 def _gift_rules() -> dict[str, list[dict]]:
@@ -98,32 +100,40 @@ def _gift_rules() -> dict[str, list[dict]]:
 
 
 def _closings() -> dict[str, float]:
-    """卡池 id -> 什么时候结束，来自 wiki 索引；还没排定的不在里面。"""
+    """卡池什么时候结束：wiki 索引里的按 id；官方公告里的按名字，资料库晚收录几小时的时候用。还没排定的不在里面。"""
+    closings = {}
+    with contextlib.suppress(Exception):
+        from plugins import game_calendar  # 用到时才导入：它要用这个文件里的 weapon_banner
+
+        official = game_calendar.sources.load(game_calendar.ENDFIELD_FILE).official
+        closings |= {event.title: event.end.timestamp() for event in official if event.pool and event.end}
     with contextlib.suppress(Exception):
         from plugins import endfield_wiki  # 用到时才导入：不依赖插件的加载顺序
 
         pools = (endfield_wiki._resolver()[0].get("calendar") or {}).get("pools") or []
-        return {pool["id"]: datetime.strptime(pool["close"], "%Y/%m/%d %H:%M:%S").replace(tzinfo=CN).timestamp() for pool in pools if pool.get("close")}
-    return {}
+        closings |= {pool["id"]: datetime.strptime(pool["close"], "%Y/%m/%d %H:%M:%S").replace(tzinfo=CN).timestamp() for pool in pools if pool.get("close")}
+    return closings
 
 
-def ahead(pools: list[EfPool], pity: int, closings: dict[str, float], now: float) -> tuple[str, int, int] | None:
-    """（说的是哪一期，平均再抽几次拿到 UP，最多几次）；不知道谁是 UP 时没有。
+def ahead(line: Carried, closings: dict[str, float], now: float) -> tuple[str, int, int] | None:
+    """（说的是哪一期，平均再抽几次拿到 UP，最多几次）；不知道谁是 UP、这种卡池没有必得 UP 的次数时没有。
 
     最近抽的这一期还开着、当期 UP 还没出的，已经抽了的算在必得的那 120 抽里；免费十连里出的不算，那次必得还在。
     当期 UP 已经出了的，说的是下一期：必得一期只有一次。别的按新开的一期算，小保底接着算。
     """
-    which, sure = "", EF_SURE
-    if pools:
-        latest = pools[0]
+    which, sure = "", line.rule.sure
+    if not sure:
+        return None
+    if line.pools:
+        latest = line.pools[0]
         if not latest.up_six:
             return None
-        if closings.get(latest.pool_id, latest.newest + UNLISTED_OPEN) > now:
+        if (closings.get(latest.pool_id) or closings.get(latest.name) or latest.newest + UNLISTED_OPEN) > now:
             if any(pull.item_id == latest.up_six[0] and not pull.is_free for pull in latest.pulls):
                 which = "下一期"
-            elif latest.paid < EF_SURE:
+            elif latest.paid < sure:
                 sure -= latest.paid
-    return which, round(ef_pulls_to_up(pity, sure)), sure
+    return which, round(ef_pulls_to_up(line.pity, sure, line.rule, record_page().up_rate)), sure
 
 
 def gifts_of(rules: list[dict], paid: int) -> dict[int, list[dict]]:
@@ -161,8 +171,8 @@ def _free_rows(ts: int, pulls: list[Pull]) -> list[Row]:
 
 
 def rows_of(pool: EfPool, gifts: dict[int, list[dict]]) -> list[Row]:
-    """卡片上的各行，从早到晚。抽数从上一个付费抽出的六星之后数起，只数这个卡池里的。"""
-    rows, fives, count, paid = [], Counter(), 0, 0
+    """卡片上的各行，从早到晚。抽数从上一个付费抽出的六星之后数起，只数这个卡池里的；武器池每一期重新数。"""
+    rows, fives, count, paid, restarts = [], Counter(), 0, 0, pool.restarts
     for ts, group in groupby(pool.pulls, key=lambda pull: pull.ts):
         pulls = list(group)
         if free := [pull for pull in pulls if pull.is_free]:
@@ -171,7 +181,7 @@ def rows_of(pool: EfPool, gifts: dict[int, list[dict]]) -> list[Row]:
         for pull in pulls:
             if pull.is_free:
                 continue
-            count, paid = count + 1, paid + 1
+            count, paid = 1 if pull in restarts else count + 1, paid + 1
             if pull.rarity == FIVE:
                 fives[pull.item_id] += 1
             elif pull.rarity == EF_SIX:
@@ -292,7 +302,7 @@ def _templates(
         "nickname": nickname,
         "role_id": role_id,
         "record": record,
-        "ahead": lambda pools, pity: ahead(pools, pity, _closings(), time.time()),
+        "ahead": lambda line: ahead(line, _closings(), time.time()),
         "view": sheet,
         "rows": lambda pool: rows_of(pool, gifts.get(pool.pool_id, {})),
         "ef_css": ef_theme.css(),
@@ -316,10 +326,8 @@ def item_icon(item_id: str) -> str:
 # 武器池可能没有横幅图（up6_image 为空：1.6 的月映申领和细枝申领）。这时游戏自己的记录页面用两部分拼出来，
 # 这里也一样：默认的横条（weapon-banner-background），再把卡池的 up6_banner（一张 254x254 的武器图，
 # 内容 API 也会返回）按那个页面 CSS 的位置叠上去（left 68.98%、top -21.92%、横条的 22.07% x 173.97%）。
-# 保存在 data/skland_ef_theme/pool_art。
-WEAPON_BANNER_BG = "https://web.hycdn.cn/endfield/webview/_gacha/assets/img/weapon-banner-background.108fcc.png"
+# 保存在 data/skland_ef_theme/pool_art，横条的地址见 plugins/skland_pools.py 的 RecordPage。
 BANNER_SIZE = (1151, 146)
-POOL_ART: dict[str, str] = {}  # 卡池 id -> 横幅图的 data: URL
 
 
 def _art_dir() -> Path:
@@ -363,45 +371,41 @@ async def _fetch(client: httpx.AsyncClient, url: str, cache: Path | None = None)
 
 
 async def weapon_banner(client, pool_id: str, up6_banner: str) -> Path:
-    """没有横幅图的武器池按游戏记录页面的画法拼出的横幅文件，拼过就直接用。"""
-    cached = _art_dir() / f"{pool_id}.webp"
+    """没有横幅图的武器池按游戏记录页面的画法拼出的横幅文件，拼过就直接用；武器图换了地址就重拼，旧的删掉。"""
+    folder = _art_dir()
+    cached = folder / f"{pool_id}.{hashlib.sha1(up6_banner.encode()).hexdigest()[:12]}.webp"
     if not cached.exists():
-        background = await _fetch(client, WEAPON_BANNER_BG, cached.parent / "weapon-banner-background.png")
+        address = record_page().background
+        background = await _fetch(client, address, folder / address.rpartition("/")[2])
         banner = await asyncio.to_thread(compose_banner, background, await _fetch(client, up6_banner))
         cached.with_suffix(".tmp").write_bytes(banner)
         cached.with_suffix(".tmp").replace(cached)
+        for path in {*folder.glob(f"{pool_id}.*")} - {cached}:  # 同时有人在画同一张时，它可能已经在了
+            path.unlink(missing_ok=True)
         logger.info(f"Endfield pool banner drawn for {pool_id} from the official up6_banner")
     return cached
 
 
 async def _pool_art(pools: list[EfPool], server_id: str) -> None:
-    """为没有横幅图的武器池填好 POOL_ART。"""
-    import base64
-
-    wanted = [pool for pool in pools if not pool.banner and pool.pool_id not in POOL_ART]
+    """没有横幅图的武器池，横幅换成拼出来的那张。武器图的地址在卡池表里，还没有的去问卡池页。"""
+    wanted = [pool for pool in pools if not pool.banner]
     if not wanted:
         return
-    folder = _art_dir()
     async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=5), follow_redirects=True) as client:
         for pool in wanted:
-            cached = folder / f"{pool.pool_id}.webp"
-            if not cached.exists():
+            known = ef_gacha_pool_data.get_pool(pool.pool_id)
+            weapon = known.up6_banner if known else ""
+            if not weapon:
                 params = {"pool_id": pool.pool_id, "server_id": server_id, "lang": "zh-cn"}
                 response = await client.get(POOL_CONTENT_URL, params=params)
                 data = (response.json().get("data") or {}).get("pool") or {}
                 if data.get("up6_image"):
                     pool.banner = data["up6_image"]  # 卡池表生成之后才公布的
                     continue
-                known = ef_gacha_pool_data.get_pool(pool.pool_id)  # 卡池页不认识已经结束的卡池
-                weapon = data.get("up6_banner") or (known.up6_banner if known else "")
-                if not weapon:
-                    continue
-                await weapon_banner(client, pool.pool_id, weapon)
-            POOL_ART[pool.pool_id] = "data:image/webp;base64," + base64.b64encode(cached.read_bytes()).decode()
-
-
-def pool_art(pool_id: str) -> str:
-    return POOL_ART.get(pool_id, "")
+                weapon = data.get("up6_banner")
+            if weapon:
+                picture = (await weapon_banner(client, pool.pool_id, weapon)).read_bytes()
+                pool.banner = "data:image/webp;base64," + base64.b64encode(picture).decode()
 
 
 def month_day(ts: int) -> str:
@@ -412,7 +416,7 @@ def day(ts: int) -> str:
     return datetime.fromtimestamp(ts, CN).strftime("%Y-%m-%d")
 
 
-FILTERS = {"month_day": month_day, "day": day, "item_icon": item_icon, "pool_art": pool_art}
+FILTERS = {"month_day": month_day, "day": day, "item_icon": item_icon}
 _MEASURE = """async () => {
   await document.fonts.ready;
   const pools = [...document.querySelectorAll('.pool')].map(e => e.getBoundingClientRect().height);

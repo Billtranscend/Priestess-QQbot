@@ -8,7 +8,7 @@
 /卫 的选项用中文：全部（全部记录）、收藏（收藏的对局）、详情 [第几局]（不带数字时列出各局供点选）、标识（哪些策略有彩标）。
 图下面跟着这些选项的按钮；看群友时按钮带编号认人（plugins/command_words.py 的 code_for），和看自己的一样翻页。
 
-/卫戍榜 不分群（与 /zmd欧非榜 相同）：每天 10:30（官方每天 10:00 刷新之后，避开夜间签到）
+/卫戍榜 不分群（与 /zmd欧非榜 相同）：每天 10:30（避开夜间签到）
 用每个成员自己的森空岛登录读取他每个明日方舟角色的战绩，奖杯最多的角色上榜（/卫 仍查默认角色），
 每个出口最多 WORKERS 个成员同时读，只保存榜单要用的几个数字；网络出错没读到的成员，等其他人都读完、隔 RETRY_PAUSE 秒再读一遍；
 还是一个角色也没读到时沿用他上一次的数字。成员可以发 /卫戍榜 更新 只更新自己（5 分钟一次）；超级用户可以发 /卫戍榜 刷新 立即统计一次（在服务器上则是放一个 recount 文件再重启）。
@@ -56,7 +56,8 @@ from .season import History
 from .stats import Standing, ranked, standing
 from .view import Record, View, build
 
-RESOURCE_MAX_AGE = 3600  # 资源表缓存多久。换了赛季、更新了版本，取到新表以前那几局的策略和盟约只写得出代号
+RESOURCE_MAX_AGE = 3600
+MISSING_RETRY = 300  # 旧赛季的收藏可能长期找不到，不能每次查询都重取
 BOARD_FILE = data_dir("arknights_garrison") / "board.json"
 OPTOUT_FILE = data_dir("arknights_garrison") / "optout.json"
 HISTORY = History(data_dir("arknights_garrison") / "history.sqlite3")  # 本赛季记录到的对局摘要
@@ -100,15 +101,21 @@ async def _fetch_data(user: SkUser, uid: str, activity: str) -> GarrisonData:
 
 
 _resources: tuple[float, GarrisonResources] | None = None
+_next_retry = 0.0
 _resource_lock = asyncio.Lock()  # 统计时几个 worker 可能同时发现要更新，只让一个去取
 
 
-async def resources_for(user: SkUser) -> GarrisonResources:
+async def resources_for(user: SkUser, missing: GarrisonResources | None = None) -> GarrisonResources:
     """当前赛季的资源表：缓存 RESOURCE_MAX_AGE 秒；过期时重新取，取不到就先用旧的。"""
-    global _resources
+    global _resources, _next_retry
     async with _resource_lock:
-        if _resources and time.time() - _resources[0] < RESOURCE_MAX_AGE:
-            return _resources[1]
+        if _resources:
+            if missing is not None:
+                if missing is not _resources[1] or time.monotonic() < _next_retry:
+                    return _resources[1]
+                _next_retry = time.monotonic() + MISSING_RETRY
+            elif time.time() - _resources[0] < RESOURCE_MAX_AGE:
+                return _resources[1]
         try:
             fresh = await _fetch_resources(user)
         except Exception:
@@ -125,7 +132,14 @@ async def view_of(user: SkUser, character: Character, **choice) -> View:
     res = await resources_for(user)
     activity = res.current_activity_id
     data = await _fetch_data(user, character.uid, activity)
-    kept = HISTORY.remember(activity, str(character.uid), [*data.history.records, *data.history.favourRecords])
+    games = [*data.history.records, *data.history.favourRecords]
+    if any(g.versionId and not res.for_version(g.versionId, g.activityId) for g in games):
+        res = await resources_for(user, missing=res)
+        if res.current_activity_id != activity:
+            activity = res.current_activity_id
+            data = await _fetch_data(user, character.uid, activity)
+            games = [*data.history.records, *data.history.favourRecords]
+    kept = HISTORY.remember(activity, str(character.uid), games)
     return build(
         data, res, kept, uid=str(character.uid), server_name=character.server_name,
         channel_master_id=character.channel_master_id, now=time.time(), **choice,

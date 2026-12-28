@@ -1,8 +1,6 @@
 """明日方舟欧非榜：只有限定寻访一个榜，明日方舟的图样式（ark_theme，和 /卫戍榜 一样）。
 
-计入哪些卡池：只算 6★ UP 合计占 6★ 70% 的卡池（两个各 35%）：gachaRuleType 1 的限定寻访，外加 2020 年春节的
-地生五金（它在表里记成 0）。UP 名单和比例取自卡池详情（gacha_details 的 upCharInfo 里 rarityRank 5 那一组，各自的
-percent 相加）。
+计入哪些卡池：只算说明里写明是限定寻访的卡池，UP 名单取自卡池详情。
 其余卡池都不算：标准寻访（存下来的记录太少，凑够 4 个 UP 的没几个人）、中坚寻访、联动寻访、联合行动、常驻、
 跨年欢庆、定向甄选、归航寻访、新人特惠寻访。
 算进来的卡池里，不在这个卡池 UP 名单里的 6★ 都算歪，所以五倍权重的往期限定也是歪。
@@ -14,8 +12,7 @@ percent 相加）。
 免费的抽不算：只能去掉标了 is_free 的行，而森空岛的明日方舟记录不标免费寻访（限定寻访每天的免费单抽
 和普通的抽分不开）。小黑盒导入的行（pos < 0；3、4 星是占位行）是真实的抽，照算。
 
-卡池表或卡池详情没加载时什么都不算（NotReady）。读进内存的卡池详情里没有 percent，所以 UP 名单和比例从
-存着的原始文件（gacha_details.json）读，文件变了才重读。
+卡池表或卡池详情没加载时什么都不算（NotReady）。
 """
 
 from __future__ import annotations
@@ -25,11 +22,9 @@ import json
 import re
 from dataclasses import dataclass
 
-from loguru import logger
-
 from plugins import ark_theme
-from plugins.ark_tables import gacha_table_data
-from plugins.skland.services.gacha import ARK_SIX, Pull
+from plugins.ark_tables import LIMITED as LIMITED_GROUP, gacha_table_data
+from plugins.skland.services.gacha import ARK_SIX, Pull, ark_ups
 
 from .pictures import Look
 from .ranking import MIN_UP, Board, Shown
@@ -37,7 +32,6 @@ from .ranking import MIN_UP, Board, Shown
 WIDTH = 860
 SCALE, QUALITY = 1.5, 80  # 和 /卫戍榜 一样：深色底上的小字，1.25x q65 发虚
 SNAPSHOT_VERSION = 3  # 计算方法或 Stat 的字段变了就加一，这样之前保存的数字都不会再用
-LIMITED_SHARE = 0.7  # 限定寻访：6★ UP 合计占 6★ 的比例
 BASIS = (
     f"数据来自已保存的抽卡记录（00:30–01:30 自动更新，不常玩的人隔几天）；平均抽数 = 抽数 ÷ UP 数，没出 UP 就结束的卡池抽数照算，"
     f"最后一个 UP 之后的当前垫抽不算；至少出过 {MIN_UP} 个 UP 才参与排名<br>"
@@ -75,42 +69,16 @@ def role_name(nickname: str) -> str:
 # ---------------------------------------------------------------- 计入的卡池
 
 
-_counted: tuple[tuple, dict[str, tuple[str, ...]]] | None = None  # （卡池表和详情文件的样子，计入的卡池）
-
-
-def up_lists(raw: dict) -> dict[str, tuple[tuple[str, ...], float]]:
-    """卡池 id -> （6★ UP 干员，它们合计的比例），只取 upCharInfo；没有 6★ UP 的卡池不在里面。"""
-    found = {}
-    for pool in raw.get("gachaPoolClient") or []:
-        detail = ((pool.get("gachaPoolDetail") or {}).get("detailInfo") or {}).get("upCharInfo") or {}
-        six = [group for group in detail.get("perCharList") or [] if group.get("rarityRank") == ARK_SIX]
-        ups = tuple(char for group in six for char in group.get("charIdList") or [])
-        if ups:
-            found[pool["gachaPoolId"]] = (ups, sum(float(group.get("percent") or 0) * len(group.get("charIdList") or []) for group in six))
-    return found
-
-
 def counted() -> dict[str, tuple[str, ...]]:
-    """计入欧非榜的卡池 -> 它的 6★ UP 干员；卡池表或卡池详情还没加载时为空。"""
-    global _counted
-    tables, path = gacha_table_data.gacha_table, gacha_table_data._details_path
-    if not tables or not gacha_table_data.gacha_details:
-        return {}
-    try:
-        info = path.stat()
-        shape = (id(tables), len(tables), info.st_mtime_ns, info.st_size)
-        if _counted is None or _counted[0] != shape:
-            ups = up_lists(json.loads(path.read_text("utf-8")))
-            pools = {}
-            for table in tables:
-                six, share = ups.get(table.gachaPoolId, ((), 0.0))
-                if six and round(share, 2) == LIMITED_SHARE:
-                    pools[table.gachaPoolId] = six
-            _counted = (shape, pools)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
-        logger.warning(f"Arknights gacha leaderboard: the pool details could not be read ({type(e).__name__})")
-        return {}
-    return _counted[1]
+    """与记录页共用修正后的组名；同一批表只整理一次名单。"""
+    rules = gacha_table_data.rules
+    if rules.counted is None:
+        ups = ark_ups()
+        rules.counted = {
+            pool.gachaPoolId: tuple(ups[pool.gachaPoolId]) for pool in rules.pools
+            if ups.get(pool.gachaPoolId) and rules.get(pool.gachaPoolId, pool.gachaRuleType).group == LIMITED_GROUP
+        }
+    return rules.counted
 
 
 def pools_key() -> str:

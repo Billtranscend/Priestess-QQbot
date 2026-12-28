@@ -14,15 +14,18 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import hashlib
 import json
 import math
 import operator
 import re
 import shutil
+import time
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
+from functools import cache
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -34,6 +37,7 @@ from pydantic import BaseModel, Field
 
 from plugins.shared import write_json
 
+from . import facts
 from .costs import build_costs
 
 DATA_BASE = "https://data.akedata.wiki"
@@ -46,9 +50,17 @@ SAFE_PATH = re.compile(r"^(?:SpawnerConfig/\w[\w.-]*|BuffData)/\w[\w.-]*\.json$"
 IMAGE_BASE = f"{DATA_BASE}/public/images/assets/beyond/dynamicassets/gameplay/ui/sprites"
 USER_AGENT = "QQBot-EndfieldWiki/1.0 (non-commercial group bot; data from AKEData)"
 ESSENCE_TABLES = ("GemTable", "GemTagKeyToWeaponTable", "WorldEnergyPointGroupTable", "WorldEnergyPointTable")
-COST_TABLES = ("CharLevelUpTable", "ExpItemDataMap", "GameMechanicTable", "GemConst", "GemEnhanceTable", "ShopGoodsTable",
+COST_TABLES = ("CharBreakTable", "CharLevelUpTable", "ExpItemDataMap", "GameMechanicTable", "GemConst", "GemEnhanceTable", "ShopGoodsTable",
                "WeaponBreakThroughTemplateTable", "WeaponExpItemTable")
-LOOK_TABLES = ("CharTypeTable",)  # 各种伤害属性的颜色
+# 名字、颜色和上限（facts.py）：缺了哪张，那几样用 maps.json 和代码里的
+LOOK_TABLES = ("CharTypeTable", "CharProfessionTable", "SpaceshipRoomTypeTable", "DomainDataTable", "CharacterConst", "GlobalConst")
+QUOTA_TABLES = ("CharGachaConst",)  # 角色池抽到各星级送多少武库配额
+ORDER_TABLES = ("HighDifficultyGameTable", "HighDifficultyBossGameTable")  # 影拓丰碑各关在游戏里的先后
+KIND_TABLES = ("DisplayEnemyTypeTable",)  # 敌人的分类叫什么
+# 缺了这些表只影响基质查询、养成统计里的折合理智、名字颜色和上限、武库配额、丰碑各关的先后、敌人的分类、活动的标签和理智恢复速度，
+# 别的照样能收录，由建索引时统一告警
+OPTIONAL_TABLES = (*ESSENCE_TABLES, *COST_TABLES, *LOOK_TABLES, *QUOTA_TABLES, *ORDER_TABLES, *KIND_TABLES,
+                   "ActivityTagTable", "DungeonConst")
 TABLES = (
     "I18nTextTable_CN",
     "RichTextStyleTable",
@@ -61,10 +73,10 @@ TABLES = (
     "CharWpnRecommendTable",
     "WeaponBasicTable",
     "WeaponUpgradeTemplateTable",
-    *ESSENCE_TABLES,
-    *COST_TABLES,
-    *LOOK_TABLES,
+    *OPTIONAL_TABLES,
     "ItemTable",
+    "AttributeShowConfigTable",
+    "CompositeAttributeShowConfigTable",
     "EquipTable",
     "EquipSuitTable",
     "DungeonTable",
@@ -89,24 +101,31 @@ TABLES = (
     "GachaWeaponPoolContentTable",
     "RewardTable",
 )
-INDEX_SCHEMA = 37  # 索引结构变化时加一以强制重建（37：技能图标的底色 colour；36：游戏文字换成配深色页面的颜色；35：基质蚀刻折合的理智；34：养成折合的理智；33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
+INDEX_SCHEMA = 38  # 索引结构变化时加一以强制重建（38：理智恢复速度，活动自己的标签，卡池的规则 rule 和 UP 的编号 up_ids，收录启程寻访、基础寻访和没见过的种类，上限、叫法、词条的写法、属性的颜色和图标都照游戏的表，折合理智记下没计价的材料和没算进来的本，日历的版本起止 versions、认不出的阶段、缺的加成文件、敌人的分类和挑战的名字；37：技能图标的底色 colour；36：游戏文字换成配深色页面的颜色；35：基质蚀刻折合的理智；34：养成折合的理智；33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
 ENDMIN = "chr_9000_endmin"  # 管理员的公用条目，游戏现在的文字和数值在这里
 ENDMIN_BY_GENDER = ("chr_0002_endminm", "chr_0003_endminf")
 EXTRA_GOAL_FILES = ("GameplayConfig/SubGameInstanceDataTable.json", "GameplayConfig/ScriptTaskExtraInfoTable.json")
-# 卡池表的 `type` -> 游戏卡池页的 pool_type。新手 (1) 和 常驻 (2) 没有 UP，不收录。
-CHAR_POOL_TYPES = {0: "special", 3: "extra", 4: "rerun"}
+# 卡池表的 `type` -> 游戏卡池页的 pool_type：特许寻访、启程寻访、基础寻访、辉光庆典、重构寻访。
+# 不在这里的种类照样收录，pool_type 就是编号，由 changes.problems 提醒。
+CHAR_POOL_TYPES = {0: "special", 1: "newbie", 2: "normal", 3: "extra", 4: "rerun"}
 WEAPON_POOL_TYPES = {0: "normal", 1: "rerun"}
+RATE_WHOLE = 1_000_000  # 卡池种类表里的概率按百万分之几写
 # 敌人抗性的属性 id（AttributeShowConfigTable），按游戏内显示顺序。
 ENEMY_RESISTANCES = ((94, "物理"), (98, "灼热"), (97, "电磁"), (96, "寒冷"), (95, "自然"), (99, "超域"))
-TOWER_DIFFICULTIES = {"1": "普通", "2": "困难", "3": "残酷"}
-SKILL_TYPES = {0: "普通攻击", 1: "战技", 3: "连携技", 2: "终结技"}
+RESISTANCE_FORM = "{value:0}"  # 单个属性里只有抗性是这样写的；旧式的抗性系数写成 {100-100*value:0}
+# 森空岛的通关记录里难度只有字段名，竞速榜按这些名字存（endfield_guide/echoes.py）；和关卡名里写的不一样时由 changes.problems 提醒
+RECORDED = {"战争回响": ("普通", "困难", "残酷"), "影拓丰碑": ("普通", "苦难")}
+SKILL_TYPES = {0: "普通攻击", 1: "战技", 3: "连携技", 2: "终结技"}  # 这几张表里的叫法都是 facts.WORDS 里的，图上写游戏现在的
 SKILL_ORDER = (0, 1, 3, 2)
-SKILL_LEVELS = ("Lv9", "M1", "M2", "M3")  # 技能十二级中的最后四级，显示在数值表里
+NEW_SKILL_TYPE = "技能"  # SKILL_TYPES 里没有的种类
+STAGGER = "重击失衡值"
 COST_LABELS = {1: "技力消耗", 2: "所需终结技能量"}  # costValue 的含义，按技能组类型区分
-BASE_ATTRS = (("1", "生命值"), ("2", "攻击力"))  # 终末地里基础防御力总是 0；防御来自装备
-STAT_LEVEL = 90  # 当前玩家等级上限；数据表里的等级更高
+ABILITIES = ("39", "40", "41", "42")  # 力量、敏捷、智识、意志
+BASE_ATTRS = ("1", "2", "3", *ABILITIES)  # 干员卡上列的：生命值、攻击力、防御力和能力
+ATTACK = "2"
+FINAL = 9  # 属性叫什么按修正类型分：这一种是算完以后的数，例如“攻击力”；加在基础上的那种叫“基础攻击力”
 EQUIP_PARTS = {0: "护甲", 1: "护手", 2: "配件"}
-EQUIP_FLAT_ATTRS = {1, 2, 3, 39, 40, 41, 42, 87}  # 生命、攻击、防御、四项能力值、源石技艺强度：是直接数值，其余都是比例
+FLAWLESS_GEM = "item_gem_rarity_5"  # 森空岛给的无瑕基质大多是这个编号
 
 
 def http_client() -> httpx.AsyncClient:
@@ -128,7 +147,8 @@ async def fetch_manifest(client: httpx.AsyncClient) -> dict:
     return response.json()
 
 
-async def download_tables(client: httpx.AsyncClient, table_path: str, target: Path) -> None:
+async def download_tables(client: httpx.AsyncClient, table_path: str, target: Path) -> dict:
+    """下载一个版本的数据表，和不跟着版本号、另外发布的文件；返回后一种现在的样子，之后交给 changed 看换过没有。"""
     target.mkdir(parents=True, exist_ok=True)
     for name in TABLES:
         try:
@@ -136,13 +156,45 @@ async def download_tables(client: httpx.AsyncClient, table_path: str, target: Pa
             response.raise_for_status()
             (target / f"{name}.json").write_bytes(response.content)
         except (httpx.HTTPError, OSError):
-            # 缺少这些表只影响基质查询、养成统计里的折合理智和技能图标的颜色，由建索引时统一告警。
-            if name not in (*ESSENCE_TABLES, *COST_TABLES, *LOOK_TABLES):
+            if name not in OPTIONAL_TABLES:  # 可缺的由建索引时统一告警
                 raise
-    response = await client.get(MAPS_URL)
+    response = await client.get(MAPS_URL, params={"t": int(time.time())})  # 不带 t 的回答写着能存七天，请求头里写 no-cache 不管用
     response.raise_for_status()
     (target / "maps.json").write_bytes(response.content)
-    await download_stage_data(client, target)
+    return {"maps": _etag(response), **await download_stage_data(client, target)}
+
+
+def _etag(response: httpx.Response) -> str:
+    return response.headers.get("etag", "").removeprefix("W/")
+
+
+def _mark(files: dict, wanted: list[str]) -> str:
+    """资产索引里 wanted 这些文件现在是什么内容。以 / 结尾的是整个文件夹：里面多了、少了文件也算变了。"""
+    names = set(wanted)
+    used = sorted((path, row.get("md5", "")) for path, row in files.items() if path in names or path[: path.rfind("/") + 1] in names)
+    return hashlib.md5(json.dumps(used).encode()).hexdigest()
+
+
+async def changed(client: httpx.AsyncClient, kept: dict) -> bool:
+    """另外发布的文件（刷怪、buff、增辉条件和网站的 maps.json）在收录之后换过没有。
+
+    kept 是 download_tables 的返回值。资产索引整份有 19 MB，先只问 ETag；换的是用不到的文件时记下新的 ETag。
+    """
+    async def etag(url: str) -> str:
+        response = await client.head(url, params={"t": int(time.time())})
+        response.raise_for_status()
+        return _etag(response)
+
+    if (maps := await etag(MAPS_URL)) and maps != kept["maps"]:
+        return True
+    if await etag(ASSET_INDEX_URL) in ("", kept["index"]):
+        return False
+    response = await client.get(ASSET_INDEX_URL)
+    response.raise_for_status()
+    if _mark(response.json()["datasets"]["json"]["files"], kept["wanted"]) != kept["mark"]:
+        return True
+    kept["index"] = _etag(response)
+    return False
 
 
 TIERS = "ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ"  # 分级丰碑的级别，写在关卡名末尾
@@ -162,32 +214,31 @@ def split_stage_name(name: str) -> tuple[str, str]:
     return parts[0], ""
 
 
-def build_monument(series: dict, dungeons: dict, text, stage) -> list[dict]:
+def difficulty_of(name: str) -> str:
+    """关卡名里写着的难度：分级丰碑的级别，或者最后一个「·」后面的字（白刃穿水·残酷）；什么都没写的是普通。"""
+    return split_stage_name(name)[1] or (name.rpartition("·")[2].strip() if "·" in name else "普通")
+
+
+def build_monument(series: dict, dungeons: dict, text, stage, order: dict[str, int]) -> list[dict]:
     """影拓丰碑：按 sortId 排列的丰碑，各自的关卡和难度。
 
-    以前每关分普通、苦难（`_s`）；分级的丰碑每关有若干级（同一关卡名、不同级别的几个关卡 id），
-    而且一个丰碑的几关登记成几个同名系列，这里合回一个丰碑。
+    同一关的几个难度是几个关卡 id，关卡名一样、后面的难度不同；order 是各个关卡 id 在丰碑里排第几（难度从低到高），
+    还没有的照 includeDungeonIds 的先后。分级的丰碑一个丰碑的几关登记成几个同名系列，这里合回一个丰碑。
     """
     monument: list[dict] = []
     for series_id, row in sorted(series.items(), key=lambda kv: kv[1].get("sortId", 0)):
         if row.get("gameCategory") != "dungeon_highdifficulty":
             continue
-        name, stage_ids = text(row.get("name")), row.get("includeDungeonIds", [])
-        groups: list[dict] = []
-        tiered: dict[str, dict] = {}  # 关卡名 -> 它的关卡组
-        for base in [sid for sid in stage_ids if not sid.endswith("_s")]:
-            dungeon = dungeons.get(base, {})
-            stage_name, tier = split_stage_name(text(dungeon.get("dungeonName")))
-            if tier and stage_name in tiered:
-                tiered[stage_name]["stages"].append(stage(base, tier))
-                continue
-            group = {"id": base, "name": stage_name, "mode": "影拓丰碑", "series": name}
+        name = text(row.get("name"))
+        named: dict[str, dict] = {}  # 关卡名 -> 它的关卡组
+        for stage_id in sorted(row.get("includeDungeonIds", []), key=lambda i: order.get(i, math.inf)):
+            full = text(dungeons.get(stage_id, {}).get("dungeonName"))
+            stage_name, tier = split_stage_name(full)
+            group = named.setdefault(stage_name or stage_id, {"id": stage_id, "name": stage_name, "mode": "影拓丰碑", "series": name, "stages": []})
             if tier:
-                group.update(tiered=True, stages=[stage(base, tier)])
-                tiered[stage_name] = group
-            else:
-                group["stages"] = [stage(base, "普通")] + ([stage(base + "_s", "苦难")] if base + "_s" in stage_ids else [])
-            groups.append(group)
+                group["tiered"] = True
+            group["stages"].append(stage(stage_id, difficulty_of(full)))
+        groups = list(named.values())
         same = next((entry for entry in monument if entry["name"] == name), None)
         if same:
             _merge_groups(same["groups"], groups)
@@ -216,8 +267,8 @@ def endgame_stage_ids(series: dict, tower_groups: dict) -> list[str]:
     return stage_ids
 
 
-async def download_stage_data(client: httpx.AsyncClient, target: Path) -> None:
-    """高难场景的刷怪配置，以及其中敌人出生时带的所有 buff。"""
+async def download_stage_data(client: httpx.AsyncClient, target: Path) -> dict:
+    """高难场景的刷怪配置，以及其中敌人出生时带的所有 buff。返回要用哪些文件（没有的也在里面）和它们现在的内容。"""
 
     def table(name: str) -> dict:
         return json.loads((target / f"{name}.json").read_text("utf-8"))
@@ -225,14 +276,15 @@ async def download_stage_data(client: httpx.AsyncClient, target: Path) -> None:
     dungeons, enemies = table("DungeonTable"), table("EnemyTable")
     stage_ids = [s for s in endgame_stage_ids(table("DungeonSeriesTable"), table("SeasonTowerGameGroupTable")) if s in dungeons]
     scenes = {dungeons[s].get("sceneId") for s in stage_ids}
-    response = await client.get(ASSET_INDEX_URL)
-    response.raise_for_status()
-    files = response.json()["datasets"]["json"]["files"]
+    listing = await client.get(ASSET_INDEX_URL)
+    listing.raise_for_status()
+    files = listing.json()["datasets"]["json"]["files"]
     limit = asyncio.Semaphore(STAGE_FETCHES)
 
     async def fetch(path: str) -> dict:
         async with limit:
-            response = await client.get(f"{JSON_BASE}/{quote(path)}")
+            # 不带 v 的回答对方存一小时：刚换过的文件会拿到旧的那份，之后却当成已经换好了
+            response = await client.get(f"{JSON_BASE}/{quote(path)}", params={"v": files[path].get("md5", "")})
             response.raise_for_status()
         out = target / path
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -249,9 +301,11 @@ async def download_stage_data(client: httpx.AsyncClient, target: Path) -> None:
             buff_ids.update(b.get("buffId") for b in entry.get("bornBuffList") or [])
     for enemy_id in enemy_ids:
         buff_ids.update(enemies.get(enemy_id, {}).get("bornBuffs") or [])
-    paths = [p for p in (f"BuffData/{b}.json" for b in sorted(filter(None, buff_ids))) if p in files and SAFE_PATH.match(p)]
-    await asyncio.gather(*(fetch(p) for p in paths))
+    buffs = [f"BuffData/{b}.json" for b in sorted(filter(None, buff_ids))]
+    await asyncio.gather(*(fetch(p) for p in buffs if p in files and SAFE_PATH.match(p)))
     await asyncio.gather(*(fetch(p) for p in EXTRA_GOAL_FILES if p in files))
+    wanted = [*(f"SpawnerConfig/{scene}/" for scene in sorted(filter(None, scenes))), *buffs, *EXTRA_GOAL_FILES]
+    return {"index": _etag(listing), "wanted": wanted, "mark": _mark(files, wanted)}
 
 
 # ── 描述文字格式化 ─────────────────────────────────────────────────────
@@ -391,15 +445,22 @@ def rich_to_html(text: str) -> str:
 # ── 生成索引 ───────────────────────────────────────────────────────────
 
 
+def _ap_seconds(constants: dict) -> float:
+    duration, points = constants.get("staminaRecoverDuration"), constants.get("staminaRecoverValue")
+    if isinstance(duration, (float, int)) and isinstance(points, (float, int)) and duration > 0 and points > 0:
+        return duration / points
+    return 0
+
+
 def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int]:
     def load(name: str) -> Any:
         return json.loads((table_dir / f"{name}.json").read_text("utf-8"))
 
+    @cache
     def look(name: str) -> dict:
         return load(name) if (table_dir / f"{name}.json").exists() else {}
 
     i18n = load("I18nTextTable_CN")
-    maps = load("maps")
     RICH_STYLES.clear()
     RICH_STYLES.update(parse_rich_styles(load("RichTextStyleTable")))
     TERM_STYLES.clear()
@@ -410,7 +471,10 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
             return i18n.get(str(obj.get("id")), "") or obj.get("text", "") or ""
         return obj if isinstance(obj, str) else ""
 
-    chars, growth = load("CharacterTable"), load("CharGrowthTable")
+    game = {"limits": facts.build_limits(look), "words": facts.build_words(look, text)}
+    most, words = facts.limits(game), facts.words(game)
+    maps = facts.with_game_names(load("maps"), look, text) | {"words": words}
+    chars, growth = look("CharacterTable"), look("CharGrowthTable")
     ship_chars, ship_skills = load("SpaceshipCharSkillTable"), load("SpaceshipSkillTable")
 
     def logistics(cid: str) -> list[dict]:
@@ -427,9 +491,12 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
 
     potentials, effects = load("CharacterPotentialTable"), load("PotentialTalentEffectTable")
     skills, recommend = load("SkillPatchTable"), load("CharWpnRecommendTable")
-    weapons_basic, upgrades, items = load("WeaponBasicTable"), load("WeaponUpgradeTemplateTable"), load("ItemTable")
-    attr_names, attr_keys = maps["ATTR_MAP"], maps["ATTR_MAP_EN"]
+    weapons_basic, upgrades, items = load("WeaponBasicTable"), load("WeaponUpgradeTemplateTable"), look("ItemTable")
+    attr_keys = maps["ATTR_MAP_EN"]
     param_keys = maps["param_type_map"]
+
+    def attr_name(attr: str) -> str:
+        return maps["shown"].get((attr, FINAL), ("", ""))[0] or maps["ATTR_MAP"].get(attr, "")
 
     def effect_values(effect: dict) -> dict[str, float]:
         values: dict[str, float] = {}
@@ -484,13 +551,14 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
         bundles = [bundle for skill_id in skill_ids if (bundle := skills.get(skill_id, {}).get("SkillPatchDataBundle", []))]
         if not bundles:
             return []
-        shown = slice(-len(SKILL_LEVELS), None)
+        shown = slice(most.mastery_from - 2, most.skill)  # facts.skill_columns 的那几级
         rows: list[dict] = []
         cost = [patch.get("costValue") or 0 for patch in bundles[0]]
         cooldown = [patch.get("coolDown") or 0 for patch in bundles[0]]
         kind = group.get("skillGroupType")
         if any(cost):
-            rows.append({"label": COST_LABELS.get(kind, "消耗"), "values": [level_number(v) for v in cost[shown]]})
+            rows.append({"label": words.get(COST_LABELS.get(kind), "消耗"), "values": [level_number(v) for v in cost[shown]]})
+        cooldown_label = f'{words["冷却时间"]}（秒）'
         if any(cooldown):
             if kind == 3 and len(form_names) > 1:
                 # 天赋可能只在一种形态下缩短连携技的冷却。
@@ -506,9 +574,9 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
                             sums[param["paramType"]] += param.get("paramValue") or 0.0
                             seen.add(param["paramType"])
                     shift = sums[4] if 4 in seen else sums[2] if 2 in seen else 0.0
-                    rows.append({"label": f"{form_name} · 冷却时间（秒）", "values": [level_number(v + shift) for v in cooldown[shown]]})
+                    rows.append({"label": f"{form_name} · {cooldown_label}", "values": [level_number(v + shift) for v in cooldown[shown]]})
             else:
-                rows.append({"label": "冷却时间（秒）", "values": [level_number(v) for v in cooldown[shown]]})
+                rows.append({"label": cooldown_label, "values": [level_number(v) for v in cooldown[shown]]})
         stagger = re.search(r"\{\s*(\w+)[^{}]*\}(?:</>)?点失衡", text(group.get("desc"))) if kind == 0 else None
         if stagger:
             # 重击的失衡值只写在描述里（"重击会造成{poise:0}点失衡"）；它每级的数值
@@ -517,7 +585,7 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
             poise = [next((e["value"] for b in reversed(bundles) for e in b[level].get("blackboard", []) if e["key"].lower() == key), None)
                      for level in range(len(bundles[0]))]
             if all(v is not None for v in poise):
-                rows.append({"label": "重击失衡值", "values": [level_number(v) for v in poise[shown]]})
+                rows.append({"label": STAGGER, "values": [level_number(v) for v in poise[shown]]})
         for bundle in bundles:
             named: dict[tuple, dict] = {}
             for level, patch in enumerate(bundle):
@@ -551,9 +619,8 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
             continue
         grow = growth.get(cid, {})
         levels = [{str(a["attrType"]): a["attrValue"] for a in row["Attribute"]["attrs"]} for row in char.get("attributes", [])]
-        top = next((a for a in levels if round(a.get("0", 0)) == STAT_LEVEL), max(levels, key=lambda a: a.get("0", 0)) if levels else {})
-        stats = [(label, round(top.get(key, 0))) for key, label in BASE_ATTRS]
-        stats += [(attr_names.get(k, k), round(top.get(k, 0))) for k in ("39", "40", "41", "42") if k in top]
+        top = next((a for a in levels if round(a.get("0", 0)) == most.level), max(levels, key=lambda a: a.get("0", 0)) if levels else {})
+        stats = [(attr_name(key), round(top[key])) for key in BASE_ATTRS if round(top.get(key, 0))]  # 没有的不列：现在谁都没有基础防御力
 
         # 每个天赋的最高节点，用于取决于干员形态的效果
         top_talents: dict = {}
@@ -585,7 +652,9 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
             ]
             skill_rows.append(
                 {
-                    "type": SKILL_TYPES.get(group.get("skillGroupType"), "技能"),
+                    "kind": group.get("skillGroupType"),
+                    "type": words.get(SKILL_TYPES.get(group.get("skillGroupType")), NEW_SKILL_TYPE),
+                    "max_level": max((len(skills.get(sid, {}).get("SkillPatchDataBundle", [])) for sid in group.get("skillIdList", [])), default=0),
                     "name": text(group.get("name")),
                     "desc": rich_to_html(fill_placeholders(text(group.get("desc")), values)),
                     "forms": [form for form in forms if form["desc"]],
@@ -623,6 +692,7 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
                 }
             )
 
+        own = [attr_name(str(char.get(key))) for key in ("mainAttrType", "subAttrType")]
         operators[cid] = {
             "id": cid,
             "name": name,
@@ -631,8 +701,10 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
             "profession": maps["profession_id_map"].get(str(char.get("profession")), ""),
             "weapon_type": maps["weapon_id_map"].get(str(char.get("weaponType")), ""),
             "element": maps["char_type_map"].get(char.get("charTypeId", ""), ""),
-            "main_attr": attr_names.get(str(char.get("mainAttrType")), ""),
-            "sub_attr": attr_names.get(str(char.get("subAttrType")), ""),
+            "main_attr": own[0],
+            "sub_attr": own[1],
+            "useful_attrs": useful_abilities(own, [attr_name(key) for key in ABILITIES], attr_name(ATTACK), [t["desc"] for t in talents.values()]),
+            "stat_level": round(top.get("0", 0)),
             "stats": stats,
             "skills": skill_rows,
             "talents": sorted(talents.values(), key=lambda t: t["index"]),
@@ -685,16 +757,28 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
 
     index = {
         "schema": INDEX_SCHEMA,
+        "ap_seconds": _ap_seconds(look("DungeonConst")),
         "rich_styles": dict(RICH_STYLES),
         "rich_terms": dict(TERM_STYLES),
+        **game,
+        "missing_tables": [name for name in TABLES if not (table_dir / f"{name}.json").exists()],
+        "elements": {
+            text(row.get("name")): {"color": f'#{row["color"]}'.lower() if row.get("color") else "", "icon": row.get("icon", "")}
+            for row in look("CharTypeTable").values()},
+        "professions": {text(row.get("name")): row.get("iconId", "") for row in look("CharProfessionTable").values()},
+        "domains": maps["DOMAIN_MAP"],
+        "flawless_gems": flawless_gems(look),
+        "new_gems": new_gems(look),
+        "unread_attributes": unread_attributes(table_dir, maps),
         "equip_sets": build_equip_sets(load, text, maps),
         "equip_items": build_equip_items(load, text, maps),
-        "endgame": build_endgame(load, text, maps, table_dir),
-        "leaders": build_leaders(load, text),
-        "calendar": build_calendar(load, text, activity_names(out_file.parent)),
-        "gacha_pools": build_gacha_pools(load, text),
+        "endgame": build_endgame(look, text, maps, table_dir),
+        "leaders": build_leaders(look, text, most.level),
+        "enemy_kinds": enemy_kinds(look, text),
+        "calendar": build_calendar(load, text),
+        "gacha_pools": build_gacha_pools(look, text),
         "essence": build_essence(load, text, weapons=weapons),
-        "training_costs": training_costs(load),
+        "training_costs": training_costs(load, text),
         "version": version.get("id", ""),
         "operators": operators,
         "weapons": weapons,
@@ -705,6 +789,9 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
     foes = [foe for s in stages for foe in s["enemies"]]
     # "foes_plain" 应该接近零：突然变大说明刷怪文件和关卡对不上了。
     return {"operators": len(operators), "weapons": len(weapons), "foes": len(foes), "foes_plain": sum(1 for f in foes if f.get("plain"))}
+
+
+TERMS = {"buff": "特殊增益", "goal": "增辉"}  # 文字表里找不到时，endgame_terms 用的说法
 
 
 def extra_goals(load, text, table_dir: Path) -> dict[str, str]:
@@ -735,6 +822,18 @@ def extra_goals(load, text, table_dir: Path) -> dict[str, str]:
     return goals
 
 
+def endgame_terms(load, text) -> dict[str, str]:
+    """战争回响里几样东西的叫法：关卡给的加成，和达成附加挑战目标以后的评级（它没有单独的一条文字，只写在说明的标签里）。"""
+    said = load("TextTable")
+
+    def line(key: str) -> str:
+        return text(said.get(key))
+
+    rated = re.search(r"获得<@gd\.key>(.+?)</>", line("guide_text_season_tower_dungeon_4"))
+    return {"buff": line("ui_seasontowerdungeonentrypanel_specialmechanic") or TERMS["buff"],
+            "goal": rated[1].strip("「」") if rated else line("ui_seasontowerdungeonentrypanel_extratarget") or TERMS["goal"]}
+
+
 def build_endgame(load, text, maps: dict, table_dir: Path) -> dict:
     """战争回响（赛季塔）和影拓丰碑（高难系列）的关卡索引。"""
     dungeons, series = load("DungeonTable"), load("DungeonSeriesTable")
@@ -753,6 +852,7 @@ def build_endgame(load, text, maps: dict, table_dir: Path) -> dict:
     )
     spawner_cache: dict[str, list[dict]] = {}
     buff_cache: dict[str, dict] = {}
+    missing_buffs: set[str] = set()
     goals = extra_goals(load, text, table_dir)
 
     def base_name(stage_id: str) -> str:
@@ -768,6 +868,8 @@ def build_endgame(load, text, maps: dict, table_dir: Path) -> dict:
         if buff_id not in buff_cache:
             file = table_dir / "BuffData" / f"{buff_id}.json"
             buff_cache[buff_id] = json.loads(file.read_text("utf-8")) if file.is_file() else {}
+            if buff_id and not file.is_file():
+                missing_buffs.add(buff_id)
         return buff_effects(buff_cache[buff_id], blackboard, attr_ids, formulas)
 
     def template_of(enemy_id: str) -> str:
@@ -873,11 +975,12 @@ def build_endgame(load, text, maps: dict, table_dir: Path) -> dict:
     for group_id, group in tower_groups.items():
         stars = group.get("stars", {})
         first = stars.get("1", {}).get("gameId", group_id)
+        played = [stars[k]["gameId"] for k in sorted(stars) if stars[k].get("gameId")]
         tower[group_id] = {
             "id": group_id,
             "name": base_name(first),
             "mode": "战争回响",
-            "stages": [stage(stars[k]["gameId"], TOWER_DIFFICULTIES.get(k, k)) for k in sorted(stars) if stars[k].get("gameId")],
+            "stages": [stage(stage_id, difficulty_of(text(dungeons.get(stage_id, {}).get("dungeonName")))) for stage_id in played],
         }
 
     seasons = []
@@ -896,7 +999,11 @@ def build_endgame(load, text, maps: dict, table_dir: Path) -> dict:
             )
         seasons.append({"id": int(season_id), "name": text(season.get("name")), "weeks": weeks})
 
-    return {"tower": tower, "tower_seasons": seasons, "monument": build_monument(series, dungeons, text, stage)}
+    placed = [game for name in ORDER_TABLES for row in load(name).values() for game in row.get("gameList") or []]
+    order = {game["gameId"]: game["sortId"] for game in placed if game.get("gameId") and game.get("sortId") is not None}
+    monument = build_monument(series, dungeons, text, stage, order)
+    return {"tower": tower, "tower_seasons": seasons, "monument": monument, "missing_buffs": sorted(missing_buffs),
+            "terms": endgame_terms(load, text)}
 
 
 def _blackboard(rows: list | None) -> dict[str, float]:
@@ -1051,20 +1158,30 @@ def enemy_stats(row: dict, templates: dict, level: int, effects: list[tuple[list
     return stats
 
 
-LEADER_TYPE = 2  # 领袖敌人的 EnemyTemplateDisplayInfoTable.displayType（见 DisplayEnemyTypeTable）
+LEADER = "领袖敌人"
+LEADER_KIND = "2"  # 读不到分类表时，按这个编号认领袖敌人
 BOSS_CHALLENGE = "dungeon_bossrush"  # 危境遗影 / 延影 / 祸影 / 狂影：每档一个关卡，enemyLevels 给出该档的等级
 
 
-def build_leaders(load, text) -> list[dict]:
+def enemy_kinds(load, text) -> dict[str, str]:
+    """敌人的分类：EnemyTemplateDisplayInfoTable.displayType 的编号 -> 游戏里的叫法。"""
+    return {kind: text(row.get("name")) for kind, row in load("DisplayEnemyTypeTable").items()}
+
+
+def build_leaders(load, text, top_level: int) -> list[dict]:
     """所有领袖敌人，含特性，以及它在首领挑战各档等级下的默认属性。
 
     默认指敌人自身属性模板在该等级下的数值，与 AKEData 敌人页显示的一致；
     关卡额外加的（刷怪点 buff）归 /敌人 关卡名 管。这些敌人出生时带的 buff
     没有属性修正（1.6.3 核对过）。没有自己挑战的敌人
-    （是别的战斗的一个阶段或一部分）按 STAT_LEVEL 显示。
+    （是别的战斗的一个阶段或一部分）按玩家的等级上限显示。
     """
     displays, rows, templates = load("EnemyTemplateDisplayInfoTable"), load("EnemyTable"), load("EnemyAttributeTemplateTable")
     abilities, dungeons = load("EnemyAbilityDescTable"), load("DungeonTable")
+    leader_kind = next((kind for kind, name in enemy_kinds(load, text).items() if name == LEADER), LEADER_KIND)
+    # 「危境再现·罗丹」：前面是这种挑战的名字
+    challenges = {stage_id: text(row.get("name")).split("·")[0].strip() for row in load("DungeonSeriesTable").values()
+                  if row.get("gameCategory") == BOSS_CHALLENGE for stage_id in row.get("includeDungeonIds") or []}
     template_of = {enemy_id: row.get("templateId") or enemy_id for enemy_id, row in rows.items()}
     tiers: dict[str, list[tuple[str, dict, int]]] = {}
     for dungeon_id, dungeon in sorted(dungeons.items()):
@@ -1074,19 +1191,20 @@ def build_leaders(load, text) -> list[dict]:
             tiers.setdefault(template_of.get(enemy_id, enemy_id), []).append((dungeon_id, dungeon, int(level)))
     leaders = []
     for template, display in displays.items():
-        if display.get("displayType") != LEADER_TYPE:
+        if str(display.get("displayType")) != leader_kind:
             continue
         row = rows.get(template) or {"attrTemplateId": template}
         levels = [
             {"tier": text(d.get("dungeonLevelDesc")), "stage": text(d.get("dungeonName")), "level": level, **enemy_stats(row, templates, level)}
             for _, d, level in tiers.get(template, [])
-        ] or [{"tier": "", "stage": "", "level": STAT_LEVEL, **enemy_stats(row, templates, STAT_LEVEL)}]
+        ] or [{"tier": "", "stage": "", "level": top_level, **enemy_stats(row, templates, top_level)}]
         leaders.append({
             "id": template,
             "name": text(display.get("name")),
             "desc": text(display.get("description")),
             "traits": [t for a in display.get("abilityDescIds") or [] if (t := text((abilities.get(a) or {}).get("description")))],
             "challenge": bool(tiers.get(template)),
+            "challenge_name": next((name for stage_id, *_ in tiers.get(template, []) if (name := challenges.get(stage_id))), ""),
             "levels": levels,
         })
     return leaders
@@ -1096,27 +1214,10 @@ def enemy_icon_url(enemy_id: str) -> str:
     return f"{IMAGE_BASE}/monstericonbig/{enemy_id}.png"
 
 
-ACTIVITY_NAMES = "activity_names.json"  # 数据目录里手写的 {活动 id: 名字}
-
-
-def activity_names(folder: Path) -> dict[str, str]:
-    """手写的活动名（数据目录里的 ACTIVITY_NAMES）；没有文件或写坏了就是空的。
-
-    游戏数据有时先放出活动的时间（time_<活动 id>），活动表里的那一行和名字要到活动开放前后才补上；
-    这期间日历靠这里的名字把它列出来。
-    """
-    try:
-        raw = json.loads((folder / ACTIVITY_NAMES).read_text("utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(raw, dict):
-        return {}
-    return {str(key): value.strip() for key, value in raw.items() if isinstance(value, str) and value.strip()}
-
-
 def opens_at(row: dict) -> datetime | None:
     """build_calendar 的一个活动或卡池什么时候开放；没写、写法不对时是 None。
-    和新版本一起开的，表里写的都是换版那天 07:00（别的都不在这个钟点）：那时还在停服维护，正午才进得去。"""
+    和新版本一起开的，表里写的都是换版那天 07:00（别的都不在这个钟点）：那时还在停服维护，正午才进得去。
+    维护延长时，日历和开放通知再照公告改（plugins/game_calendar/services/merge.py）。"""
     try:
         start = datetime.strptime(row["open"], "%Y/%m/%d %H:%M:%S").replace(tzinfo=timezone(timedelta(hours=8)))
     except (KeyError, TypeError, ValueError):
@@ -1124,11 +1225,25 @@ def opens_at(row: dict) -> datetime | None:
     return start.replace(hour=12) if start.hour == 7 else start
 
 
-def build_calendar(load, text, named: dict[str, str] | None = None) -> dict:
-    """活动、卡池和通行证每周任务，以及它们的开始/结束时间（Asia/Shanghai）。
+def _activity_tag(ids: list[str], tags: dict, text: Callable[[Any], str]) -> str:
+    """同一活动也会标注“含试用干员”等说明，优先选活动类型。"""
+    fallback = ""
+    for tag in ids:
+        row = tags.get(tag) if isinstance(tag, str) and isinstance(tags, dict) else None
+        if not isinstance(row, dict):
+            continue
+        label = re.sub(r"<@[^>]*>|</>", "", text(row.get("name")) or "").strip()
+        short = label.removesuffix("活动").strip()
+        if not short or short == "限时":
+            continue
+        if label.endswith("活动"):
+            return short
+        fallback = fallback or short
+    return fallback
 
-    named：手写的活动名（activity_names），只用于活动表里还没有这一行、但时间表里已有 time_<活动 id> 的活动。
-    """
+
+def build_calendar(load: Callable[[str], dict], text: Callable[[Any], str]) -> dict:
+    """活动、卡池和通行证每周任务，以及它们的开始/结束时间（Asia/Shanghai）。"""
     ranges = load("TimeRangeTable")
     chars, items = load("CharacterTable"), load("ItemTable")  # 武器名在 ItemTable 里
 
@@ -1145,19 +1260,36 @@ def build_calendar(load, text, named: dict[str, str] | None = None) -> dict:
         except (TypeError, ValueError):
             return None
 
+    rows = load("ActivityTable")
+    # 游戏内活动日历上的各个阶段：time_<活动 id>_stage_<n>calendar。活动表里那一行有时晚几天才来，
+    # 所以有 time_<活动 id> 的也算认得；都对不上的是换了写法，由 changes.problems 提醒
+    stages: dict[str, list[str]] = {}
+    unread_stages = []
+    for time_id in ranges:
+        if time_id.endswith("calendar"):
+            found = re.fullmatch(r"time_(.+)_stage_\d+calendar", time_id)
+            if found and (found[1] in rows or f"time_{found[1]}" in ranges):
+                stages.setdefault(found[1], []).append(time_id)
+            else:
+                unread_stages.append(time_id)
+
     def calendar_close(activity_id: str) -> str:
-        """游戏内活动日历显示的结束时间：它的最后一个阶段（time_<id>_stage_<n>calendar）。危机合约的作战
-        随版本结束，之后只有它的商店（机密圣所）开到活动关闭。"""
-        pattern = re.compile(rf"time_{re.escape(activity_id)}_stage_\d+calendar")
-        closes = [span[1] for time_id in ranges if pattern.fullmatch(time_id) and (span := window(time_id)) and stamp(span[1])]
+        """游戏内活动日历显示的结束时间：它的最后一个阶段。危机合约的作战随版本结束，之后只有它的商店（机密圣所）开到活动关闭。"""
+        closes = [span[1] for time_id in stages.get(activity_id, []) if (span := window(time_id)) and stamp(span[1])]
         return max(closes, key=stamp, default="")
 
+    try:
+        tags = load("ActivityTagTable") or {}
+    except (KeyError, OSError, ValueError):
+        tags = {}
     activities = []
-    for activity_id, row in load("ActivityTable").items():
+    for activity_id, row in rows.items():
         span, name = window(row.get("timeId", "")), text(row.get("name"))
         if span and name:
             # tab / colour：游戏在活动页签上显示的横幅（sprites/activity/<tab>.png）及其强调色
             entry = {"id": activity_id, "name": name, "open": span[0], "close": span[1], "tab": row.get("tabImg") or "", "color": row.get("tabImgColor") or ""}
+            if tag := _activity_tag(row.get("tagIds") or [], tags, text):
+                entry["tag"] = tag
             staged = calendar_close(activity_id)
             if staged and stamp(span[1]) and stamp(staged) < stamp(span[1]):
                 entry.update(close=staged, shop_close=span[1])  # 日历结束之后剩下的只有兑换
@@ -1167,42 +1299,42 @@ def build_calendar(load, text, named: dict[str, str] | None = None) -> dict:
                 # 仍然没有结束时间，所以不会一直留在正在开放里
                 entry.update(name=f"{name}·新关卡", open=shown[0])
             activities.append(entry)
-    listed = {entry["id"] for entry in activities}
-    for activity_id, name in (named or {}).items():
-        span = window(f"time_{activity_id}")
-        if span and activity_id not in listed:  # 活动表里有了这一行就以它为准
-            activities.append({"id": activity_id, "name": name, "open": span[0], "close": span[1], "tab": "", "color": ""})
 
     pools = []
-    char_pools = load("GachaCharPoolTable")
+    char_pools, recommended = load("GachaCharPoolTable"), load("CharWpnRecommendTable")
+    reruns = {  # 专武 -> 复刻它主人的角色池
+        recommended[char_id]["weaponIds1"][0]: pool_id
+        for pool_id, row in char_pools.items() if CHAR_POOL_TYPES.get(row.get("type")) == "rerun"
+        for char_id in row.get("upCharIds") or [] if (recommended.get(char_id) or {}).get("weaponIds1")
+    }
     for kind, table, up_key, names in (("char", "GachaCharPoolTable", "upCharIds", chars), ("weapon", "GachaWeaponPoolTable", "upWeaponIds", items)):
         for pool_id, row in load(table).items():
-            suffix = re.search(r"(\d+_\d+_\d+)$", row.get("nameImage") or "")
             link = ""
-            if kind == "weapon" and pool_id.startswith("rerun_wpn_"):
-                # 细枝申领（rerun_wpn_tangtang）没有自己的时间：它跟着对应的角色复刻池（rerun_chr_tangtang，
-                # gachapool_titleicon_1_6_3 -> time_weaponbox_1_6_3）一起开放；官方卡池页也写了那个池
-                link = "rerun_chr_" + pool_id.removeprefix("rerun_wpn_")
-                suffix = re.search(r"(\d+_\d+_\d+)$", (char_pools.get(link) or {}).get("nameImage") or "")
-            rerun = f"time_rerun_{suffix.group(1)}" if suffix else ""
+            if kind == "weapon" and WEAPON_POOL_TYPES.get(row.get("type")) == "rerun":
+                # 细枝申领（rerun_wpn_tangtang）没有自己的时间：它跟着复刻同一位干员的角色池（rerun_chr_tangtang，
+                # GachaPoolNodeRerun_1_6_3 -> time_rerun_1_6_3）一起开放；官方卡池页也写了那个池
+                link = next((reruns[weapon] for weapon in row.get(up_key) or [] if weapon in reruns), "")
+            prefab = re.search(r"Node([A-Z][a-z]+)_(\d+_\d+_\d+)$", (char_pools[link] if link else row).get("uiPrefab") or "")
+            drawn = f"time_{prefab[1].lower()}_{prefab[2]}" if prefab else ""
             span = window(
                 f"time_{pool_id.replace('weponbox', 'weaponbox')}",
                 # 复刻武器池的 clientTopTimeId 只是它在申领页置顶的时间（上一个武器池结束后），
                 # 官方公告里它和角色复刻池同时开放
-                rerun if link else "",
+                drawn if link else "",
                 row.get("clientTopTimeId", ""),
-                rerun,
-                f"time_weaponbox_{suffix.group(1)}" if suffix and link else "",
+                drawn,
+                f"time_weaponbox_{prefab[2]}" if prefab and link else "",
             )
             # 常驻卡池（常驻、新手、常驻武器池）没有结束时间。限定武器池（有置顶时间的）"于 3 次特许寻访后结束"，
             # 后面的卡池排定之前也只有开放时间，close 为空，照样收录
             if not span or not (span[1] or kind == "weapon" and row.get("clientTopTimeId")):
                 continue
             up = [text(names.get(i, {}).get("name")) or i for i in row.get(up_key) or []]
-            pools.append({"id": pool_id, "kind": kind, "name": text(row.get("name")), "up": up, "open": span[0], "close": span[1], "link": link if link in char_pools else ""})
+            pools.append({"id": pool_id, "kind": kind, "name": text(row.get("name")), "up": up, "open": span[0], "close": span[1], "link": link})
 
+    versions = [{"open": span[0], "close": span[1]} for time_id in ranges if time_id.startswith("time_version_") and (span := window(time_id))]
     return {
-        "activities": activities, "pools": pools, "named": dict(named or {}),
+        "activities": activities, "pools": pools, "versions": versions, "unread_stages": unread_stages,
         "gifts": build_gacha_gifts(load, text),
     }
 
@@ -1313,39 +1445,110 @@ def essence_points(essence: dict, weapon_ids: list[str]) -> list[dict]:
     return sorted(rows, key=lambda row: sum(row["hits"]), reverse=True)
 
 
-def training_costs(load: Callable[[str], Any]) -> dict:
+def useful_abilities(own: list[str], abilities: list[str], attack: str, talents: list[str]) -> list[str]:
+    """哪几项能力给他加攻击力：主、副能力，和天赋说明里同一句话写着能加攻击力的，例如“每点智识和意志都会使攻击力额外+0.15%”。
+
+    表里没有专门的字段，只能读说明；新干员读出别的能力时 changes.problems 请人看一眼。
+    """
+    sentences = [said for desc in talents for said in re.split(r"[。；]|<br>", desc) if attack in said]
+    return [name for name in abilities if name in own or any(name in said for said in sentences)]
+
+
+def flawless_gems(look: Callable[[str], dict]) -> list[str]:
+    """喂得了的基质，也就是能蚀刻的：物品表里的基质，星级够 GemConst 写的那么高。"""
+    items, enough = look("ItemTable"), look("GemConst").get("enhanceCostGemRarity")
+    kind = (items.get(FLAWLESS_GEM) or {}).get("type")
+    if not enough or kind is None:
+        return []
+    return sorted(item for item, row in items.items() if row.get("type") == kind and row.get("rarity", 0) >= enough)
+
+
+def new_gems(look: Callable[[str], dict]) -> list[int]:
+    """比现在蚀刻要喂的还高的基质星级：能不能蚀刻、拿哪种去喂、折合多少理智，都要重新看一遍。"""
+    items, enough = look("ItemTable"), look("GemConst").get("enhanceCostGemRarity")
+    kind = (items.get(FLAWLESS_GEM) or {}).get("type")
+    if not enough or kind is None:
+        return []
+    return sorted({row["rarity"] for row in items.values() if row.get("type") == kind and row.get("rarity", 0) > enough})
+
+
+def unread_attributes(table_dir: Path, maps: dict) -> list[str]:
+    """敌人的数值里我不认识的：关卡里他们带的 buff 用到的属性和算法（buff_effects 跳过了），和 ENEMY_RESISTANCES 里没有的抗性。"""
+    said = "".join(file.read_text("utf-8") for file in sorted((table_dir / "BuffData").glob("*.json")))
+    formulas = {name for key, name in maps["MODIFIER_TYPE_MAP"].items() if int(key) in MODIFIER_KINDS}
+    listed = {str(attr) for attr, _ in ENEMY_RESISTANCES}
+    return sorted(
+        set(re.findall(r'"attributeType"\s*:\s*"(\w+)"', said)) - set(maps["ATTR_MAP_EN"].values())
+        | set(re.findall(r'"formulaItem"\s*:\s*"(\w+)"', said)) - formulas
+        | {name for (attr, kind), (name, form) in maps["shown"].items() if kind == FINAL and form == RESISTANCE_FORM and attr not in listed})
+
+
+def training_costs(load: Callable[[str], Any], text: Callable[[Any], str]) -> dict:
     """养成折合的理智（costs.py）。只有养成统计用：材料表换了写法就空着，不能因此拦下整份索引。"""
     try:
-        return build_costs(load)
+        costs = build_costs(cache(load))  # 商店的一千多件东西各查一次奖励表，每次都重读要一分钟
+        items = load("ItemTable") if costs["unpriced"] else {}
+        return costs | {"unpriced": [text((items.get(item) or {}).get("name")) or item for item in costs["unpriced"]]}
     except (OSError, LookupError, TypeError, ValueError, AttributeError) as e:
         logger.warning(f"Endfield wiki: training costs not built ({type(e).__name__}: {str(e)[:120]})")
         return {}
 
 
+def _pool_rule(row: dict, name: str) -> dict:
+    """卡池种类表的一行 -> 这种卡池的规则，字段和 EfPoolRule 一样。表里没有的不写，读的一方有默认值。"""
+    rises, steps, chance = row.get("star6RatePromotePullCount"), row.get("star6RatePromoteValue"), row.get("star6BaseRate")
+    rule = {
+        "name": name or None, "limit": row.get("softGuarantee"), "sure": row.get("hardGuarantee"),
+        "shared": row.get("shareSoftGuarantee"), "most": row.get("maxPullCount"),
+        "chance": None if chance is None else chance / RATE_WHOLE,
+        # 表里写的是从第几抽起概率开始加（66），规则里记的是在那之前垫了几抽（65）
+        "soft": None if rises is None else rises[0] - 1 if rises else 0,
+        "step": None if steps is None else steps[0] / RATE_WHOLE if steps else 0,
+    }
+    return {key: value for key, value in rule.items() if value is not None}
+
+
+def _quota_rewards(load) -> list[int]:
+    """角色池抽到一个四、五、六星各送多少武库配额；读不到时是空的。"""
+    const, rewards = load("CharGachaConst"), load("RewardTable")
+    bundles = [(rewards.get(const.get(f"weaponCoinRewardIdOfStar{star}")) or {}).get("itemBundles") or [{}] for star in (4, 5, 6)]
+    counts = [bundle[0].get("count") for bundle in bundles]
+    return counts if all(counts) else []
+
+
 def build_gacha_pools(load, text) -> dict:
     """卡池 id -> 卡池，字段和游戏卡池页的回答同名（按 EfGachaContentPool 读；不含横幅图：由 plugins/skland_ef_pools 补上）。
 
-    {"pool_gacha_type": "char" | "weapon", "pool_name", "pool_type", "up6_name", "all": [{"id", "name", "rarity"}]}
-    `all` 是该池能出的所有内容，取自内容表；up6_name 是 UP 干员或武器。
+    {"pool_gacha_type": "char" | "weapon", "pool_name", "pool_type", "up6_name", "up_ids", "rule", "all": [{"id", "name", "rarity"}]}
+    `all` 是该池能出的所有内容，取自内容表；up6_name 是第一个 UP 干员或武器，up_ids 是全部 UP 的编号。
     """
-    chars, items = load("CharacterTable"), load("ItemTable")
+    chars, items, earned = load("CharacterTable"), load("ItemTable"), _quota_rewards(load)
+    prices = {goods.get("weaponGachaPoolId"): goods.get("price") for goods in load("ShopGoodsTable").values()}
     pools = {}
     for kind, table, content, types, up_key, id_key, names in (
         ("char", "GachaCharPoolTable", "GachaCharPoolContentTable", CHAR_POOL_TYPES, "upCharIds", "charId", chars),
         ("weapon", "GachaWeaponPoolTable", "GachaWeaponPoolContentTable", WEAPON_POOL_TYPES, "upWeaponIds", "itemId", items),
     ):
-        contents = load(content)
+        contents, rules = load(content), load(table.replace("Pool", "PoolType"))
         for pool_id, row in load(table).items():
-            pool_type = types.get(row.get("type"))
             lineup = (contents.get(pool_id) or {}).get("list") or []
-            if pool_type is None or not lineup:
+            if not lineup:
                 continue
+            number = row.get("type")
+            type_row = rules.get(str(number)) or {}
+            rule = _pool_rule(type_row, text(type_row.get("name")))
+            if kind == "char" and earned:
+                rule["earned"] = earned
+            if prices.get(pool_id):
+                rule["cost"] = prices[pool_id]
             up = [text((names.get(i) or {}).get("name")) for i in row.get(up_key) or []]
             pools[pool_id] = {
                 "pool_gacha_type": kind,
                 "pool_name": text(row.get("name")) or pool_id,  # 新池偶尔还没有名字：先用 id，免得整张表解析失败
-                "pool_type": pool_type,
+                "pool_type": types.get(number, "" if number is None else str(number)),  # 空的：抽卡记录看编号开头认
                 "up6_name": next((name for name in up if name), ""),
+                "up_ids": row.get(up_key) or [],
+                "rule": rule,
                 "all": [{"id": m[id_key], "name": text((names.get(m[id_key]) or {}).get("name")), "rarity": m.get("starLevel", 0)} for m in lineup],
             }
     return pools
@@ -1392,13 +1595,14 @@ def build_gacha_gifts(load, text) -> dict:
     return result
 
 
-def _equip_value(value: float, modifier: int, flat: bool) -> str:
-    """修正类型（maps.MODIFIER_TYPE_MAP）：5 / 7 为加算，6 乘基础值，8 缩放受到的伤害（0.96 = 减少 4%）。"""
-    if modifier == 8:
-        return f"{_two_decimals((1 - value) * 100)}%"
-    if modifier == 6 or not flat:
-        return f"{_two_decimals(value * 100)}%"
-    return _two_decimals(value).removesuffix(".00")
+def _equip_value(value: float, form: str) -> str:
+    """照游戏的写法写出数值，只是小数和 AKEData 网站一样留两位。写法读不懂的空着：写错了看不出来。"""
+    expression, _, digits = form.strip("{}").partition(":")
+    try:
+        shown = _safe_eval(expression, {"value": value})
+    except (KeyError, ValueError, SyntaxError):
+        return ""
+    return f"{_two_decimals(shown * 100)}%" if "%" in digits else _two_decimals(shown).removesuffix(".00")
 
 
 def _two_decimals(value: float) -> str:
@@ -1406,21 +1610,21 @@ def _two_decimals(value: float) -> str:
     return str(Decimal(value).quantize(Decimal("0.01"), ROUND_HALF_UP))
 
 
+def _equip_attr(mod: dict, maps: dict) -> dict:
+    """装备上的一个词条：叫什么，没精锻和锻满时是多少。"""
+    composite, attr = mod.get("compositeAttr") or "", str(mod.get("attrType"))
+    name, form = maps["shown"].get((composite or attr, mod.get("modifierType")), ("", ""))
+    enhanced = mod.get("enhancedAttrValues") or []
+    return {
+        "name": name or maps["COMPOSITE_NAME_MAP"].get(composite) or maps["ATTR_MAP"].get(attr, ""),
+        "base": _equip_value(mod.get("attrValue", 0.0), form),
+        "max": _equip_value(enhanced[-1], form) if enhanced else "",
+    }
+
+
 def _equip_attrs(equip: dict, maps: dict) -> list[dict]:
     """一件装备的三个可精锻词条，按游戏内顺序（attrIndex 1..3）。"""
-    attrs = []
-    for mod in equip.get("displayAttrModifiers") or []:
-        composite = mod.get("compositeAttr") or ""
-        flat = mod.get("attrType") in EQUIP_FLAT_ATTRS or composite in ("Main", "Sub")
-        enhanced = mod.get("enhancedAttrValues") or []
-        attrs.append(
-            {
-                "name": maps["COMPOSITE_NAME_MAP"].get(composite) or maps["ATTR_MAP"].get(str(mod.get("attrType")), ""),
-                "base": _equip_value(mod.get("attrValue", 0.0), mod.get("modifierType"), flat),
-                "max": _equip_value(enhanced[-1], mod.get("modifierType"), flat) if enhanced else "",
-            }
-        )
-    return attrs
+    return [_equip_attr(mod, maps) for mod in equip.get("displayAttrModifiers") or []]
 
 
 def build_equip_items(load, text, maps) -> dict:
@@ -1440,7 +1644,8 @@ def build_equip_sets(load, text, maps) -> dict:
     equips, items, skills = load("EquipTable"), load("ItemTable"), load("SkillPatchTable")
     sets: dict[str, dict] = {}
     for set_id, row in load("EquipSuitTable").items():
-        rule = (row.get("list") or [{}])[0]
+        rules = row.get("list") or [{}]
+        rule = rules[0]
         name = text(rule.get("suitName"))
         bundle = skills.get(rule.get("skillID", ""), {}).get("SkillPatchDataBundle", [])
         if not name or not bundle:
@@ -1455,6 +1660,7 @@ def build_equip_sets(load, text, maps) -> dict:
             "id": set_id,
             "name": name,
             "count": rule.get("equipCnt", 3),
+            "effects": len(rules),  # 卡片只写第一段，游戏出了两段的由 changes.problems 报
             "effect": rich_to_html(fill_placeholders(text(rank.get("description")), values)),
             "rarity": pieces[0]["rarity"],
             "level": max(p["level"] for p in pieces),
@@ -1470,22 +1676,24 @@ def _equip_piece(equip_id: str, equips: dict, items: dict, text, maps: dict) -> 
     name = text(item.get("name"))
     if not equip or not name:
         return None
+    main = _equip_attr(equip.get("displayBaseAttrModifier") or {}, maps)
     return {
         "id": equip_id,
         "name": name,
-        "part": EQUIP_PARTS.get(equip.get("partType"), ""),
+        "kind": equip.get("partType", len(EQUIP_PARTS)),
+        "part": maps["words"].get(EQUIP_PARTS.get(equip.get("partType")), ""),
         "rarity": item.get("rarity", 0),
         "level": equip.get("minWearLv", 0),
         "icon": item.get("iconId") or equip_id,
-        "defense": _equip_value((equip.get("displayBaseAttrModifier") or {}).get("attrValue", 0), 5, True),
+        "main_attr": main["name"],  # 现在都是防御力
+        "defense": main["base"],
         "domain": maps["DOMAIN_MAP"].get(equip.get("domainId", ""), ""),
         "attrs": _equip_attrs(equip, maps),
     }
 
 
 def _sort_pieces(pieces: list[dict]) -> None:
-    order = list(EQUIP_PARTS.values())
-    pieces.sort(key=lambda p: (-p["rarity"], order.index(p["part"]) if p["part"] in order else 9, p["id"]))
+    pieces.sort(key=lambda p: (-p["rarity"], p["kind"], p["id"]))
 
 
 def build_loose_series(equips: dict, items: dict, text, maps: dict) -> dict:
@@ -1533,6 +1741,14 @@ def logistics_icon_url(icon_id: str) -> str:
 
 def term_icon_url(icon: str) -> str:
     return f"{IMAGE_BASE}/termicon/{icon}.png"
+
+
+def element_icon_url(icon_id: str) -> str:
+    return f"{IMAGE_BASE}/elementicon/{icon_id}.png"
+
+
+def profession_icon_url(icon_id: str) -> str:
+    return f"{IMAGE_BASE}/charprofessionicon/{icon_id}.png"
 
 
 def char_icon_url(char_id: str) -> str:

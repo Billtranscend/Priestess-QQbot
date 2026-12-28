@@ -7,12 +7,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from plugins.ark_tables import PROFESSION_NAMES, OperatorCatalog, OperatorCatalogEntry
-from plugins.skland.schemas.ark_card import ArkCard, Character, CharInfo, Equip, Equipment
+from plugins.ark_tables import (
+    BADGE, PROFESSION_NAMES, OperatorCatalog, OperatorCatalogEntry, gacha_table_data, module_type,
+)
+from plugins.skland.schemas.ark_card import ArkCard, Character, CharInfo, Equipment
 
 from .query import OperatorQuery, OperatorSort
-
-BADGE = "original"  # 干员证章：游戏里和模组列在一起，但不算模组
+from .training import Limits, limits
 
 
 @dataclass(slots=True)
@@ -20,6 +21,7 @@ class OperatorModule:
     type_icon: str
     level: int
     selected: bool
+    special: bool = False
 
 
 @dataclass(slots=True)
@@ -45,20 +47,35 @@ def _masteries(entry: OperatorCatalogEntry, character: Character) -> list[int]:
     return [owned.get(skill_id, 0) for skill_id in entry.skill_ids or owned]
 
 
+def module_types() -> tuple[tuple[str, bool], ...]:
+    """图鉴暂不可用时，仍能识别森空岛返回的已知特限型号。"""
+    return gacha_table_data.operator_catalog.module_types or (
+        ("X", False), ("Y", False), ("Δ", False), ("α", True), ("β", True),
+    )
+
+
 def _modules(
     entry: OperatorCatalogEntry, character: Character, equipment: dict[str, Equipment],
 ) -> list[OperatorModule]:
-    """按图鉴的先后；图鉴里没有这位干员的模组时，按森空岛给的。"""
+    """按图鉴的先后，尚未收录的模组按森空岛给的顺序排在后面。"""
     owned = {equip.id: equip for equip in character.equip}
-    listed: list[tuple[Equip | None, str]] = [(owned.get(module.id), module.type_icon) for module in entry.modules]
+    listed = {module.id: module for module in entry.modules}
     modules = []
-    for equip, type_icon in listed or [(equip, BADGE) for equip in character.equip]:
+    for key in listed | owned:
+        equip = owned.get(key)
+        module = listed.get(key)
+        type_icon = module.type_icon if module else BADGE
         if equip is None or equip.locked:
             continue
         if (info := equipment.get(equip.id)) and info.typeIcon:
             type_icon = info.typeIcon
         if type_icon and type_icon.casefold() != BADGE:
-            modules.append(OperatorModule(type_icon, equip.level, equip.id == character.defaultEquipId))
+            if module:
+                special = module.special
+            else:
+                letter = module_type(type_icon).rpartition("-")[2]
+                special = dict(module_types()).get(letter, False)
+            modules.append(OperatorModule(type_icon, equip.level, equip.id == character.defaultEquipId, special))
     return modules
 
 
@@ -66,7 +83,7 @@ def _newcomer(char_id: str, info: CharInfo) -> OperatorCatalogEntry:
     """图鉴还没收录的新干员，照森空岛给的写。"""
     return OperatorCatalogEntry(
         char_id=char_id, name=info.name, appellation="", profession=PROFESSION_NAMES.get(info.profession, ""),
-        rarity=info.rarity, sort_id=-1,
+        profession_id=info.profession, rarity=info.rarity, sort_id=-1,
     )
 
 
@@ -89,7 +106,11 @@ def _sorted(cards: list[OperatorCard], sort: OperatorSort) -> list[OperatorCard]
     if sort is OperatorSort.RELEASE:
         return cards
     owned = [card for card in cards if card.character]
-    owned.sort(key=_gained if sort is OperatorSort.ACQUIRED else _training, reverse=True)
+    if sort is OperatorSort.ACQUIRED:
+        owned.sort(key=_gained, reverse=True)
+    else:
+        caps = limits()
+        owned.sort(key=lambda card: _training(card, caps), reverse=True)
     return owned + [card for card in cards if card.character is None]
 
 
@@ -97,12 +118,12 @@ def _gained(card: OperatorCard) -> int:
     return card.character.gainTime
 
 
-def _training(card: OperatorCard) -> tuple[int, ...]:
+def _training(card: OperatorCard, caps: Limits) -> tuple[int, ...]:
     """先比精英化和等级，再比专精、模组、技能等级、信赖。"""
     character = card.character
     masteries = [skill.specializeLevel for skill in character.skills]
     modules = [module.level for module in card.modules]
     return (
-        character.evolvePhase, character.level, sum(masteries), sum(level >= 3 for level in masteries),
+        character.evolvePhase, character.level, sum(masteries), caps.mastered(character),
         max(modules, default=0), sum(modules), character.mainSkillLvl, character.favorPercent,
     )

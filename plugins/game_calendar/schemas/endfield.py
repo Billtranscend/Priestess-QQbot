@@ -62,6 +62,7 @@ class Event(BaseModel):
     end: Moment | None = None
     until_maintenance: bool = False  # 结束写的是"维护前"/"版本期间"：日期是按版本结束推算的
     up: list[str] = Field(default_factory=list)
+    kind: str = ""  # 标题里写着的类型：「漫野探奇」签到活动
 
     @property
     def pool(self) -> bool:
@@ -80,3 +81,4 @@ class Snapshot(BaseModel):
     failure: Failure | None = None  # 从什么时候起一直没刷新成功
     release: str | None = None  # 上一次用的版本说明 cid
     release_events: int = 0  # 它解析出的条数
+    checked: str | None = None  # 看过读得全不全的最后一篇版本说明 cid

@@ -18,7 +18,7 @@ from ..schemas.account import CRED, BindingApp
 from ..schemas.ark_card import ArkCard
 from ..schemas.ark_gacha import GachaCate, GachaResponse
 from ..schemas.ef_card import EndfieldCard
-from ..schemas.ef_gacha import EfCharGachaResponse, EfGachaContentResponse, EfWeaponGachaResponse, EndfieldPoolType
+from ..schemas.ef_gacha import EfCharGachaResponse, EfGachaContentResponse, EfWeaponGachaResponse
 from ..schemas.garrison import GarrisonData, GarrisonResources
 from ..schemas.rogue import RogueData
 from ..schemas.sign import ArkSignResponse, EndfieldSignResponse
@@ -163,19 +163,17 @@ class SklandAPI:
     @staticmethod
     @retried()
     async def get_ef_gacha_history(
-        pool_type: EndfieldPoolType, server_id: str, role_token: str, seq_id: str | None = None,
+        pool_type: str, server_id: str, role_token: str, seq_id: str | None = None,
     ) -> EfCharGachaResponse | EfWeaponGachaResponse:
-        """终末地抽卡记录的一页；seq_id 是上一页给的位置。"""
+        """终末地抽卡记录的一页。pool_type 是 RECORD_KINDS 里的写法，空的是武器池；seq_id 是上一页给的位置。"""
         failed = "获取终末地抽卡记录失败"
-        is_weapon = pool_type == EndfieldPoolType.WEAPON
         params = {"token": role_token, "server_id": server_id, "lang": "zh-cn"}
-        if not is_weapon:
-            params["pool_type"] = pool_type.value
+        if pool_type:
+            params["pool_type"] = pool_type
         if seq_id is not None:
             params["seq_id"] = seq_id
-        url = f"{EF_GACHA}/record/{'weapon' if is_weapon else 'char'}"
-        response = await exits.Requests().get(url, params=params)
-        return parsed(EfWeaponGachaResponse if is_weapon else EfCharGachaResponse, _data(response, failed), failed)
+        response = await exits.Requests().get(f"{EF_GACHA}/record/{'char' if pool_type else 'weapon'}", params=params)
+        return parsed(EfCharGachaResponse if pool_type else EfWeaponGachaResponse, _data(response, failed), failed)
 
     @staticmethod
     @retried()
