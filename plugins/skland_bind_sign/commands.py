@@ -10,7 +10,7 @@ import contextlib
 import time
 from typing import Literal
 
-from plugins import skland_roles
+from plugins import friend_welcome, skland_roles
 from plugins import skland_ark_gacha as ark_gacha
 from plugins import skland_auto_gacha as auto_gacha
 from plugins.command_words import alone
@@ -27,13 +27,14 @@ from plugins.skland.schemas.account import BANNED, DELETED, BindingAccountSnapsh
 from plugins.skland.services import login_check
 from plugins.skland.services.accounts import managing, nothing_usable, roles_card
 from plugins.skland.services.binding import Login, login_by_scan, rows_of, save_login, unbind
-from priestess import Asked, AsyncSession, Mention, Message, answer, ask, blocked, bot, command, finish, logger
+from priestess import Asked, AsyncSession, Mention, Message, answer, ask, blocked, bot, command, commands, finish, logger
 from priestess.database import get_session
 from priestess.qq.content import Content
+from priestess.qq.events import Befriended, Person
 from priestess.qq.outbox import NotSent
 
 from . import reports
-from .chat import Chat
+from .chat import Chat, asked_before
 from .followups import after_binding
 from .qrcode_card import fetch_user_avatar, render_qrcode_card
 
@@ -134,6 +135,18 @@ async def add(asked: Asked, owner_id: MemberId, session: AsyncSession) -> None:
     if not await get_accounts(owner_id, session):
         await finish(await not_bound(owner_id, BIND_FIRST), at_sender=True)
     await _bind(Chat(asked.message, owner_id, adding=True), session)
+
+
+def _go_on(befriended: Befriended) -> bool:
+    """在群里要绑定、被请来加好友的，加上了就接着办，当作他私聊又发了一次那条指令。"""
+    person = befriended.ticket.chat.id
+    if (line := asked_before(person)) is None:
+        return False
+    commands.dispatch(Message(befriended.ticket, Person(person), [line]))
+    return True
+
+
+friend_welcome.sent_here.append(_go_on)
 
 
 # ── 扫码 ───────────────────────────────────────────────────────

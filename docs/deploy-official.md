@@ -82,6 +82,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  priestess/  <-->  plugins/
    cd /opt/priestess-qqbot
    python3.12 -m venv .venv
    .venv/bin/pip install -r requirements.txt -c requirements.lock
+   sudo apt install -y libatomic1                    # Playwright 自己要用，精简版的 Ubuntu 里没有
    sudo .venv/bin/playwright install-deps chromium   # Chromium 需要的系统库
    PLAYWRIGHT_BROWSERS_PATH="$PWD/data/browsers" .venv/bin/playwright install --only-shell chromium   # 浏览器本身，不要加 sudo
    ```

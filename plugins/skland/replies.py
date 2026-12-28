@@ -144,11 +144,14 @@ async def check_user_character(
         why = OTHER_NO_ROLE.format(game) if role_index is None else OTHER_BY_NUMBER
         await answer(why, at_sender=True)
         return None
-    if role_index is not None:
-        why = NO_SUCH_ROLE
-    elif await get_user_characters(owner_id, app_code, session):
-        why = NO_DEFAULT.format(game, SWITCHES[app_code])
-    else:
+    roles = await get_user_characters(owner_id, app_code, session)
+    if role_index is not None and len(roles) == 1:  # 每款游戏各数各的：只有一个，写几号都是它（多半写的是账号的序号）
+        return roles[0].account, roles[0]
+    if not roles:
         why = NO_ROLE.format(game=game)
+    elif role_index is not None:
+        why = NO_SUCH_ROLE
+    else:
+        why = NO_DEFAULT.format(game, SWITCHES[app_code])
     await send_roles(owner_id, session, why)
     return None

@@ -338,7 +338,8 @@ class Outbox:
         """被拒了还有没有别的办法。"""
         if refusal.code == NO_UNPROMPTED:
             self.switch.set(to, False, "send")
-        if hung is not None and refusal.code in NOT_ANSWERABLE:
+        if hung is not None and (refusal.code in NOT_ANSWERABLE or hung.event and refusal.code in SEQ_USED):
+            # 事件的回复没有序号，平台说这个序号收到过，就是只让回复它一次
             if hung.chat == to:
                 hung.used = ANSWERS[to.kind]
             else:  # 只是不让拿群里的消息在私聊里回他，群里照样能回

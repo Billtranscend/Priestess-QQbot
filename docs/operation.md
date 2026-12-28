@@ -30,7 +30,7 @@ sudo systemctl start priestess
 自己改过仓库里的文件（比如 `help.html`）时，`git pull` 可能会停下来。先 `git stash` 收起改动，更新完再 `git stash pop` 放回来。
 
 `requirements.lock` 跟着线上机器人更新，安装时一直带着 `-c requirements.lock`，不要单独升级其中的包。
-锁定文件里 `playwright` 的版本变了的话，把浏览器再装一次，见 [部署](deploy-official.md#部署步骤) 第 3 步。
+锁定文件里 `playwright` 的版本变了的话，把系统库和浏览器再装一次，见 [部署](deploy-official.md#部署步骤) 第 3 步。
 
 `git pull` 不会改你复制到 `/etc/systemd/system/` 的那份服务文件。更新以后和 `deploy/priestess.service.example` 对一下，
 里面有、你那份没有的就抄过去，再运行 `sudo systemctl daemon-reload`。比如 `WatchdogSec=180`：机器人卡死 3 分钟，systemd 就把它重启。

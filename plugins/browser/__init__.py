@@ -21,11 +21,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
+from playwright._impl.out_of_process import PlaywrightClient
 from playwright.async_api import Browser, CDPSession
 from playwright.async_api import Error as PageError
-from playwright.async_api import Page, PlaywrightContextManager
+from playwright.async_api import Page, Playwright, PlaywrightContextManager
 from playwright.async_api import TimeoutError as PageTimeout
-from playwright.async_api import ViewportSize, async_playwright
+from playwright.async_api import ViewportSize
 
 from plugins.shared import find_browsers
 from priestess.app import on_start, on_stop
@@ -72,10 +73,18 @@ async def _within(seconds: float, task: asyncio.Task[Any]) -> bool:
 # ── 浏览器 ─────────────────────────────────────────────────────
 
 
+class _Playwright(PlaywrightContextManager):
+    """Playwright 自己的要等驱动应了第一声才记下它的进程，那之前卡住就停不掉它：这里一开始就记下。"""
+
+    async def __aenter__(self) -> Playwright:
+        self._client = PlaywrightClient()
+        return Playwright(await self._client._playwright)
+
+
 async def _launch() -> Chromium:
     global _current
     find_browsers()
-    playwright = async_playwright()
+    playwright = _Playwright()
 
     async def launch() -> Browser:
         return await (await playwright.start()).chromium.launch(timeout=LAUNCH_LIMIT * 1000)
@@ -97,7 +106,7 @@ async def _launch() -> Chromium:
 
 def _driver(playwright: PlaywrightContextManager) -> asyncio.subprocess.Process:
     """驱动的进程。Playwright 没有公开的办法看它还在不在，也没有办法结束它。"""
-    return playwright._connection._transport._proc
+    return playwright._client._transport._proc
 
 
 async def _stop_driver(playwright: PlaywrightContextManager) -> None:

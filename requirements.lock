@@ -16,12 +16,11 @@ loguru==0.7.3
 Mako==1.4.2
 MarkupSafe==3.0.3
 pillow==13.0.0
-playwright==1.62.0
+playwright==1.66.1
 psycopg-binary==3.3.8
 psycopg==3.3.8
 pydantic==2.13.4
 pydantic_core==2.46.4
-pyee==13.0.1
 pypinyin==0.55.0
 python-dotenv==1.2.2
 qrcode==8.2

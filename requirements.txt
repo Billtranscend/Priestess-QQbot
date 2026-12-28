@@ -6,7 +6,7 @@ httpx==0.28.1  # plugins/shared.py 按这一版换了它的私有函数。不要
 Jinja2==3.1.6
 loguru==0.7.3
 pillow==13.0.0
-playwright==1.62.0  # 换了版本要重装浏览器，命令见 docs/deploy-official.md 第 3 步。plugins/browser 用到它没公开的一处（驱动的进程），升级要重新核对
+playwright==1.66.1  # 换了版本要重装浏览器，命令见 docs/deploy-official.md 第 3 步。plugins/browser 用到它没公开的一处（驱动的进程），升级要重新核对
 psycopg[binary]==3.3.8  # 主库是 PostgreSQL 时要用
 pydantic==2.13.4
 pypinyin==0.55.0

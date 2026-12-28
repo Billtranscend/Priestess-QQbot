@@ -1,6 +1,6 @@
 """有人刚加机器人好友时的欢迎语、机器人被加进群时说的话，以及欢迎语里推荐的抽卡记录指令。
 
-加好友的人会收到一条消息：一行欢迎语，下面是 SUGGESTED 里可点击的推荐指令
+加好友的人会收到一条消息（别的插件请他来加好友的除外，见 sent_here）：一行欢迎语，下面是 SUGGESTED 里可点击的推荐指令
 （见 priestess/buttons.py 的 send_hints）。推荐指令点下去发送的就是显示的文字，而抽卡记录分成两个指令，
 每款游戏一个；所以这里单独给它一个指令 /抽卡记录，由它询问要看哪款游戏。
 
@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from plugins.command_words import glues, typed_mention
 from priestess import Asked, answer, command, finish, logger, on_event, send_buttons
 from priestess.buttons import send_hints
@@ -26,6 +28,7 @@ WELCOME = "欢迎使用！先发送 /skl绑定 扫码绑定森空岛账号，之
 GACHA_GAMES = [("明日方舟：终末地", "/zmd抽卡记录"), ("明日方舟", "/mrfz抽卡记录")]
 OF_OTHERS = "看群友的，发 /zmd抽卡记录 或者 /mrfz抽卡记录 再 @ 他"
 PUSHES = ["活动通知", "资料库更新通知"]  # 要群主打开主动发言才发得出来的
+sent_here: list[Callable[[Befriended], bool]] = []  # 别的插件请他来加好友的：由它接着说，返回 True，就不用欢迎语了
 own_pushes: list[str] = []  # 本机的插件可以换掉它：它还有哪些这样的推送
 # 两项设置用的是 QQ 显示给群主的名称。
 GROUP_WELCOME = (
@@ -41,8 +44,9 @@ GROUP_SUGGESTED = [("查看帮助", "/帮助"), ("绑定账号", "/skl绑定")]
 
 
 @on_event(Befriended)
-async def greet_newcomer(_: Befriended) -> None:
-    await send_hints(WELCOME, SUGGESTED)
+async def greet_newcomer(befriended: Befriended) -> None:
+    if not any(goes_on(befriended) for goes_on in sent_here):
+        await send_hints(WELCOME, SUGGESTED)
 
 
 @on_event(Invited)
