@@ -17,9 +17,9 @@ try:  # 同音匹配（"黎诺" -> 梨诺）；没有这个库查询照样能用
 except ImportError:  # pragma: no cover
     pinyin = None
 
-SIGNATURE_SUFFIXES = ("专武", "专属武器")
+SIGNATURE_SUFFIXES = ("专武", "专属武器", "推荐武器")
 SIGNATURE_NOTE = "{name}的专武"
-RECOMMENDED_NOTE = "（非专武，推荐武器）"
+RECOMMENDED_NOTE = "{name}的推荐武器"
 BUILD_SUFFIXES = ("推荐装备", "配装", "装备", "套装")  # "/庄方宜配装"：给出干员卡，配装统计就在上面
 SET_SUFFIXES = ("套装效果", "套效果", "套装", "装备", "套")  # "/长息套装"、"/险关装备"：去掉后缀按套装再找一次
 MIN_PREFIX = 2
@@ -105,7 +105,6 @@ class Resolver:
             for piece in equip_set["pieces"]:
                 self._add(piece["name"], ("equip_set", sid))
                 self.pieces.setdefault(normalize(piece["name"]), piece["name"])
-        self.alias_cfg = aliases.get("operators", {})
         self.weapon_by_name = name_to_wp
 
     def _add(self, key: str, target: tuple[str, str]) -> None:
@@ -175,13 +174,8 @@ class Resolver:
             if not found or found.kind != "operator":
                 return found if found and found.kind == "candidates" else None
             op = self.index["operators"][found.id]
-            cfg = self.alias_cfg.get(op["name"], {})
-            wid = op.get("signature_weapon")  # 专武来自 AKEData 的索引
-            if wid:
+            if wid := op.get("signature_weapon"):  # 专武来自 AKEData 的索引
                 return Result(kind="weapon", id=wid)
-            rec = self.weapon_by_name.get(cfg.get("recommended_weapon") or "")
-            if rec:
-                return Result(kind="weapon", id=rec, note=RECOMMENDED_NOTE)
             return Result(kind="no_signature", id=found.id)
         found = self._find(query, ("operator", "weapon", "equip_set"))
         if found is None:

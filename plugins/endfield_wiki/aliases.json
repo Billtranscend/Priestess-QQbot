@@ -1,5 +1,5 @@
 {
-  "_说明": "昵称表：operators 下每个干员的 aliases 是玩家常用外号；recommended_weapon 是没有专武时 /xx专武 返回的推荐武器（专武本身来自 AKEData）。weapons 下是武器简称。修改后无需重启，下次查询自动生效。",
+  "_说明": "昵称表：operators 下每个干员的 aliases 是玩家常用外号。weapons 下是武器简称。修改后无需重启，下次查询自动生效。",
   "operators": {
     "管理员": {
       "aliases": [
@@ -18,16 +18,14 @@
         "管理员A",
         "管理员B",
         "Penguinistrator"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "余烬": {
       "aliases": [
         "Ember",
         "阿兹瑞拉",
         "大运"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "洁尔佩塔": {
       "aliases": [
@@ -39,8 +37,7 @@
         "安洁莉娜",
         "杰哥",
         "信使小姐"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "黎风": {
       "aliases": [
@@ -50,8 +47,7 @@
         "黎小弟",
         "庄天风",
         "黎风大小姐"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "莱万汀": {
       "aliases": [
@@ -64,8 +60,7 @@
         "42奶奶",
         "史尔特尔",
         "奶奶"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "伊冯": {
       "aliases": [
@@ -73,8 +68,7 @@
         "Yvonne",
         "奶龙",
         "粉色奶龙"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "艾尔黛拉": {
       "aliases": [
@@ -83,8 +77,7 @@
         "Ardelia",
         "羊",
         "艾雅法拉"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "别礼": {
       "aliases": [
@@ -93,8 +86,7 @@
         "阿德尔海德",
         "贪吃鬼",
         "迷糊大王"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "汤汤": {
       "aliases": [
@@ -108,8 +100,7 @@
         "欠揍的小猫崽子",
         "姑奶奶",
         "小白虎"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "洛茜": {
       "aliases": [
@@ -119,8 +110,7 @@
         "Rossi",
         "狼妹",
         "洛茜娜"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "骏卫": {
       "aliases": [
@@ -131,8 +121,7 @@
         "老爷子",
         "鹰精",
         "赫拉格"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "庄方宜": {
       "aliases": [
@@ -150,8 +139,7 @@
         "庄大葱",
         "庄姐",
         "大葱"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "弭弗": {
       "aliases": [
@@ -163,8 +151,7 @@
         "红脸婆",
         "煞星",
         "弥弗姐"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "诀": {
       "aliases": [
@@ -178,16 +165,14 @@
         "决",
         "李老师",
         "lzy"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "卡缪": {
       "aliases": [
         "血魔小君",
         "Camille",
         "卡缪·亚尔诺"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "提弗洛斯": {
       "aliases": [
@@ -201,8 +186,7 @@
         "提丰妈妈",
         "799",
         "提小妹"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "梨诺": {
       "aliases": [
@@ -210,8 +194,7 @@
         "小偶像",
         "两角初华",
         "魔族佬偶像"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "佩丽卡": {
       "aliases": [
@@ -221,8 +204,7 @@
         "Perlica",
         "鹈鹕",
         "佩里卡"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "陈千语": {
       "aliases": [
@@ -239,15 +221,13 @@
         "陈干活",
         "迷糊小陈",
         "Dragon Dia"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "狼卫": {
       "aliases": [
         "Wulfgard",
         "卡特洛"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "弧光": {
       "aliases": [
@@ -255,8 +235,7 @@
         "弧光作战",
         "伊库特",
         "Ekut"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "赛希": {
       "aliases": [
@@ -266,8 +245,7 @@
         "赛西",
         "塞拉菲娜",
         "修女赛希"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "艾维文娜": {
       "aliases": [
@@ -277,16 +255,14 @@
         "电兔大人",
         "兰珀",
         "艾维纹娜"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "昼雪": {
       "aliases": [
         "Snowshine",
         "极光",
         "艾尔温"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "大潘": {
       "aliases": [
@@ -299,16 +275,14 @@
         "扫福瑞",
         "潘叔",
         "潘远"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "阿列什": {
       "aliases": [
         "钓鱼佬",
         "Alesh",
         "小浣熊"
-      ],
-      "recommended_weapon": "逐鳞3.0"
+      ]
     },
     "噗切娜": {
       "aliases": [
@@ -316,8 +290,7 @@
         "大菲林",
         "胖猫",
         "罗莎琳"
-      ],
-      "recommended_weapon": "点心时刻"
+      ]
     },
     "秋栗": {
       "aliases": [
@@ -326,22 +299,19 @@
         "斯波红叶",
         "红叶",
         "元气小狗"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "卡契尔": {
       "aliases": [
         "Catcher",
         "鲁伊"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "埃特拉": {
       "aliases": [
         "Estella",
         "埃特拉小猫"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "萤石": {
       "aliases": [
@@ -351,16 +321,14 @@
         "萤法师",
         "维若娜",
         "Sneg"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "安塔尔": {
       "aliases": [
         "12F",
         "太子爷",
         "Antal"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "祀": {
       "aliases": [
@@ -371,8 +339,7 @@
         "岁十三",
         "老十三",
         "十三妹"
-      ],
-      "recommended_weapon": null
+      ]
     },
     "明河": {
       "aliases": [
@@ -381,8 +348,7 @@
         "Minghe",
         "Argent Flow",
         "马头"
-      ],
-      "recommended_weapon": null
+      ]
     }
   },
   "weapons": {

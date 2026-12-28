@@ -2,7 +2,7 @@
 
 /zmd干员 名字       只查终末地，支持以下各类查询
 /<干员或昵称>       干员卡，例如 /提丰 /plk /小庄（/提丰配装 也行：卡上有配装统计）
-/<干员或昵称>专武   专武卡，例如 /提丰专武
+/<干员或昵称>专武   专武卡，例如 /提丰专武；没有专武的是推荐武器
 /<武器或简称>       武器卡，例如 /寒夜幽影 /寒夜
 /<套装或装备名>     装备套装卡，例如 /险关 /潮涌手甲
 /基质 武器或干员名   这把武器的基质去哪个重度能量淤积点刷，一次最多三把
@@ -29,7 +29,7 @@ from priestess.app import in_background, on_start, scheduler
 from priestess.paths import data_dir
 
 from . import changes, data, render
-from .lookup import MAX_NAME, Resolver, Result, normalize
+from .lookup import MAX_NAME, RECOMMENDED_NOTE, Resolver, Result, normalize
 
 DATA_DIR = data_dir("endfield_wiki")
 INDEX_FILE = DATA_DIR / "index.json"
@@ -54,8 +54,8 @@ ZMD_USAGE = "发 /zmd干员 名字 查终末地的资料，外号也行，比如
 ZMD_NOT_READY = "终末地的资料还没准备好，请稍后再试"
 ZMD_NOT_FOUND = "没找到叫「{name}」的终末地资料，换个名字或外号试试。"
 LOOKUP_CANDIDATES = "找到多个结果：{names}\n请输入更完整的名字"
-LOOKUP_NO_SIGNATURE = "{name} 没有专属武器"
-LOOKUP_RECOMMENDED = "，推荐武器：{names}"
+LOOKUP_NO_WEAPON = "{name}还没有推荐武器"
+ESSENCE_RECOMMENDED = "{name}的推荐武器：{names}。看基质请发 /基质 {first}"
 RENDER_FAILED = "资料图生成失败，请稍后再试"
 SYNC_FAILED = "同步失败：{}"
 
@@ -176,7 +176,14 @@ def _builds() -> tuple[dict, int]:
         from plugins.endfield_guide import builds
 
         return endfield_guide.build_store.stats(endfield_guide.echo_store.optout()), builds.MIN_SAMPLE
-    return {"operators": {}, "sets": {}}, 3
+    return {"operators": {}, "sets": {}, "weapons": {}}, 3
+
+
+def _recommended(index: dict, op: dict, stats: dict) -> list[str]:
+    """没有专武的干员推荐哪几把武器：群友给他装备最多的那一把；统计到的人还太少时，是游戏自己推荐的几把。"""
+    if wid := _resolver()[1].weapon_by_name.get(stats["weapons"].get(op["name"])):
+        return [wid]
+    return [w for w in op.get("recommended", []) if w in index["weapons"]]
 
 
 def _loose_usage(series: dict) -> dict | None:
@@ -197,13 +204,16 @@ async def _partners(operator_id: str) -> dict | None:
     return None
 
 
-def _lookup_message(index: dict, result: Result) -> str:
+async def _lookup_message(index: dict, result: Result) -> str:
+    """只用文字回答的：名字对上了好几个；写的是没有专武的干员（查基质只认专武，告诉他该查哪把）。"""
     if result.kind == "candidates":
         return LOOKUP_CANDIDATES.format(names="、".join(result.candidates))
     if result.kind == "no_signature":
         op = index["operators"][result.id]
-        rec = "、".join(index["weapons"][w]["name"] for w in op.get("recommended", []) if w in index["weapons"])
-        return LOOKUP_NO_SIGNATURE.format(name=op["name"]) + (LOOKUP_RECOMMENDED.format(names=rec) if rec else "")
+        names = [index["weapons"][w]["name"] for w in _recommended(index, op, (await asyncio.to_thread(_builds))[0])]
+        if not names:
+            return LOOKUP_NO_WEAPON.format(name=op["name"])
+        return ESSENCE_RECOMMENDED.format(name=op["name"], names="、".join(names), first=names[0])
     return ""
 
 
@@ -233,7 +243,11 @@ async def send_result(result: Result) -> None:
     index, _ = _resolver()
     version = index.get("version", "")
 
-    if message := _lookup_message(index, result):
+    if result.kind == "no_signature":
+        op = index["operators"][result.id]
+        if weapons := _recommended(index, op, (await asyncio.to_thread(_builds))[0]):
+            result = Result(kind="weapon", id=weapons[0], note=RECOMMENDED_NOTE.format(name=op["name"]))
+    if message := await _lookup_message(index, result):
         await answer(message)
         return
 
@@ -256,8 +270,10 @@ async def send_result(result: Result) -> None:
         else:
             op = index["operators"][result.id]
             icon = await _cached_image(data.char_icon_url(op["id"]), f"chr_{op['id']}.png")
-            sig = index["weapons"].get(op.get("signature_weapon") or "", {}).get("name", "")
             stats, min_sample = await asyncio.to_thread(_builds)
+            signature = op.get("signature_weapon")
+            weapon = next((index["weapons"][w]["name"] for w in ([signature] if signature else _recommended(index, op, stats))
+                           if w in index["weapons"]), "")
             builds = stats["operators"].get(op["name"])
             items = index.get("equip_items", {})
             listed = (builds.get("by_potential") if op.get("rarity") == 6 else builds.get("builds")) or [] if builds else []
@@ -273,7 +289,7 @@ async def send_result(result: Result) -> None:
             mates = sorted({cid for cid, _ in (team or {}).get("mates", [])} | {cid for ids, _ in (team or {}).get("teams", []) for cid in ids} - {op["id"]})
             mate_srcs = await asyncio.gather(*(_cached_image(data.char_icon_url(c), f"chr_{c}.png") for c in mates))
             names = {cid: o["name"] for cid, o in index["operators"].items()}
-            html = render.operator_html(op, icon, version, sig, builds, min_sample, pieces, dict(zip(ship, ship_srcs)),
+            html = render.operator_html(op, icon, version, weapon, builds, min_sample, pieces, dict(zip(ship, ship_srcs)),
                                         team, {c: {"src": s, "name": names.get(c, "")} for c, s in zip(mates, mate_srcs)},
                                         dict(zip(used, used_srcs)))
         image = await _draw(html)
@@ -321,7 +337,7 @@ async def essence(asked: Asked) -> None:
         result = resolver.weapon_for(name)
         if not result or (result.kind == "weapon" and result.id not in index["weapons"]):
             await finish(ESSENCE_NOT_FOUND.format(name=re.sub(r"\d{5,}", "<id>", name)))
-        if message := _lookup_message(index, result):
+        if message := await _lookup_message(index, result):
             await finish(message)
         if result.id not in index["essence"]["weapons"]:
             await finish(ESSENCE_NONE.format(name=index["weapons"][result.id]["name"]))

@@ -580,7 +580,7 @@ def _skill_form(form: dict) -> str:
 
 
 def operator_html(
-    op: dict, icon_src: str, version: str, signature_name: str, builds: dict | None = None, min_sample: int = 3, pieces: dict | None = None,
+    op: dict, icon_src: str, version: str, weapon: str, builds: dict | None = None, min_sample: int = 3, pieces: dict | None = None,
     logistics_icons: dict[str, str] | None = None, team: dict | None = None, mates: dict[str, dict] | None = None,
     skill_icons: dict[str, str] | None = None,
 ) -> str:
@@ -623,7 +623,7 @@ def operator_html(
           <div class="tile"><small>职业</small><b>{escape(op["profession"])}</b></div>
           <div class="tile"><small>武器类型</small><b>{escape(op["weapon_type"])}</b></div>
           <div class="tile"><small>主 / 副能力</small><b>{escape(op["main_attr"])} / {escape(op["sub_attr"])}</b></div>
-          <div class="tile wide"><small>专武</small><b>{escape(signature_name) or "无"}</b></div>
+          <div class="tile wide"><small>{"专武" if op.get("signature_weapon") else "推荐武器"}</small><b>{escape(weapon) or "无"}</b></div>
         </div>
       </div>
     </div>

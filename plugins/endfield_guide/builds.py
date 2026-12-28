@@ -28,12 +28,12 @@ SET_PIECES = 3  # 激活套装效果所需件数
 MIN_SAMPLE = 3  # 配装数少于这个就没有参考意义
 TOP_SETS = 3  # 每个干员列出的套装数，最常用的在前
 REFINE_SLOTS = 3  # 每件装备的词条数；每个词条精锻 0-3 次
-BUILD_SCHEMA = 6  # 2：每件装备的精锻等级，3–5：每个角色的持有名单，6：只留默认角色有哪些干员
+BUILD_SCHEMA = 7  # 2：每件装备的精锻等级，3–5：每个角色的持有名单，6：只留默认角色有哪些干员，7：拿着的武器
 POTENTIAL_GROUPS = (("0-3 潜", 0, 3), ("4 潜以上", 4, 5))  # （标签，最低潜能，最高潜能）
 
 
 def extract(detail: dict) -> dict[str, dict]:
-    """从名片的 `detail` 得到 干员名 -> {"pot", "equips": [每个部位为 [装备, 套装, [精锻等级 x3]] 或 None]}。"""
+    """从名片的 `detail` 得到 干员名 -> {"pot", "weapon": 武器名, "equips": [每个部位为 [装备, 套装, [精锻等级 x3]] 或 None]}。"""
     chars: dict[str, dict] = {}
     for char in detail.get("chars") or []:
         name, level = (char.get("charData") or {}).get("name"), int(char.get("level") or 0)
@@ -46,7 +46,8 @@ def extract(detail: dict) -> dict[str, dict]:
             refine = [int(enhance.get(str(index)) or 0) for index in range(1, REFINE_SLOTS + 1)]
             equips.append([data["name"], (data.get("suit") or {}).get("name") or "", refine] if data.get("name") else None)
         if any(equips):
-            chars[name] = {"pot": int(char.get("potentialLevel") or 0), "equips": equips}
+            weapon = ((char.get("weapon") or {}).get("weaponData") or {}).get("name") or ""
+            chars[name] = {"pot": int(char.get("potentialLevel") or 0), "weapon": weapon, "equips": equips}
     return chars
 
 
@@ -58,6 +59,17 @@ def owned(detail: dict) -> list[str]:
 def held(members: dict, exclude: set[int] = frozenset()) -> set[str]:
     """至少有一个人拥有的干员。"""
     return {name for owner, member in members.items() if owner not in exclude for name in member.get("owned") or []}
+
+
+def weapons(members: dict, exclude: set[int] = frozenset()) -> dict[str, str]:
+    """干员 -> 群友给他装备最多的武器；装着武器的不到 MIN_SAMPLE 人的不算。"""
+    carried: dict[str, Counter] = {}
+    for owner, member in members.items():
+        if owner not in exclude:
+            for name, build in (member.get("chars") or {}).items():
+                if weapon := build.get("weapon"):
+                    carried.setdefault(name, Counter())[weapon] += 1
+    return {name: counts.most_common(1)[0][0] for name, counts in carried.items() if counts.total() >= MIN_SAMPLE}
 
 
 def _set_block(rows: list[tuple], suit: str, out_of: int) -> dict:
@@ -82,7 +94,8 @@ def _set_block(rows: list[tuple], suit: str, out_of: int) -> dict:
 
 
 def aggregate(members: dict, exclude: set[int] = frozenset()) -> dict:
-    """对激活了套装效果的配装做统计：{"operators": {name: {n, builds, by_potential}}, "sets": {name: {n, operators}}}。
+    """对激活了套装效果的配装做统计：{"operators": {name: {n, builds, by_potential}}, "sets": {name: {n, operators}}}，
+    再加上 "weapons"（见 weapons()）。
 
     `builds`：该干员全部 `n` 份配装中最常用的 TOP_SETS 个套装，每个是一个 _set_block。
     `by_potential`：POTENTIAL_GROUPS 每组一项，{"group", "n": 该组配装数}，组内有配装时再加上
@@ -117,7 +130,7 @@ def aggregate(members: dict, exclude: set[int] = frozenset()) -> dict:
         name: {"n": sum(counter.values()), "operators": [(op, count, len(rows_of[op])) for op, count in counter.most_common(8)]}
         for name, counter in by_set.items()
     }
-    return {"operators": operators, "sets": sets}
+    return {"operators": operators, "sets": sets, "weapons": weapons(members, exclude)}
 
 
 def wearers(members: dict, names: set[str], exclude: set[int] = frozenset()) -> dict:
@@ -157,16 +170,19 @@ class BuildStore:
         return {"schema": BUILD_SCHEMA, "members": members}
 
     def save(self, members: dict) -> None:
-        members_file.prepare(self.data_file, self.snapshot(members)).replace(self.data_file)
+        self._write(self.snapshot(members))
+
+    def _write(self, data: dict) -> None:
+        members_file.prepare(self.data_file, data).replace(self.data_file)
 
     def forget(self, owners: set[int]) -> int:
         """删掉这些成员的配装（封禁）；返回删了几个。调用方持有 EchoStore.builds_lock。"""
         if not members_file.holds(self.data_file, owners):
             return 0
-        members = self.load().get("members") or {}
-        gone = [owner for owner in owners if members.pop(owner, None) is not None]
+        data = self.load()
+        gone = [owner for owner in owners if data["members"].pop(owner, None) is not None]
         if gone:
-            self.save(members)
+            self._write(data)  # 版本号照旧：其余的人没有重读过
         return len(gone)
 
     def wearers(self, names: set[str], exclude: set[int] = frozenset()) -> dict:

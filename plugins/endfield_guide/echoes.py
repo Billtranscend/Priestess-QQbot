@@ -190,15 +190,15 @@ class EchoStore:
                     raise
 
     async def _persist(
-        self, data: dict, *, builds: BuildStore | None = None, build_members: dict | None = None,
+        self, data: dict, *, builds: BuildStore | None = None, built: dict | None = None,
     ) -> None:
         """整份保存：快照交给写线程独占，两份文件之间不设取消点。"""
 
         def save() -> None:
             self._save(data)
-            if builds is not None and build_members is not None:
-                kept = {owner: member for owner, member in build_members.items() if owner in data["members"]}
-                self._save(builds.snapshot(kept), builds.data_file)
+            if builds is not None and built is not None:
+                kept = {owner: member for owner, member in built["members"].items() if owner in data["members"]}
+                self._save({**built, "members": kept}, builds.data_file)
 
         async with self._saving:
             task = asyncio.create_task(asyncio.to_thread(save))
@@ -347,7 +347,7 @@ class EchoStore:
                 await self._collect_into(data, stats, optout, builds, built, gated)
             finally:  # 失败后也要保存：已拉取的群友留新记录，其余的留旧记录
                 data["schema"] = ECHO_SCHEMA
-                await self._persist(data, builds=builds, build_members=built["members"])
+                await self._persist(data, builds=builds, built=built)
             return dict(stats)
 
     async def _collect_into(
@@ -406,6 +406,7 @@ class EchoStore:
                     async with get_session() as session:
                         owners = [owner for owner in await _with_accounts(session) if owner not in read]
             finished = True
+            built |= builds.snapshot(build_members)  # 中途停下的不算：留着旧的版本号，下一轮还是所有人都读
             if again:
                 await self._reread_cards(again, build_members, stats)
         except ExceptionGroup as failed:  # 调用方按异常类型记录原因：抛出里面的第一个异常，不抛 ExceptionGroup
