@@ -9,7 +9,7 @@ from plugins import ef_theme
 from . import data
 from .data import SKILL_LEVELS
 
-WIDTH = 1400
+WIDTH = 860  # 手机上铺满屏宽时正文约 8pt；再宽，小字就看不清了
 ESSENCE_NOTE = "挑战一次消耗 {stamina} 理智。"
 ESSENCE_KICKER = "Arknights: Endfield · Essence"
 ESSENCE_LABELS = ("基础属性", "附加属性", "技能")
@@ -24,159 +24,173 @@ ESSENCE_SEPARATE = "没有哪个点能同时刷这 {count} 把，下面按能刷
 ESSENCE_FOOT = "数据来源 AKEData · 基质<br>数据版本 {version}"
 
 CSS = """
-body { width: %dpx; padding: 26px; }
-.wrap { display: flex; gap: 16px; align-items: flex-start; }
-.side { width: 420px; flex: none; }
-.main { flex: 1; min-width: 0; }
-.mh { display: flex; align-items: baseline; gap: 12px; margin-top: 16px; padding: 4px 0 8px; border-bottom: 1px solid #4d4d4d; }
-.mh b { font-size: 30px; font-weight: 900; }
-.mh b:before { content: ""; display: inline-block; width: 8px; height: 24px; margin-right: 12px; vertical-align: -2px; background: #d9d9d9; }
+body { width: %dpx; padding: 20px; }
+.mh { display: flex; align-items: baseline; gap: 12px; margin-top: 16px; padding: 2px 0 6px; border-bottom: 1px solid #4d4d4d; }
+.mh b { font-size: 28px; font-weight: 900; }
+.mh b:before { content: ""; display: inline-block; width: 8px; height: 23px; margin-right: 12px; vertical-align: -2px; background: #d9d9d9; }
 .mh span { margin-left: auto; font-family: var(--ef-num); font-weight: 600; font-size: 15px; letter-spacing: 3px; color: var(--ef-sub); text-transform: uppercase; }
 .ef-head .code b.stars { color: var(--ef-yellow); font-family: var(--ef-cjk); font-size: 24px; letter-spacing: 3px; margin-top: 4px; }
 .ef-head .eng { font-family: var(--ef-num); font-weight: 500; letter-spacing: 1px; font-size: 20px; color: #b9b9b2; }
+.ef-sec { margin-top: 10px; }
+.ef-sec > h3 { padding: 6px 14px; }
+.ef-sec > h3 small { font-size: 16px; }
+.ef-tag { font-size: 15px; }
+.ef-tail .ln { font-size: 17px; }
+.ef-foot { font-size: 15px; }
 
-/* spec tiles */
-.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--ef-line-2); border-top: 1px solid var(--ef-line-2); }
-.tile { background: var(--ef-panel); padding: 9px 14px 10px; min-width: 0; }
+/* 最上面：图在左、短信息在右，干员的 Lv90 属性再放在它们右边 */
+.facts { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 10px; }
+.facts .ef-sec { display: flex; flex-direction: column; }
+.facts .tiles { flex: 1; }
+.id { display: flex; flex: 1; }
+.id .art { flex: none; width: 164px; margin: 12px; }
+.id .say { flex: 1; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--ef-line-2); }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--ef-line-2); }
+.tiles.four { grid-template-columns: repeat(4, 1fr); }
+.tile { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; background: var(--ef-panel); padding: 5px 14px; min-width: 0; }
 .tile.wide { grid-column: span 2; }
-.lgs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 18px; padding: 6px 16px 10px; }
-.lg .lh { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 2px solid var(--ef-edge); }
-.lg .lh img, .lg .lh .ph { width: 40px; height: 40px; flex: none; background: var(--ef-chip); }
-.lg .lh b { font-size: 20px; font-weight: 900; }
-.lg .lh .ef-tag { margin-left: auto; }
-.lr { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px dashed var(--ef-line-2); }
-.lr:last-child { border-bottom: 0; }
-.lr .px { flex: none; width: 30px; height: 30px; line-height: 30px; text-align: center; font-size: 18px; font-weight: 700; background: var(--ef-chip); color: var(--ef-yellow); }
-.lr .desc { font-size: 15px; line-height: 1.6; }
-.lr small { display: block; margin-top: 2px; font-size: 13px; color: var(--ef-sub); }
-.tile small { display: block; font-size: 13px; color: var(--ef-sub); }
-.tile b { display: block; font-size: 21px; margin-top: 2px; }
-.tile b.n { font-family: var(--ef-num); font-weight: 700; font-size: 28px; line-height: 1.1; letter-spacing: .5px; }
-.tile.hl b { display: inline-block; background: var(--ef-lit); padding: 0 8px; box-shadow: inset 0 2px 0 var(--ef-yellow); color: var(--ef-yellow); }
-.note { padding: 9px 14px; font-size: 15px; font-weight: 700; background: var(--ef-yellow); border-top: 1px solid var(--ef-edge); color: var(--ef-on); }
-.art { position: relative; display: flex; justify-content: center; align-items: center; min-height: 200px; margin: 14px;
-  background: var(--ef-panel-2); border: 1px solid var(--ef-line); }
+.tile small { font-size: 15px; color: var(--ef-sub); }
+.tile b { font-size: 21px; line-height: 31px; margin-top: 1px; }
+.tile b.n { font-family: var(--ef-num); font-weight: 700; font-size: 27px; letter-spacing: .5px; }
+.tile.hl b { line-height: 28px; margin: 3px 0 1px; background: var(--ef-lit); padding: 0 8px; box-shadow: inset 0 2px 0 var(--ef-yellow); color: var(--ef-yellow); }
+.note { padding: 7px 14px; font-size: 17px; font-weight: 700; background: var(--ef-yellow); border-top: 1px solid var(--ef-edge); color: var(--ef-on); }
+.art { position: relative; display: flex; justify-content: center; align-items: center; background: var(--ef-panel-2); border: 1px solid var(--ef-line); }
 .art:before, .art:after { content: ""; position: absolute; width: 14px; height: 14px; border: 0 solid var(--ef-edge); }
 .art:before { left: -1px; top: -1px; border-left-width: 3px; border-top-width: 3px; }
 .art:after { right: -1px; bottom: -1px; border-right-width: 3px; border-bottom-width: 3px; }
-.art img { display: block; max-width: 360px; max-height: 360px; }
-.deco { padding: 0 16px 14px; font-size: 15px; line-height: 1.75; color: var(--ef-sub); }
+.art img { display: block; width: 100%%; }
+.deco { padding: 10px 14px; font-size: 17px; line-height: 1.6; color: var(--ef-sub); }
 
 /* skill / talent panels */
 .ef-sec > h3 .ef-tag { font-weight: 400; }
-.body { padding: 12px 16px 14px; }
-.desc { font-size: 15px; line-height: 1.75; color: #d9dad5; }
-.up { font-family: var(--ef-num); font-weight: 700; font-size: 16px; margin: 0 1px; color: var(--ef-yellow); }
-.down { font-family: var(--ef-num); font-weight: 700; font-size: 17px; color: var(--ef-red); }
+.body { padding: 7px 14px 8px; }
+.desc { font-size: 17px; line-height: 1.55; color: #d9dad5; }
+.up { font-family: var(--ef-num); font-weight: 700; margin: 0 1px; color: var(--ef-yellow); }
+.down { font-family: var(--ef-num); font-weight: 700; color: var(--ef-red); }
 .key { font-weight: 700; color: var(--ef-yellow); }
 .info { color: var(--ef-faint); }
-.form { margin-top: 12px; padding: 8px 0 0 12px; border-left: 3px solid var(--ef-yellow); border-top: 1px solid var(--ef-line-2); }
+.form { margin-top: 10px; padding: 8px 0 0 12px; border-left: 3px solid var(--ef-yellow); border-top: 1px solid var(--ef-line-2); }
 .desc > .form:first-child { margin-top: 0; }
 .form-h { margin-bottom: 2px; }
-.form-h b { display: inline-block; padding: 0 8px; margin-right: 10px; background: var(--ef-chip); color: var(--ef-yellow); font-size: 14px; line-height: 1.7; }
-.form-h .when { font-size: 13px; color: var(--ef-sub); }
+.form-h b { display: inline-block; padding: 0 8px; margin-right: 10px; background: var(--ef-chip); color: var(--ef-yellow); font-size: 16px; }
+.form-h .when { font-size: 16px; color: var(--ef-sub); }
+table { width: 100%%; border-collapse: collapse; }
+td, th { border-top: 1px solid var(--ef-line-2); padding: 4px 14px; font-size: 17px; vertical-align: top; text-align: left; }
+tr:first-child td, tr:first-child th { border-top: 0; }
+th { width: 74px; padding-right: 0; line-height: 1.6; color: var(--ef-sub); font-weight: 700; white-space: nowrap; }
 table.vals { border-top: 1px solid var(--ef-line); table-layout: fixed; }
-table.vals th, table.vals td { padding: 5px 8px; font-size: 14px; line-height: 1.5; border-top: 1px solid var(--ef-line-2); }
-table.vals th { width: 36%%; padding-left: 16px; white-space: normal; font-weight: 400; color: #d9dad5; background: var(--ef-panel-2); }
-table.vals td { width: 16%%; text-align: center; font-family: var(--ef-num); font-weight: 600; font-size: 16px; color: var(--ef-ink); border-left: 1px solid var(--ef-line-2); }
+table.vals th, table.vals td { padding: 2px 8px; line-height: 24px; border-top: 1px solid var(--ef-line-2); }
+table.vals th { width: 40%%; padding-left: 14px; white-space: normal; font-weight: 400; color: #d9dad5; background: var(--ef-panel-2); }
+table.vals td { width: 15%%; text-align: center; font-family: var(--ef-num); font-weight: 600; color: var(--ef-ink); border-left: 1px solid var(--ef-line-2); }
 table.vals td.same { color: var(--ef-faint); font-weight: 400; }
 table.vals td:last-child { background: var(--ef-lit); color: var(--ef-yellow); font-weight: 700; }
-table.vals thead th { width: 16%%; background: var(--ef-chip); color: #fff; font-family: var(--ef-num); font-weight: 600; font-size: 15px; letter-spacing: 1px; text-align: center; border: 0; }
-table.vals thead th:first-child { width: 36%%; text-align: left; font-family: inherit; font-size: 13px; letter-spacing: 0; color: var(--ef-sub); }
+table.vals thead th { width: 15%%; background: var(--ef-chip); color: #fff; font-family: var(--ef-num); font-weight: 600; font-size: 16px; letter-spacing: 1px; text-align: center; border: 0; }
+table.vals thead th:first-child { width: 40%%; text-align: left; font-family: inherit; letter-spacing: 0; color: var(--ef-sub); }
 table.vals thead th:last-child { color: var(--ef-yellow); box-shadow: inset 0 3px 0 var(--ef-yellow); }
-table { width: 100%%; border-collapse: collapse; }
-td, th { border-top: 1px solid var(--ef-line-2); padding: 6px 16px; font-size: 15px; vertical-align: top; text-align: left; }
-tr:first-child td, tr:first-child th { border-top: 0; }
-th { width: 74px; padding-right: 0; line-height: 1.75; color: var(--ef-sub); font-weight: 700; white-space: nowrap; }
-th.lv { font-family: var(--ef-num); font-weight: 600; font-size: 16px; letter-spacing: 1px; color: var(--ef-ink); }
-th.pt { width: 86px; }
-th.pt span { display: inline-block; min-width: 22px; margin-left: 4px; text-align: center; font-family: var(--ef-num); font-weight: 700; font-size: 16px;
+/* 四级都一样的数值：紧跟在名字后面，靠右会正好落在上面 Lv9 那一列下面 */
+.flat { display: grid; grid-template-columns: 1fr 1fr; background: var(--ef-panel-2); }
+.flat div { display: flex; align-items: center; gap: 12px; padding: 2px 14px; font-size: 17px; line-height: 24px; color: #d9dad5; border-top: 1px solid var(--ef-line-2); }
+.flat div:nth-child(even) { border-left: 1px solid var(--ef-line-2); }
+.flat b { font-family: var(--ef-num); font-weight: 600; color: var(--ef-ink); }
+table.pots { margin: 4px 0; }
+th.pt { width: 88px; }
+th.pt span { display: inline-block; min-width: 24px; margin-left: 4px; text-align: center; font-family: var(--ef-num); font-weight: 700;
   background: var(--ef-chip); color: var(--ef-yellow); }
 td b { color: var(--ef-ink); }
+.lgs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 14px; padding: 4px 14px 6px; }
+.lg .lh { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 2px solid var(--ef-edge); }
+.lg .lh img, .lg .lh .ph { width: 38px; height: 38px; flex: none; background: var(--ef-chip); }
+.lg .lh b { font-size: 20px; font-weight: 900; }
+.lg .lh .ef-tag { margin-left: auto; }
+.lr { display: flex; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--ef-line-2); }
+.lr:last-child { border-bottom: 0; }
+.lr .px { flex: none; width: 30px; height: 30px; line-height: 30px; text-align: center; font-size: 18px; font-weight: 700; background: var(--ef-chip); color: var(--ef-yellow); }
+.lr .desc { font-size: 16px; line-height: 1.5; }
+.lr small { display: block; font-size: 15px; color: var(--ef-sub); }
+
+/* 武器：数值词条两栏，被动占满一行 */
+.wpn .id .art { width: 190px; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.stats .ef-sec:last-child:nth-child(odd) { grid-column: span 2; }
+table.lvs td { padding: 2px 8px 2px 6px; font-size: 16.2px; }  /* 再大一点，不少武器的「加。」两个字要另起一行，九级就多九行 */
+table.lvs tr:not(:last-child) br { display: none; }  /* 九级是同一段话，只有满级一句一行；前面八级接着写，不然图太长 */
+table.lvs th { width: 48px; padding: 2px 0 2px 14px; vertical-align: middle; font-family: var(--ef-num); font-weight: 600; color: var(--ef-ink); }
 table.lvs tr:last-child th, table.lvs tr:last-child td { background: var(--ef-panel-2); }
 
-/* weapon: the picture fills the left column down to the bottom, the passive levels packed */
-.wrap.wpn { align-items: stretch; }
-.wpn .side { display: flex; flex-direction: column; }
-.wpn .side > .ef-sec { flex: 1; display: flex; flex-direction: column; }
-.wpn .side .art { flex: 1; min-height: 320px; }
-.wpn .side .art img { width: 92%%; max-width: none; max-height: none; }
-.wpn .cols { display: flex; gap: 16px; align-items: flex-start; }
-.wpn .cols .stats { flex: none; width: 270px; }
-.wpn .cols .passive { flex: 1; min-width: 0; }
-.wpn .passive table.lvs td.desc { font-size: 14.5px; line-height: 1.5; padding-top: 7px; padding-bottom: 7px; }
-.wpn .passive table.lvs th.lv { vertical-align: middle; }
-
 /* 基质 */
-.essence .side { width: 340px; }
-.essence .art img { width: 90%%; }
+.essence table th { width: 96px; }
+.essence .id table { flex: 1; }
+.essence .id td, .essence .id th { vertical-align: middle; font-size: 19px; }
 .essence .spots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 2px 0 10px; }
-.essence .spot { display: flex; align-items: center; gap: 14px; padding: 8px 10px; background: var(--ef-panel-2); border: 1px solid var(--ef-line); }
-.essence .spot img, .essence .spot .ph { flex: none; width: 64px; height: 64px; object-fit: contain; border-bottom: 3px solid var(--ef-yellow); }
+.essence .spot { display: flex; align-items: center; gap: 12px; padding: 6px 10px; background: var(--ef-panel-2); border: 1px solid var(--ef-line); }
+.essence .spot img, .essence .spot .ph { flex: none; width: 56px; height: 56px; object-fit: contain; border-bottom: 3px solid var(--ef-yellow); }
 .essence .spot b { font-size: 20px; }
-.essence-cards { display: flex; gap: 16px; }
-.essence-cards .ef-sec { flex: 1; display: flex; gap: 12px; padding: 12px; align-items: center; }
-.essence-cards img, .essence-cards .ph { width: 90px; height: 90px; object-fit: contain; flex: none; }
-.essence-cards b { font-size: 22px; display: block; margin-bottom: 8px; }
-.essence-cards .ef-tag { margin: 2px 4px 2px 0; }
+.essence-cards { display: flex; gap: 14px; }
+.essence-cards .ef-sec { flex: 1; min-width: 0; display: flex; gap: 12px; padding: 12px; align-items: center; }
+.essence-cards img, .essence-cards .ph { width: 72px; height: 72px; object-fit: contain; flex: none; }
+.essence-cards b { font-size: 21px; display: block; margin-bottom: 6px; }
+.essence-cards .ef-tag { margin: 2px 4px 2px 0; white-space: nowrap; }
 table.gems { table-layout: fixed; }
 .gems th, .gems td { width: auto; text-align: center; padding: 6px 3px; vertical-align: middle;
-  border: 1px solid var(--ef-line); white-space: normal; font-size: 17px; color: var(--ef-ink); }
+  border: 1px solid var(--ef-line); white-space: normal; font-size: 18px; color: var(--ef-ink); }
 .gems thead tr:first-child th { background: var(--ef-chip); color: var(--ef-yellow); }
 .gems tbody th { padding: 8px 14px; text-align: left; background: var(--ef-panel-2); }
-.gems th small { float: right; font-size: 14px; font-weight: 400; color: var(--ef-sub); line-height: 30px; }
+.gems th small { float: right; font-size: 15px; font-weight: 400; color: var(--ef-sub); line-height: 29px; }
 .gems tr.hit > * { background: rgba(255,225,0,.13); }
 
 /* equipment sets and build statistics */
-.use { padding: 8px 16px 4px; }
-.use .row { display: flex; align-items: center; gap: 10px; padding: 4px 0; font-size: 16px; }
+.use { padding: 6px 14px 2px; }
+.use.two { columns: 2; column-gap: 30px; }
+.use .row { display: flex; align-items: center; gap: 10px; padding: 4px 0; font-size: 17px; break-inside: avoid; }
 .use .row b { flex: none; width: 116px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .use .bar { flex: 1; height: 16px; background: var(--ef-panel-2); border: 1px solid var(--ef-line); }
 .use .bar u { display: block; height: 100%%; background: var(--ef-yellow); border-right: 1px solid var(--ef-edge); }
-.use .row span { flex: none; width: 92px; text-align: right; font-family: var(--ef-num); font-weight: 700; font-size: 17px; }
-.use .row span i { font-style: normal; font-family: var(--ef-cjk); font-weight: 400; font-size: 13px; color: var(--ef-sub); margin-left: 3px; }
-.typ { margin: 0 16px; padding: 8px 0 4px; border-top: 2px solid var(--ef-line); font-size: 15px; }
-.mate .row b { display: flex; align-items: center; gap: 8px; width: 150px; }
-.mate .row b img, .mate .row b .ph, .lineup img, .lineup .ph { width: 34px; height: 34px; flex: none; object-fit: cover; background: var(--ef-well); border: 1px solid var(--ef-line); }
-.lineups { margin: 4px 16px 0; padding: 8px 0 2px; border-top: 2px solid var(--ef-line); }
-.lineups .tt { font-size: 14px; color: var(--ef-sub); margin-bottom: 4px; }
+.use .row span { flex: none; width: 112px; text-align: right; font-family: var(--ef-num); font-weight: 700; font-size: 18px; }
+.use .row span i, .typ .grp span i, .lineup span i { font-style: normal; font-family: var(--ef-cjk); font-weight: 400; font-size: 15px; color: var(--ef-sub); margin-left: 4px; }
+/* 组队：左边队友，右边完整阵容 */
+.team { display: grid; grid-template-columns: 1fr 1fr; }
+.mate:only-child { grid-column: span 2; columns: 2; column-gap: 30px; }
+.mate .row b { display: flex; align-items: center; gap: 8px; width: 132px; }
+.mate .row b img, .mate .row b .ph { width: 36px; height: 36px; flex: none; object-fit: cover; background: var(--ef-well); border: 1px solid var(--ef-line); }
+.lineups { padding: 8px 14px 2px; border-left: 1px solid var(--ef-line-2); }
+.lineups .tt { font-size: 16px; color: var(--ef-sub); }
 .lineup { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-top: 1px dashed var(--ef-line-2); }
-.lineup:first-of-type { border-top: 0; }
-.lineup img, .lineup .ph { width: 52px; height: 52px; border-bottom: 3px solid var(--ef-yellow); }
+.tt + .lineup { border-top: 0; }
+.lineup img, .lineup .ph { width: 58px; height: 58px; flex: none; object-fit: cover; background: var(--ef-well); border: 1px solid var(--ef-line); border-bottom: 3px solid var(--ef-yellow); }
 .lineup img.self { border-bottom-color: var(--ef-edge); }
 .lineup span { margin-left: auto; font-family: var(--ef-num); font-weight: 700; font-size: 18px; }
-.lineup span i { font-style: normal; font-family: var(--ef-cjk); font-weight: 400; font-size: 13px; color: var(--ef-sub); margin-left: 3px; }
+/* 一套配装：上面一行是谁在用，下面四件两件一行 */
+.typ { margin: 0 14px; padding: 8px 0 4px; border-top: 2px solid var(--ef-line); font-size: 17px; }
 h3 + .typ { border-top: 0; }
-.typ .use { padding: 0; }
+.build { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; align-items: center; }
+.build .use { padding: 0; }
+.build .use:first-child, .build .lo { grid-column: span 2; }
 .typ .grp { display: flex; align-items: baseline; gap: 8px; padding: 2px 0 6px; }
 .typ .grp b { font-size: 18px; font-weight: 900; padding: 0 6px; background: var(--ef-chip); color: #f4f4f0; }
-.typ .grp span { margin-left: auto; font-family: var(--ef-num); font-weight: 700; font-size: 17px; }
-.typ .grp span i { font-style: normal; font-family: var(--ef-cjk); font-weight: 400; font-size: 13px; color: var(--ef-sub); margin-left: 3px; }
-.typ .few { padding: 2px 0 8px; font-size: 15px; color: var(--ef-sub); }
-.typ .lo { padding: 4px 0 2px; font-size: 14px; color: var(--ef-sub); }
-.typ .lo b { font-family: var(--ef-num); font-size: 17px; color: var(--ef-ink); }
-.typ .use .row b { font-size: 17px; }
-.typ .pc { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-top: 1px dashed var(--ef-line-2); }
-.typ .pc:first-of-type { border-top: 0; }
-.typ .pc img, .typ .pc .ph { flex: none; width: 56px; height: 56px; object-fit: contain; background: var(--ef-well); border: 1px solid var(--ef-line); border-bottom: 3px solid var(--ef-yellow); }
+.typ .grp span { font-family: var(--ef-num); font-weight: 700; font-size: 18px; }
+.typ .few { padding: 2px 0 8px; font-size: 16px; color: var(--ef-sub); }
+.typ .lo { padding: 2px 0; font-size: 16px; color: var(--ef-sub); }
+.typ .lo b { font-family: var(--ef-num); font-size: 18px; color: var(--ef-ink); }
+.typ .pc { display: flex; gap: 10px; align-items: center; align-self: stretch; padding: 5px 0; border-top: 1px dashed var(--ef-line-2); }
+.typ .pc img, .typ .pc .ph { flex: none; width: 52px; height: 52px; object-fit: contain; background: var(--ef-well); border: 1px solid var(--ef-line); border-bottom: 3px solid var(--ef-yellow); }
 .typ .pc > div { flex: 1; min-width: 0; }
-.typ .pc b { font-size: 17px; }
-.typ .pc small { margin-left: 8px; font-size: 13px; color: var(--ef-sub); }
-.typ .rf { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 5px; }
-.typ .rf span { font-size: 13px; line-height: 20px; padding: 0 6px; border: 1px solid var(--ef-line); background: var(--ef-panel); white-space: nowrap; }
-.typ .rf span em { font-style: normal; font-family: var(--ef-num); font-weight: 700; font-size: 16px; margin-left: 5px; }
+.typ .pc b { font-size: 18px; }
+.typ .pc small { margin-left: 8px; font-size: 15px; color: var(--ef-sub); }
+.typ .rf { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.typ .rf span { font-size: 15px; line-height: 23px; padding: 0 4px; border: 1px solid var(--ef-line); background: var(--ef-panel); white-space: nowrap; }
+.typ .rf span em { font-style: normal; font-family: var(--ef-num); font-weight: 700; font-size: 16px; margin-left: 4px; }
 .typ .rf span.hot { background: var(--ef-lit); border-color: var(--ef-lit); box-shadow: inset 0 2px 0 var(--ef-yellow); font-weight: 700; color: var(--ef-yellow); }
-.hint { padding: 8px 16px 12px; font-size: 13px; line-height: 1.6; color: var(--ef-sub); }
-table.eq td { padding: 8px 12px; vertical-align: middle; }
-table.eq td.ic { width: 64px; padding-right: 0; }
-table.eq td.ic img { display: block; width: 60px; height: 60px; object-fit: contain; background: var(--ef-well); border: 1px solid var(--ef-line); border-bottom: 3px solid var(--ef-yellow); }
-table.eq td.nm { width: 250px; }
+.hint { padding: 6px 14px 10px; font-size: 15px; line-height: 1.6; color: var(--ef-sub); }
+table.eq td { padding: 3px 10px; vertical-align: middle; }
+table.eq td.ic { width: 60px; padding-right: 0; }
+table.eq td.ic img { display: block; width: 50px; height: 50px; object-fit: contain; background: var(--ef-well); border: 1px solid var(--ef-line); border-bottom: 3px solid var(--ef-yellow); }
+table.eq td.nm { width: 232px; }
 table.eq td.nm b { display: block; font-size: 18px; }
-table.eq td.nm small { font-size: 13px; color: var(--ef-sub); }
+table.eq td.nm small { font-size: 15px; color: var(--ef-sub); white-space: nowrap; }
 table.eq tr.hit td { background: rgba(255,225,0,.13); }
-table.eq .at { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 15px; }
+table.eq .at { display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 17px; }
 table.eq .at span { white-space: nowrap; }
-table.eq .at em { font-style: normal; font-family: var(--ef-num); font-weight: 700; font-size: 17px; margin-left: 5px; }
+table.eq .at em { font-style: normal; font-family: var(--ef-num); font-weight: 700; font-size: 18px; margin-left: 5px; }
 table.eq .at i { font-style: normal; color: var(--ef-faint); margin: 0 3px; }
 """ % WIDTH
 
@@ -254,7 +268,7 @@ def essence_weapon_html(
         for label, tid in zip(ESSENCE_LABELS, wanted)
     )
     caption = f'<div class="note">{escape(note)}</div>' if note else ""
-    side = _sec(ESSENCE_TERMS, f'{caption}{_img(icon_src)}<table>{stats}</table>')
+    needed = _sec(ESSENCE_TERMS, f'{caption}<div class="id">{_img(icon_src)}<table>{stats}</table></div>')
     hits = [row for row in rows if row["hits"][0]]
     groups: dict[str, list[str]] = {}
     for row in hits:
@@ -266,9 +280,8 @@ def essence_weapon_html(
     )
     costs = {row["point"]["stamina"] for row in hits}
     hint = f'<div class="hint">{ESSENCE_NOTE.format(stamina=costs.pop())}</div>' if len(costs) == 1 else ""
-    main = _sec(ESSENCE_POINTS.format(count=len(hits)), locations + hint)
-    body = f'<div class="wrap essence"><div class="side">{side}</div><div class="main">{main}</div></div>'
-    return _page(head, body, _essence_foot(version))
+    points = _sec(ESSENCE_POINTS.format(count=len(hits)), locations + hint)
+    return _page(head, f'<div class="essence">{needed}{points}</div>', _essence_foot(version))
 
 
 def _point_heading(point: dict) -> str:
@@ -332,29 +345,25 @@ def weapon_html(weapon: dict, icon_src: str, version: str, note: str = "") -> st
         _stars(weapon["rarity"]),
     )
     body = f"""
-<div class="wrap wpn">
-  <div class="side">
-    <div class="ef-sec">
-      <h3>武器信息</h3>
+<div class="ef-sec wpn">
+  <h3>武器信息</h3>
+  <div class="id">
+    {_img(icon_src)}
+    <div class="say">
       <div class="tiles">
         <div class="tile"><small>类型</small><b>{escape(weapon["type"])}</b></div>
         <div class="tile{" hl" if weapon["owner"] else ""}"><small>专属干员</small><b>{owner}</b></div>
         <div class="tile"><small>满级攻击（Lv{weapon["max_lv"]}）</small><b class="n">{weapon["max_atk"]}</b></div>
-        <div class="tile"><small>稀有度</small><b><span class="ef-num" style="font-weight:700;font-size:28px">{weapon["rarity"]}</span> 星</b></div>
+        <div class="tile"><small>稀有度</small><b><span class="ef-num" style="font-weight:700;font-size:27px">{weapon["rarity"]}</span> 星</b></div>
       </div>
       {f'<div class="note">{escape(note)}</div>' if note else ""}
-      {_img(icon_src)}
-      <div class="deco"{' style="padding-top:14px"' if not icon_src else ""}>{escape(weapon["deco"])}</div>
+      <div class="deco">{escape(weapon["deco"])}</div>
     </div>
   </div>
-  <div class="main">
-    <div class="mh"><b>武器数据详表</b><span>Weapon Data</span></div>
-    <div class="cols">
-      <div class="stats">{stat_boxes}</div>
-      <div class="passive">{passive_box}</div>
-    </div>
-  </div>
-</div>"""
+</div>
+<div class="mh"><b>武器数据详表</b><span>Weapon Data</span></div>
+<div class="stats">{stat_boxes}</div>
+{passive_box}"""
     foot = ef_theme.foot(f'数据来源 AKEData · 武器/{escape(weapon["name"])}<br>数据版本 {escape(version)}')
     return _page(head, body, foot)
 
@@ -411,7 +420,7 @@ def _builds_box(builds: dict | None, min_sample: int, pieces: dict[str, dict], b
     for rank, build in enumerate(blocks_of):
         head = f'<div class="grp"><b>{escape(build["group"])}</b><span>{build["n"]}<i>人</i></span></div>' if by_potential else ""
         if by_potential and (build["n"] < min_sample or not build.get("set")):
-            blocks += f'<div class="typ">{head}<div class="few">不足 {min_sample} 人，暂无统计</div></div>'
+            blocks += f'<div class="typ build">{head}<div class="few">不足 {min_sample} 人，暂无统计</div></div>'
             continue
         share = _usage_rows([(build["set"], build["set_count"], build["n"])])
         detail = ""
@@ -419,7 +428,7 @@ def _builds_box(builds: dict | None, min_sample: int, pieces: dict[str, dict], b
             rows, chips = _piece_rows(build, pieces)
             refined = refined or chips
             detail = f'<div class="lo">这套完整配装 <b>{build["count"]}</b> 人在穿</div>{rows}'
-        blocks += f'<div class="typ">{head}<div class="use">{share}</div>{detail}</div>'
+        blocks += f'<div class="typ build">{head}<div class="use">{share}</div>{detail}</div>'
     refine_hint = "词条后的数字是这样穿的用户对该词条的平均精锻次数（满 3 次），黄字是这件装备上用户精锻最多的词条。" if refined else ""
     how = ("按干员潜能分两组，每组是用得最多的套装，以及该套装下最多用户穿的完整配装（4 件一起算）。" if by_potential
            else "每个套装下面是穿这套的用户里最多人穿的完整配装（4 件一起算）。")
@@ -451,8 +460,8 @@ def _partners_box(team: dict | None, mates: dict[str, dict], self_id: str, self_
         f'<div class="lineup">{"".join(face(c, "self" if c == self_id else "") for c in sorted(ids, key=lambda c: c != self_id))}<span>{count}<i>人</i></span></div>'
         for ids, count in team["teams"] if count >= 2
     )
-    body = f'<div class="use mate">{rows}</div>' + (f'<div class="lineups"><div class="tt">常见完整阵容</div>{lineups}</div>' if lineups else "")
-    body += '<div class="hint">统计自已绑定用户的战争回响、影拓丰碑通关阵容，百分比为带过这名干员的用户中与该干员同队过的比例；每人每种组合只计一次，每天更新。</div>'
+    lineups = f'<div class="lineups"><div class="tt">常见完整阵容</div>{lineups}</div>' if lineups else ""
+    body = f'<div class="team"><div class="use mate">{rows}</div>{lineups}</div><div class="hint">统计自已绑定用户的战争回响、影拓丰碑通关阵容，百分比为带过这名干员的用户中与该干员同队过的比例；每人每种组合只计一次，每天更新。</div>'
     return _sec(TEAM_TITLE, body, f'{team["n"]} 人带过')
 
 
@@ -479,7 +488,7 @@ def equip_set_html(equip_set: dict, icons: dict[str, str], version: str, usage: 
     if usage and usage["n"] >= min_sample:
         share = ("百分比为该干员（Lv70 以上）的用户中至少穿了这个系列一件的比例" if loose else "百分比为该干员已成套的用户中使用本套装的比例")
         use_body = (
-            f'<div class="use">{_usage_rows(usage["operators"])}</div>'
+            f'<div class="use two">{_usage_rows(usage["operators"])}</div>'
             f'<div class="hint">{share}；统计自已绑定用户 Lv70 以上的干员，每天更新。</div>'
         )
         use_box = _sec(WEARERS_TITLE, use_body, f'{usage["n"]} 人在穿' if loose else f'{usage["n"]} 套')
@@ -493,7 +502,7 @@ def equip_set_html(equip_set: dict, icons: dict[str, str], version: str, usage: 
     )
     count_tile = (
         '<div class="tile"><small>套装效果</small><b>无</b></div>' if loose
-        else f'<div class="tile"><small>生效件数</small><b><span class="ef-num" style="font-weight:700;font-size:28px">{equip_set["count"]}</span> 件</b></div>'
+        else f'<div class="tile"><small>生效件数</small><b><span class="ef-num" style="font-weight:700;font-size:27px">{equip_set["count"]}</span> 件</b></div>'
     )
     effect_box = (
         _sec("套装效果", '<div class="body desc">散件不属于任何套装，没有套装效果。</div>') if loose
@@ -501,35 +510,33 @@ def equip_set_html(equip_set: dict, icons: dict[str, str], version: str, usage: 
     )
     wear_note = "每个干员可穿 1 护甲、1 护手、2 配件。" if loose else f'每个干员可穿 1 护甲、1 护手、2 配件，任意 {equip_set["count"]} 件同套装即生效。'
     body = f"""
-<div class="wrap">
-  <div class="side">
-    <div class="ef-sec">
-      <h3>{"系列信息" if loose else "套装信息"}</h3>
-      <div class="tiles">
-        <div class="tile"><small>产地</small><b>{escape(equip_set["domain"]) or "—"}</b></div>
-        <div class="tile"><small>穿戴等级</small><b class="n">Lv{equip_set["level"]}</b></div>
-        {count_tile}
-        <div class="tile"><small>可选装备</small><b><span class="ef-num" style="font-weight:700;font-size:28px">{len(equip_set["pieces"])}</span> 件</b></div>
-      </div>
-      {f'<div class="note">查询的装备：{escape(asked)}</div>' if asked else ""}
-    </div>
-    {effect_box}
-    {use_box}
+<div class="ef-sec">
+  <h3>{"系列信息" if loose else "套装信息"}</h3>
+  <div class="tiles four">
+    <div class="tile"><small>产地</small><b>{escape(equip_set["domain"]) or "—"}</b></div>
+    <div class="tile"><small>穿戴等级</small><b class="n">Lv{equip_set["level"]}</b></div>
+    {count_tile}
+    <div class="tile"><small>可选装备</small><b><span class="ef-num" style="font-weight:700;font-size:27px">{len(equip_set["pieces"])}</span> 件</b></div>
   </div>
-  <div class="main">
-    <div class="mh"><b>装备列表</b><span>Equipment</span></div>
-    {tables}
-    <div class="hint" style="padding-left:0">属性为 未精锻 → 精锻满级 的数值；{wear_note}</div>
-  </div>
-</div>"""
+  {f'<div class="note">查询的装备：{escape(asked)}</div>' if asked else ""}
+</div>
+{effect_box}
+{use_box}
+<div class="mh"><b>装备列表</b><span>Equipment</span></div>
+{tables}
+<div class="hint" style="padding-left:0">属性为 未精锻 → 精锻满级 的数值；{wear_note}</div>"""
     foot = ef_theme.foot(f'数据来源 AKEData · {"装备" if loose else "装备套装"}/{escape(equip_set["name"])}<br>数据版本 {escape(version)}')
     return _page(head, body, foot)
 
 
 def _skill_table(rows: list[dict]) -> str:
-    """技能最后四个等级的各项数值；最高等级那一列突出显示。"""
+    """技能最后四个等级的各项数值，最高等级那一列突出显示；四级都一样的排在表下面，两项一行。"""
+    fixed = [row for row in rows if len(set(row["values"])) == 1]
+    rows = [row for row in rows if row not in fixed]
+    flat = "".join(f'<div>{escape(row["label"])}<b>{escape(row["values"][0])}</b></div>' for row in fixed)
+    flat = f'<div class="flat">{flat}</div>' if fixed else ""
     if not rows:
-        return ""
+        return flat
     head = "".join(f"<th>{escape(level)}</th>" for level in SKILL_LEVELS)
     body = "".join(
         f'<tr><th>{escape(row["label"])}</th>'
@@ -537,7 +544,7 @@ def _skill_table(rows: list[dict]) -> str:
         + "</tr>"
         for row in rows
     )
-    return f'<table class="vals"><thead><tr><th>技能等级</th>{head}</tr></thead><tbody>{body}</tbody></table>'
+    return f'<table class="vals"><thead><tr><th>技能等级</th>{head}</tr></thead><tbody>{body}</tbody></table>{flat}'
 
 
 def _skill_form(form: dict) -> str:
@@ -580,33 +587,33 @@ def operator_html(
         _stars(op["rarity"]),
     )
     body = f"""
-<div class="wrap">
-  <div class="side">
-    <div class="ef-sec">
-      <h3>干员信息</h3>
-      <div class="tiles">
-        <div class="tile hl"><small>属性</small><b>{escape(op["element"])}</b></div>
-        <div class="tile"><small>职业</small><b>{escape(op["profession"])}</b></div>
-        <div class="tile"><small>武器类型</small><b>{escape(op["weapon_type"])}</b></div>
-        <div class="tile"><small>主 / 副能力</small><b>{escape(op["main_attr"])} / {escape(op["sub_attr"])}</b></div>
-        <div class="tile wide"><small>专武</small><b>{escape(signature_name) or "无"}</b></div>
-      </div>
+<div class="facts">
+  <div class="ef-sec">
+    <h3>干员信息</h3>
+    <div class="id">
       {_img(icon_src)}
+      <div class="say">
+        <div class="tiles">
+          <div class="tile hl"><small>属性</small><b>{escape(op["element"])}</b></div>
+          <div class="tile"><small>职业</small><b>{escape(op["profession"])}</b></div>
+          <div class="tile"><small>武器类型</small><b>{escape(op["weapon_type"])}</b></div>
+          <div class="tile"><small>主 / 副能力</small><b>{escape(op["main_attr"])} / {escape(op["sub_attr"])}</b></div>
+          <div class="tile wide"><small>专武</small><b>{escape(signature_name) or "无"}</b></div>
+        </div>
+      </div>
     </div>
-    <div class="ef-sec">
-      <h3>Lv90 基础属性</h3>
-      <div class="tiles">{stats}</div>
-    </div>
-    {_builds_box(builds, min_sample, pieces or {}, op.get("rarity") == 6)}
-    {_partners_box(team, mates or {}, op["id"], icon_src)}
   </div>
-  <div class="main">
-    <div class="mh"><b>干员资料</b><span>Operator Profile</span></div>
-    {skills}
-    {talents}
-    {_sec("潜能", f'<table style="margin:6px 0">{potentials}</table>') if potentials else ""}
-    {_sec("后勤技能", f'<div class="lgs">{logistics}</div>', "进驻帝江号舱室时生效") if logistics else ""}
+  <div class="ef-sec">
+    <h3>Lv90 基础属性</h3>
+    <div class="tiles">{stats}</div>
   </div>
-</div>"""
+</div>
+{_builds_box(builds, min_sample, pieces or {}, op.get("rarity") == 6)}
+{_partners_box(team, mates or {}, op["id"], icon_src)}
+<div class="mh"><b>干员资料</b><span>Operator Profile</span></div>
+{skills}
+{talents}
+{_sec("潜能", f'<table class="pots">{potentials}</table>') if potentials else ""}
+{_sec("后勤技能", f'<div class="lgs">{logistics}</div>', "进驻帝江号舱室时生效") if logistics else ""}"""
     foot = ef_theme.foot(f'数据来源 AKEData · 干员/{escape(op["name"])}（技能为满级数值）<br>数据版本 {escape(version)}')
     return _page(head, body, foot)

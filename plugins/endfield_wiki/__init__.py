@@ -209,7 +209,7 @@ async def _weapon_icon(weapon: dict) -> str:
 
 
 async def _draw(html: str) -> bytes:
-    return await ef_theme.render_page(html, render.WIDTH, template_path=DATA_DIR.as_uri(), cache=True)
+    return await ef_theme.render_page(html, render.WIDTH, height=1, template_path=DATA_DIR.as_uri(), cache=True)
 
 
 @command("zmd干员", "ef干员", "终末地干员")
