@@ -70,7 +70,7 @@ plugins/
   command_words.py             指令后面写了什么：选哪个角色、问的是谁
   friend_welcome/              加好友时的欢迎语和可点的指令，机器人进群时的设置说明；/抽卡记录 问看哪一款游戏
   ef_theme/                    共用的终末地风格样式和字体
-  ark_theme/                   共用的明日方舟风格样式
+  ark_theme/                   共用的明日方舟风格样式和字体
   endfield_wiki/               终末地资料库（AKEData 同步、检索、资料卡）
   arknights_wiki/              明日方舟干员资料卡（数据和图来自 PRTS）和练度统计；/干员 两款游戏一起查也在这里
   endfield_guide/              高难关卡资料、竞速榜

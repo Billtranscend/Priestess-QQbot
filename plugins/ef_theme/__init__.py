@@ -190,11 +190,6 @@ async def render_page(
     return webp
 
 
-def fonts_css() -> str:
-    """只有 @font-face 规则（指向本目录的绝对 file:// URL），给明日方舟的两套样式用。"""
-    return _FONTS
-
-
 def css() -> str:
     """字体 + 变量 + 共用组件；放在各页面自己的 CSS 前面。"""
     return _FONTS + _TEXT + _BASE

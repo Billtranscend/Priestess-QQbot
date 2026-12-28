@@ -116,6 +116,20 @@ by the license of this repository. Use them under CC BY-NC-SA 4.0
 - License: SIL Open Font License 1.1. The full license text is included as
   `plugins/ef_theme/fonts/OFL.txt`.
 
+## Oswald
+
+- Source: https://github.com/googlefonts/OswaldFont
+- Used in: `plugins/ark_theme/fonts/Oswald.ttf`: the file `Oswald[wght].ttf` of Google Fonts
+  (https://github.com/google/fonts/tree/main/ofl/oswald), unmodified.
+- License: SIL Open Font License 1.1. The full license text is included as `plugins/ark_theme/fonts/OFL.txt`.
+
+## Noto Sans SC
+
+- Source: https://github.com/notofonts/noto-cjk
+- Used in: `plugins/ark_theme/__init__.py` names the installed font for the Arknights pictures. The font files are not
+  part of this repository.
+- License: SIL Open Font License 1.1.
+
 ## HarmonyOS Sans
 
 - Source: Huawei Device Co., Ltd., https://developer.huawei.com/consumer/cn/design/resource/

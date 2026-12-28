@@ -47,8 +47,9 @@ def live(series: dict, now: float) -> bool:
 # ── 页面 ───────────────────────────────────────────────────────────────
 
 ELEMENTS = ("物理", "灼热", "电磁", "寒冷", "自然")
-WIDTH = 1100
+WIDTH = 860  # 手机上铺满屏宽时正文约 8pt；再宽，小字就看不清了
 WIDE = 3  # 难度比这么多还多时，数值表放到敌人下面，占满一行
+TALL = 5  # 难度比这么多还多时，横着排放不下，一行写一个难度
 
 # 立绘后面的刻度盘，照官网「世界观资料」那一屏
 RING = """<svg class="ring" viewBox="-170 -170 340 340"><g fill="none" stroke="#fff"><circle r="128" stroke-opacity=".28"/>
@@ -56,10 +57,10 @@ RING = """<svg class="ring" viewBox="-170 -170 340 340"><g fill="none" stroke="#
 <g stroke="#c9c9c9" stroke-width="6"><path d="M-46-145A152 152 0 0 0-145-46"/><path d="M118 96A152 152 0 0 0 150 22"/><path d="M-98 116A152 152 0 0 0-30 149"/></g></g></svg>"""
 
 CSS = """
-body { width: %dpx; padding: 24px; }
-.ef-head h1 { font-size: 46px; }
+body { width: %dpx; padding: 20px; }
+.ef-head h1 { font-size: 42px; }
 .ef-head p { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
-.ef-head p span { font-size: 15px; padding: 3px 12px; background: var(--ef-chip); color: var(--ef-ink); }
+.ef-head p span { font-size: 17px; padding: 3px 12px; background: var(--ef-chip); color: var(--ef-ink); }
 .ef-head p span.live { background: var(--ef-yellow); color: var(--ef-on); }
 i { font-style: normal; }
 .dim { color: var(--ef-faint); }
@@ -71,59 +72,70 @@ i { font-style: normal; }
 .stage { position: relative; margin-top: 20px; padding-bottom: 6px; background: var(--ef-panel); overflow: hidden; }
 .stage:before { content: ""; position: absolute; left: 0; top: 0; width: 100%%; height: 3px; background: var(--ef-chip); }
 .stage:after { content: ""; position: absolute; left: 0; top: 0; width: 96px; height: 4px; background: var(--ef-strip); }
-.top { position: relative; min-height: 306px; padding: 24px 370px 16px 26px; }
-.ghost { position: absolute; left: 330px; top: -26px; font: 700 210px/1 var(--ef-num); letter-spacing: -6px; color: rgba(255, 255, 255, .035); }
-.art { position: absolute; right: 26px; top: 6px; width: 310px; height: 300px; }
-.art .ring { position: absolute; left: 0; top: -5px; width: 310px; height: 310px; opacity: .55; }
-.art img { position: absolute; left: 20px; top: 15px; width: 270px; height: 270px; object-fit: contain;
+.top { position: relative; min-height: 262px; padding: 20px 20px 14px 22px; }
+.top:before { content: ""; float: right; width: 250px; height: 236px; }  /* 给立绘让位；机制长的，下面几行铺满 */
+.ghost { position: absolute; left: 270px; top: -20px; font: 700 180px/1 var(--ef-num); letter-spacing: -6px; color: rgba(255, 255, 255, .035); }
+.art { position: absolute; right: 18px; top: 8px; width: 246px; height: 246px; }
+.art .ring { position: absolute; left: 0; top: 0; width: 246px; height: 246px; opacity: .55; }
+.art img { position: absolute; left: 16px; top: 16px; width: 214px; height: 214px; object-fit: contain;
   -webkit-mask-image: radial-gradient(circle closest-side, #000 82%%, transparent 104%%); }  /* 有的立绘在图边上是切断的 */
 .top > * { position: relative; }
 .top > .ghost, .top > .art { position: absolute; }
-.top h2 { margin-top: 4px; font-size: 34px; line-height: 44px; font-weight: 900; }
-.top h2 small { margin-left: 14px; font-size: 16px; font-weight: 400; color: var(--ef-sub); white-space: nowrap; }
-.mech { display: flex; gap: 14px; margin-top: 14px; }
-.mech .dt { flex: none; min-width: 58px; align-self: flex-start; margin-top: 2px; padding: 2px 8px; text-align: center; font-size: 14px; font-weight: 900; background: var(--ef-chip); }
+.top h2 { margin-top: 4px; font-size: 32px; line-height: 42px; font-weight: 900; }
+.top h2 small { margin-left: 12px; font-size: 17px; font-weight: 400; color: var(--ef-sub); white-space: nowrap; }
+.mech { position: relative; min-height: 30px; margin-top: 14px; }
+.mech .dt { position: absolute; left: 0; top: 2px; min-width: 62px; padding: 3px 8px; text-align: center; font-size: 16px; font-weight: 900; background: var(--ef-chip); }
 .mech.goal .dt { background: var(--ef-lit); color: var(--ef-yellow); box-shadow: inset 0 2px 0 var(--ef-yellow); }
-.mech .desc { flex: 1; min-width: 0; font-size: 16px; line-height: 1.7; }
+.mech .desc { margin-left: 76px; font-size: 18px; line-height: 1.65; }
 .mech .sb { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--ef-line); }
 .mech .sb b { margin-right: 8px; }
 
 /* 一个敌人：是谁、抗性、加成，右边各难度并排 */
-.foe { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 24px; align-items: center; margin: 0 26px; padding: 14px 0; border-top: 1px solid var(--ef-line); }
+.foe { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 16px; align-items: center; margin: 0 20px; padding: 14px 0; border-top: 1px solid var(--ef-line); }
 .foe.wide { grid-template-columns: minmax(0, 1fr); }
-.who { display: flex; gap: 16px; align-items: center; min-width: 0; }
-.who .face { flex: none; width: 88px; height: 88px; background: radial-gradient(circle at 50%% 40%%, #4a4a4a, var(--ef-panel-2)); border-bottom: 3px solid var(--ef-edge); }
-.who .face img, .who .face .ph { display: block; width: 88px; height: 85px; object-fit: contain; }
+.who { display: flex; gap: 14px; align-items: center; min-width: 0; }
+.who .face { flex: none; width: 76px; height: 76px; background: radial-gradient(circle at 50%% 40%%, #4a4a4a, var(--ef-panel-2)); border-bottom: 3px solid var(--ef-edge); }
+.who .face img, .who .face .ph { display: block; width: 76px; height: 73px; object-fit: contain; }
 .who h4 { font-size: 23px; line-height: 30px; font-weight: 900; }
 .foe.wide .who > div:last-child { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 22px; }
-.res { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 5px; font-size: 14px; color: var(--ef-sub); }
+.res { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 5px; font-size: 17px; color: var(--ef-sub); }
 .res span { display: inline-flex; align-items: center; gap: 5px; }
-.res img { width: 20px; height: 20px; }
+.res img { width: 21px; height: 21px; }
 .res .all { gap: 2px; }
 .res b { margin-left: 3px; font: 700 20px/20px var(--ef-num); color: var(--ef-ink); }
-.bonus { margin-top: 6px; font-size: 14px; line-height: 21px; color: var(--ef-sub); }
-.bonus i { margin-right: 6px; padding: 1px 6px; font-size: 12px; background: var(--ef-chip); color: var(--ef-ink); }
+.bonus { margin-top: 6px; font-size: 16px; line-height: 24px; color: var(--ef-sub); }
+.bonus span { white-space: nowrap; }
+.bonus i { margin-right: 6px; padding: 1px 6px; font-size: 15px; background: var(--ef-chip); color: var(--ef-ink); }
 table { border-collapse: separate; border-spacing: 3px 0; }
 .wide table { width: 100%%; table-layout: fixed; }
-th, td { padding: 0 12px; text-align: right; white-space: nowrap; }
+th, td { padding: 0 10px; text-align: right; white-space: nowrap; }
 .wide th, .wide td { padding: 0 8px; }
-th { height: 34px; font-size: 16px; font-weight: 900; background: var(--ef-chip); }
-th small { margin-left: 7px; font: 600 14px var(--ef-num); color: var(--ef-sub); }
-td { height: 34px; min-width: 128px; font: 600 21px/22px var(--ef-num); letter-spacing: .3px; background: var(--ef-panel-2); border-bottom: 1px solid var(--ef-panel); }
+th { height: 36px; font-size: 18px; font-weight: 900; background: var(--ef-chip); }
+th small { margin-left: 6px; font: 600 15px var(--ef-num); color: var(--ef-sub); }
+td { height: 36px; min-width: 116px; font: 600 21px/22px var(--ef-num); letter-spacing: .3px; background: var(--ef-panel-2); border-bottom: 1px solid var(--ef-panel); }
 .wide td { min-width: 0; font-size: 20px; }
-th:first-child, td:first-child { min-width: 0; padding: 0 10px 0 0; text-align: left; font: 400 14px var(--ef-cjk); color: var(--ef-sub); background: none; border: 0; }
-.wide th:first-child { width: 86px; }
+th:first-child, td:first-child { min-width: 0; padding: 0 8px 0 0; text-align: left; font: 400 16px var(--ef-cjk); color: var(--ef-sub); background: none; border: 0; }
+.wide th:first-child { width: 92px; }
 td.hp { height: 42px; }
+.wide .tall td { font-size: 21px; padding: 0 14px; }
+.tall tr:first-child th { font-size: 16px; font-weight: 400; color: var(--ef-sub); padding: 0 14px; }
+.tall tr + tr th { width: 128px; padding: 0 12px; text-align: left; font-size: 18px; font-weight: 900; color: var(--ef-ink); background: var(--ef-chip); border-bottom: 1px solid var(--ef-panel); }
+.tall tr:first-child th:first-child { width: 128px; }
+.tall td.hp { height: 38px; }
+.tall td.hp u { margin-top: 2px; }
 td u { display: block; height: 3px; margin-top: 4px; background: linear-gradient(90deg, #d9d9d9 var(--hp), var(--ef-off) var(--hp)); }
 /* 最高的难度和资料卡里专三那一列一样 */
 .last { background: var(--ef-lit); color: var(--ef-yellow); }
 th.last { box-shadow: inset 0 3px 0 var(--ef-yellow); }
+.tall tr + tr th.last { color: var(--ef-yellow); background: var(--ef-lit); box-shadow: inset 3px 0 0 var(--ef-yellow); }
 th.last small { color: var(--ef-yellow); }
 td.last u { background: linear-gradient(90deg, var(--ef-yellow) var(--hp), var(--ef-off) var(--hp)); }
 
-.note { font-size: 13px; color: var(--ef-sub); margin-top: 14px; line-height: 1.7; }
-.lore { margin-top: 12px; font-size: 16px; line-height: 1.7; color: var(--ef-sub); }
-.trait { display: flex; gap: 12px; margin-top: 12px; font-size: 17px; line-height: 1.65; }
+.note { font-size: 16px; color: var(--ef-sub); margin-top: 14px; line-height: 1.6; }
+.ef-tail .ln { font-size: 17px; }
+.ef-foot { font-size: 15px; }
+.lore { margin-top: 12px; font-size: 18px; line-height: 1.7; color: var(--ef-sub); }
+.trait { display: flex; gap: 12px; margin-top: 12px; font-size: 18px; line-height: 1.65; }
 .trait b { flex: none; min-width: 26px; height: 26px; margin-top: 1px; text-align: center; font: 700 17px/26px var(--ef-num); background: var(--ef-chip); }
 """
 
@@ -167,14 +179,14 @@ def _bonuses(found: list[tuple[str, dict]]) -> str:
     """敌人数值里已经包含的加成：它自带的和关卡给的。"""
     rows = []
     for key, label in (("born", "出生加成"), ("buff", "关卡加成")):
-        said = [(difficulty, "　".join(escape(note) for note in foe.get(key) or [])) for difficulty, foe in found]
+        said = [(difficulty, "　".join(f"<span>{escape(note)}</span>" for note in foe.get(key) or [])) for difficulty, foe in found]
         if any(text for _, text in said):
             rows.append(f'<div class="bonus"><i>{label}</i>{_per_difficulty(said)}</div>')
     return "".join(rows)
 
 
 def _numbers(columns: list[str], foes: list[dict | None], names: dict[str, str]) -> str:
-    """数值表：一列一个难度，最后一列是最高的；这个难度没有这个敌人时写一横。"""
+    """数值表：一列一个难度（难度太多时一行一个），最后一个是最高的；这个难度没有这个敌人时写一横。"""
     most = max((foe.get("hp", 0) for foe in foes if foe), default=0) or 1
     last = len(columns) - 1 if len(columns) > 1 else -1
 
@@ -184,6 +196,12 @@ def _numbers(columns: list[str], foes: list[dict | None], names: dict[str, str])
         bar = f'<u style="--hp:{max(2, round(foe.get("hp", 0) / most * 100))}%"></u>' if foe and key == "hp" and last > 0 else ""
         return f'<td class="{css}">{value}{bar}</td>'
 
+    if len(columns) > TALL:
+        head = "".join(f"<th>{name}</th>" for name in names.values())
+        rows = "".join(
+            f'<tr><th class="{"last" if no == last else ""}">{column}</th>{"".join(cell(key, no, foe) for key in names)}</tr>'
+            for no, (column, foe) in enumerate(zip(columns, foes)))
+        return f'<table class="tall"><tr><th></th>{head}</tr>{rows}</table>'
     head = "".join(f'<th class="{"last" if no == last else ""}">{column}</th>' for no, column in enumerate(columns))
     rows = "".join(f'<tr><td>{name}</td>{"".join(cell(key, no, foe) for no, foe in enumerate(foes))}</tr>' for key, name in names.items())
     return f"<table><tr><th></th>{head}</tr>{rows}</table>"

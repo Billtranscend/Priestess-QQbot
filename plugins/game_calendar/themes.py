@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from html import escape
 
-from plugins import ef_theme
+from plugins import ark_theme, ef_theme
 
 ENDFIELD_TAGS = {"赛季": "d", "区域": "d", "丰碑": "d", "更新": "y"}
 
@@ -104,8 +104,8 @@ class ArknightsTheme:
   --ak-bg: #0e1012; --ak-panel: #181b1f; --ak-panel-2: #20242a; --ak-line: #3a4048; --ak-line-2: #2a2f36;
   --ak-ink: #f3f4f5; --ak-sub: #a2a8b0; --ak-faint: #6c727a;
   --ak-blue: #23ade5; --ak-orange: #ff9b2f; --ak-red: #e9473d;
-  --ak-cjk: "WenQuanYi Zen Hei", sans-serif;
-  --ak-num: "EF Num", "Liberation Sans Narrow", "WenQuanYi Zen Hei", sans-serif;
+  --ak-cjk: "AK Text", "WenQuanYi Zen Hei", sans-serif;
+  --ak-num: "AK Num", "AK Text", "WenQuanYi Zen Hei", sans-serif;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body.ak { width: %dpx; padding: 26px; font-family: var(--ak-cjk); color: var(--ak-ink); background-color: var(--ak-bg);
@@ -183,7 +183,7 @@ body.ak { width: %dpx; padding: 26px; font-family: var(--ak-cjk); color: var(--a
 """
 
     def css(self, width: int) -> str:
-        return ef_theme.fonts_css() + self.css_all % width
+        return ark_theme.fonts_css() + self.css_all % width
 
     def head(self, kicker: str, title: str, subtitle: str, code: str) -> str:
         code_html = f'<div class="code">{code}</div>' if code else ""

@@ -3,8 +3,8 @@
 /mrfz开盒、肉鸽战绩、/mrfz抽卡记录、/卫、/卫戍榜 和 /mrfz欧非榜 在用。
 /mrfz活动 等日历图用的是 game_calendar/themes.py 里另一套明日方舟主题。
 相当于 ef_theme 的明日方舟版：用游戏的终端风格，和终末地那套分得开。深石墨色面板、白字、
-细线、罗德岛蓝作强调色、游戏的稀有度配色、窄体拉丁字母标签。版面部件与 ef_theme 对应（标题板、
-分区面板、标签、页脚），让 /mrfz 的图放在 /zmd 的图旁边也不显得突兀。字体和 WebP 渲染沿用 ef_theme。
+细线、罗德岛蓝作强调色、游戏的稀有度配色。中文用思源黑体，字母和数字用窄体的 Oswald，和方舟官网一样。版面部件与 ef_theme 对应（标题板、
+分区面板、标签、页脚），让 /mrfz 的图放在 /zmd 的图旁边也不显得突兀。WebP 渲染沿用 ef_theme。
 
 用法：把 `ark_theme.css()` 放在页面 <style> 最前面，后面接页面自己的规则，使用下面的 --ak-* 变量和
 .ak-* 组件；用 `ef_theme.render_page` 渲染。
@@ -12,17 +12,31 @@
 
 from __future__ import annotations
 
-from plugins import ef_theme
+from pathlib import Path
 
 RARITY_COLOR = {6: "#ff8a1f", 5: "#ffd21f", 4: "#c7a4ff", 3: "#3fb2ff", 2: "#dbe64a", 1: "#b5b5b5"}
+
+# 思源黑体要自己装（Google 的 Noto Sans SC 或者系统包 fonts-noto-cjk），没装就用 --ak-cjk 里后面的字体。
+# 上下留白换成量出来的，字在标签、进度条这些矮框里才在正中；它的间隔号和弯引号占一整个字宽，留给后面的字体。
+_LETTERS = "U+0-B6, U+B8-2017, U+201E-10FFFF"
+_FONTS = "".join(
+    f'@font-face {{ font-family: "AK Text"; font-weight: {weight}; unicode-range: {_LETTERS}; '
+    f'src: local("Noto Sans SC {name}"), local("Noto Sans CJK SC {name}"), local("Noto Sans CJK SC{" Bold" if name != "Regular" else ""}"); '
+    "ascent-override: 98%; descent-override: 23%; line-gap-override: 0%; }\n"
+    for weight, name in (("400", "Regular"), ("500", "Medium"), ("600", "SemiBold"), ("700 900", "Bold"))
+) + (
+    f'@font-face {{ font-family: "AK Num"; font-weight: 200 700; unicode-range: {_LETTERS}; '
+    f'src: url("{Path(__file__).with_name("fonts").joinpath("Oswald.ttf").as_uri()}"); '
+    "ascent-override: 100%; descent-override: 19%; line-gap-override: 0%; }\n"
+)
 
 _BASE = """
 :root {
   --ak-bg: #19191b; --ak-panel: #242427; --ak-panel-2: #2d2d31; --ak-line: #3a3a3f; --ak-line-2: #4a4a50;
   --ak-ink: #eeeeee; --ak-sub: #a6a6ac; --ak-faint: #707077;
   --ak-blue: #1ca7e6; --ak-blue-2: #0b6f9e; --ak-yellow: #ffd21f; --ak-red: #e5533d; --ak-green: #56c271;
-  --ak-cjk: "WenQuanYi Zen Hei", sans-serif;
-  --ak-num: "EF Num", "Liberation Sans Narrow", "WenQuanYi Zen Hei", sans-serif;
+  --ak-cjk: "AK Text", "WenQuanYi Zen Hei", sans-serif;
+  --ak-num: "AK Num", "AK Text", "WenQuanYi Zen Hei", sans-serif;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body.ak { font-family: var(--ak-cjk); color: var(--ak-ink); background-color: var(--ak-bg);
@@ -62,9 +76,14 @@ body.ak { font-family: var(--ak-cjk); color: var(--ak-ink); background-color: va
 """
 
 
+def fonts_css() -> str:
+    """只有 @font-face 规则，给 game_calendar 的那套明日方舟样式用。"""
+    return _FONTS
+
+
 def css() -> str:
     """字体 + 变量 + 共用组件；放在各页面自己的 CSS 前面。"""
-    return ef_theme.fonts_css() + _BASE
+    return _FONTS + _BASE
 
 
 def foot(text: str) -> str:

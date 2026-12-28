@@ -373,8 +373,9 @@ img { display: block; }
 .page.narrow .ak-head.gh .code b { display: inline-block; margin-left: 8px; font-size: 28px; }
 .page.narrow .ak-head.gh .code .split { justify-content: flex-start; flex-wrap: wrap; gap: 2px 12px; font-size: 11px; }
 .page.narrow .ak-head.gh .code .split i { font-size: 15px; }
-.page.narrow .ak-head.gh .k { font-size: 11px; letter-spacing: 2px; }
+.page.narrow .ak-head.gh .k { font-size: 11px; letter-spacing: 1.2px; }
 .page.narrow .who h1 { font-size: 22px; word-break: break-all; }
+.page.narrow .who .uid { font-size: 15px; letter-spacing: 0; }
 .page.narrow .note { font-size: 11px; line-height: 16px; padding: 6px 10px; }
 .page.narrow .ak-foot { flex-direction: column; align-items: flex-start; gap: 2px; }
 """

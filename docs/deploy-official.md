@@ -41,7 +41,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  priestess/  <-->  plugins/
 | Python 依赖 | `requirements.txt` | 照 `requirements.lock` 里的版本装，见第 3 步 |
 | 数据库 | 不用另外装 | 默认是 SQLite。我的机器人用的是 PostgreSQL 16，见 [用 PostgreSQL](#用-postgresql) |
 | 无头浏览器 | Playwright 的 Chromium | 出图用。装完 Python 依赖后要单独装一次，连同系统库，见第 3 步 |
-| 中文字体 | 文泉驿正黑（`fonts-wqy-zenhei`） | 图里的中文用它；数字和英文用仓库自带的 Barlow Condensed。终末地的图可以换成 HarmonyOS Sans，见 [换字体](#换字体) |
+| 中文字体 | 思源黑体（`fonts-noto-cjk`）、文泉驿正黑（`fonts-wqy-zenhei`） | 明日方舟的图用思源黑体，终末地的图和少数字用文泉驿；数字和英文的字体仓库自带。终末地的图可以换成 HarmonyOS Sans，见 [换字体](#换字体) |
 | 公网 IP | 最好固定 | 在平台上设了 IP 白名单的，IP 一变就连不上。机器人只往外连，不用开放端口，也不用域名 |
 | 网络 | 能访问下面这些网站 | QQ 开放平台必须连得上，其余的哪个连不上，就少哪一部分 |
 
@@ -72,7 +72,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  priestess/  <-->  plugins/
 
    ```bash
    sudo apt update
-   sudo apt install -y python3.12-venv fonts-wqy-zenhei git
+   sudo apt install -y python3.12-venv fonts-noto-cjk fonts-wqy-zenhei git
    sudo install -d -m 700 -o "$(id -un)" -g "$(id -gn)" /opt/priestess-qqbot
    ```
 
