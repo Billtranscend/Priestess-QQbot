@@ -5,6 +5,7 @@ AKEData 数据表里影拓丰碑各关的顺序与游戏内不同，取自 echoe
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import timedelta, timezone
 from html import escape
 
@@ -46,63 +47,86 @@ def live(series: dict, now: float) -> bool:
 # ── 页面 ───────────────────────────────────────────────────────────────
 
 ELEMENTS = ("物理", "灼热", "电磁", "寒冷", "自然")
-# 敌人行下方的加成说明行。
-NOTES_CSS = """
-tr.bn td { border-top: 0; padding: 0 8px 9px; font-size: 13px; line-height: 1.7; color: var(--ef-sub); white-space: normal; }
-.bs { display: inline-block; margin-right: 18px; }
-.bt { display: inline-block; margin-right: 7px; padding: 0 6px; font-size: 12px; line-height: 18px; background: var(--ef-ink); color: #f4f4f0; }
-.bt.own { background: var(--ef-yellow); color: var(--ef-ink); box-shadow: 0 0 0 1px var(--ef-ink); }
-"""
+WIDTH = 1100
+WIDE = 3  # 难度比这么多还多时，数值表放到敌人下面，占满一行
+
+# 立绘后面的刻度盘，照官网「世界观资料」那一屏
+RING = """<svg class="ring" viewBox="-170 -170 340 340"><g fill="none" stroke="#fff"><circle r="128" stroke-opacity=".28"/>
+<circle r="152" stroke-opacity=".5" stroke-width="7" stroke-dasharray="1.6 14.32"/>
+<g stroke="#c9c9c9" stroke-width="6"><path d="M-46-145A152 152 0 0 0-145-46"/><path d="M118 96A152 152 0 0 0 150 22"/><path d="M-98 116A152 152 0 0 0-30 149"/></g></g></svg>"""
 
 CSS = """
 body { width: %dpx; padding: 24px; }
 .ef-head h1 { font-size: 46px; }
-.ef-head p { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; color: #b9b9b2; }
-.ef-head p span { font-size: 15px; padding: 3px 12px; border: 1px solid #55554f; color: #b9b9b2; }
-.ef-head p span i { font-style: normal; font-family: var(--ef-num); font-weight: 600; font-size: 17px; letter-spacing: .3px; }
-.ef-head p span.live { border-color: var(--ef-yellow); color: var(--ef-yellow); }
+.ef-head p { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.ef-head p span { font-size: 15px; padding: 3px 12px; background: var(--ef-chip); color: var(--ef-ink); }
+.ef-head p span.live { background: var(--ef-yellow); color: var(--ef-on); }
+i { font-style: normal; }
 .dim { color: var(--ef-faint); }
-.no { flex: none; display: inline-block; min-width: 24px; height: 24px; line-height: 24px; text-align: center; font-family: var(--ef-num);
-  font-weight: 700; font-size: 16px; background: var(--ef-ink); color: #f4f4f0; }
-.ef-sec h3 .no { margin-right: 2px; }
-table { width: 100%%; border-collapse: collapse; font-size: 16px; table-layout: fixed; }
-col.c-df { width: 94px; } col.c-ei { width: 64px; } col.c-fe { width: 220px; } col.c-lv { width: 84px; } col.c-num { width: 124px; } col.c-po { width: 96px; }
-th { text-align: left; padding: 6px 8px; font-size: 13px; font-weight: 400; color: var(--ef-sub); border-bottom: 1px solid var(--ef-ink); white-space: nowrap; }
-td { text-align: left; padding: 6px 8px; border-top: 1px solid var(--ef-line-2); white-space: nowrap; vertical-align: middle; }
-tr.first td { border-top: 2px solid var(--ef-ink); } tr.top td { border-top: 0; }
-th.num, td.num { text-align: right; }
-td.num, td.lv { font-family: var(--ef-num); font-weight: 600; font-size: 18px; letter-spacing: .3px; }
-td.df { font-weight: 900; font-size: 17px; background: var(--ef-panel-2); border-right: 1px solid var(--ef-line); text-align: center; }
-td.df small { display: block; font-family: var(--ef-num); font-weight: 600; font-size: 13px; color: var(--ef-sub); }
-td.ei { width: 56px; padding: 4px 4px 4px 12px; }
-td.ei img, td.ei .ph { display: block; width: 44px; height: 44px; object-fit: contain; background: var(--ef-panel-2); border: 1px solid var(--ef-line); }
-td.fe { font-weight: 700; }
-td.rs { white-space: normal; color: var(--ef-sub); font-size: 14px; padding-left: 20px; }
-th:last-child { padding-left: 20px; }
-td.rs b { font-family: var(--ef-num); font-weight: 700; font-size: 17px; color: var(--ef-ink); }
-.note { font-size: 13px; color: var(--ef-sub); margin-top: 12px; line-height: 1.7; }
-.mech { display: flex; gap: 14px; padding: 12px 16px; border-bottom: 1px solid var(--ef-line); }
-.mech .dt { flex: none; width: 62px; align-self: flex-start; padding: 2px 0; text-align: center; font-size: 14px; font-weight: 900; background: var(--ef-ink); color: #f4f4f0; }
-.mech .desc { flex: 1; min-width: 0; font-size: 15px; line-height: 1.75; }
+.up, .key { font-weight: 700; color: var(--ef-yellow); }
+.down { font-weight: 700; color: var(--ef-red); }
+.info { color: var(--ef-sub); }
+
+/* 一关：左边是名字和机制，右边是最难打的那个敌人的立绘 */
+.stage { position: relative; margin-top: 20px; padding-bottom: 6px; background: var(--ef-panel); overflow: hidden; }
+.stage:before { content: ""; position: absolute; left: 0; top: 0; width: 100%%; height: 3px; background: var(--ef-chip); }
+.stage:after { content: ""; position: absolute; left: 0; top: 0; width: 96px; height: 4px; background: var(--ef-strip); }
+.top { position: relative; min-height: 306px; padding: 24px 370px 16px 26px; }
+.ghost { position: absolute; left: 330px; top: -26px; font: 700 210px/1 var(--ef-num); letter-spacing: -6px; color: rgba(255, 255, 255, .035); }
+.art { position: absolute; right: 26px; top: 6px; width: 310px; height: 300px; }
+.art .ring { position: absolute; left: 0; top: -5px; width: 310px; height: 310px; opacity: .55; }
+.art img { position: absolute; left: 20px; top: 15px; width: 270px; height: 270px; object-fit: contain;
+  -webkit-mask-image: radial-gradient(circle closest-side, #000 82%%, transparent 104%%); }  /* 有的立绘在图边上是切断的 */
+.top > * { position: relative; }
+.top > .ghost, .top > .art { position: absolute; }
+.top h2 { margin-top: 4px; font-size: 34px; line-height: 44px; font-weight: 900; }
+.top h2 small { margin-left: 14px; font-size: 16px; font-weight: 400; color: var(--ef-sub); white-space: nowrap; }
+.mech { display: flex; gap: 14px; margin-top: 14px; }
+.mech .dt { flex: none; min-width: 58px; align-self: flex-start; margin-top: 2px; padding: 2px 8px; text-align: center; font-size: 14px; font-weight: 900; background: var(--ef-chip); }
+.mech.goal .dt { background: var(--ef-lit); color: var(--ef-yellow); box-shadow: inset 0 2px 0 var(--ef-yellow); }
+.mech .desc { flex: 1; min-width: 0; font-size: 16px; line-height: 1.7; }
 .mech .sb { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--ef-line); }
 .mech .sb b { margin-right: 8px; }
-.up { font-family: var(--ef-num); font-weight: 700; font-size: 16px; padding: 0 3px; margin: 0 1px; background: var(--ef-yellow); color: var(--ef-ink); }
-.down { font-weight: 700; color: var(--ef-red); }
-.key { font-weight: 700; color: var(--ef-ink); box-shadow: inset 0 -.45em 0 var(--ef-yellow); }
-.info { color: var(--ef-sub); }
-.boss { display: flex; gap: 16px; margin-top: 16px; align-items: stretch; }
-.boss .face { flex: none; width: 230px; background: var(--ef-dark); border: 1px solid var(--ef-line); border-bottom: 3px solid var(--ef-yellow); }
-.boss .face img, .boss .face .ph { display: block; width: 100%%; aspect-ratio: 1; object-fit: contain; }
-.boss .about { flex: 1; min-width: 0; margin-top: 0; }
-.boss .lore { padding: 12px 16px; font-size: 15px; line-height: 1.75; color: var(--ef-sub); border-bottom: 1px solid var(--ef-line); }
-.trait { display: flex; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--ef-line-2); font-size: 16px; line-height: 1.7; }
-.trait:last-child { border-bottom: 0; }
-.trait .no { margin-top: 2px; }
-td.tr { font-weight: 900; font-size: 17px; }
-td.sg { color: var(--ef-sub); }
-""" + NOTES_CSS
 
-WIDTH = 1100
+/* 一个敌人：是谁、抗性、加成，右边各难度并排 */
+.foe { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 24px; align-items: center; margin: 0 26px; padding: 14px 0; border-top: 1px solid var(--ef-line); }
+.foe.wide { grid-template-columns: minmax(0, 1fr); }
+.who { display: flex; gap: 16px; align-items: center; min-width: 0; }
+.who .face { flex: none; width: 88px; height: 88px; background: radial-gradient(circle at 50%% 40%%, #4a4a4a, var(--ef-panel-2)); border-bottom: 3px solid var(--ef-edge); }
+.who .face img, .who .face .ph { display: block; width: 88px; height: 85px; object-fit: contain; }
+.who h4 { font-size: 23px; line-height: 30px; font-weight: 900; }
+.foe.wide .who > div:last-child { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 22px; }
+.res { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 5px; font-size: 14px; color: var(--ef-sub); }
+.res span { display: inline-flex; align-items: center; gap: 5px; }
+.res img { width: 20px; height: 20px; }
+.res .all { gap: 2px; }
+.res b { margin-left: 3px; font: 700 20px/20px var(--ef-num); color: var(--ef-ink); }
+.bonus { margin-top: 6px; font-size: 14px; line-height: 21px; color: var(--ef-sub); }
+.bonus i { margin-right: 6px; padding: 1px 6px; font-size: 12px; background: var(--ef-chip); color: var(--ef-ink); }
+table { border-collapse: separate; border-spacing: 3px 0; }
+.wide table { width: 100%%; table-layout: fixed; }
+th, td { padding: 0 12px; text-align: right; white-space: nowrap; }
+.wide th, .wide td { padding: 0 8px; }
+th { height: 34px; font-size: 16px; font-weight: 900; background: var(--ef-chip); }
+th small { margin-left: 7px; font: 600 14px var(--ef-num); color: var(--ef-sub); }
+td { height: 34px; min-width: 128px; font: 600 21px/22px var(--ef-num); letter-spacing: .3px; background: var(--ef-panel-2); border-bottom: 1px solid var(--ef-panel); }
+.wide td { min-width: 0; font-size: 20px; }
+th:first-child, td:first-child { min-width: 0; padding: 0 10px 0 0; text-align: left; font: 400 14px var(--ef-cjk); color: var(--ef-sub); background: none; border: 0; }
+.wide th:first-child { width: 86px; }
+td.hp { height: 42px; }
+td u { display: block; height: 3px; margin-top: 4px; background: linear-gradient(90deg, #d9d9d9 var(--hp), var(--ef-off) var(--hp)); }
+/* 最高的难度和资料卡里专三那一列一样 */
+.last { background: var(--ef-lit); color: var(--ef-yellow); }
+th.last { box-shadow: inset 0 3px 0 var(--ef-yellow); }
+th.last small { color: var(--ef-yellow); }
+td.last u { background: linear-gradient(90deg, var(--ef-yellow) var(--hp), var(--ef-off) var(--hp)); }
+
+.note { font-size: 13px; color: var(--ef-sub); margin-top: 14px; line-height: 1.7; }
+.lore { margin-top: 12px; font-size: 16px; line-height: 1.7; color: var(--ef-sub); }
+.trait { display: flex; gap: 12px; margin-top: 12px; font-size: 17px; line-height: 1.65; }
+.trait b { flex: none; min-width: 26px; height: 26px; margin-top: 1px; text-align: center; font: 700 17px/26px var(--ef-num); background: var(--ef-chip); }
+"""
+
 PLACEHOLDER = '<i class="ph"></i>'
 
 
@@ -110,23 +134,63 @@ def _img(src: str, missing: str = "") -> str:
     return f'<img src="{escape(src)}">' if src else missing
 
 
+def _element(name: str) -> str:
+    from plugins.endfield_roster.page import ELEMENT_ICON, ICONS  # 用到时再取：不依赖插件的加载顺序
+
+    return _img((ICONS / "property" / f"{ELEMENT_ICON[name]}.png").as_uri()) if name in ELEMENT_ICON else escape(name)
+
+
 def res_html(foe: dict) -> str:
     """一个敌人的抗性；关卡把五种属性抗性拉平时合并为一个数字。"""
     res = dict(foe.get("res", []))
-    if len(res) >= len(ELEMENTS) and len({res.get(e) for e in ELEMENTS}) == 1:
-        rest = "".join(f"　{label} <b>{value}</b>" for label, value in res.items() if label not in ELEMENTS)
-        return f"五种属性均为 <b>{res[ELEMENTS[0]]}</b>{rest}"
-    return "　".join(f"{label} <b>{value}</b>" for label, value in res.items()) or '<span class="dim">无</span>'
+    if not res:
+        return '<span class="dim">没有抗性</span>'
+    said = []
+    if len({res.get(element) for element in ELEMENTS}) == 1:
+        said.append(f'<span class="all">{"".join(map(_element, ELEMENTS))}<b>{res[ELEMENTS[0]]}</b></span>')
+        res = {label: value for label, value in res.items() if label not in ELEMENTS}
+    said += [f"<span>{_element(label)}<b>{value}</b></span>" for label, value in res.items()]
+    return "抗性" + "".join(said)
 
 
-def notes_html(foe: dict) -> str:
+def _per_difficulty(said: list[tuple[str, str]]) -> str:
+    """各难度的一句话；都一样时只写一句，不一样的注明是哪几个难度。"""
+    where: dict[str, list[str]] = {}
+    for difficulty, text in said:
+        where.setdefault(text, []).append(difficulty)
+    if len(where) == 1:
+        return next(iter(where))
+    return "　".join(f"{escape('、'.join(names))}：{text or '无'}" for text, names in where.items())
+
+
+def _bonuses(found: list[tuple[str, dict]]) -> str:
     """敌人数值里已经包含的加成：它自带的和关卡给的。"""
-    parts = [
-        f'<span class="bt {style}">{label}</span>{"　".join(escape(note) for note in foe[key])}'
-        for key, label, style in (("born", "出生加成", "own"), ("buff", "关卡加成", ""))
-        if foe.get(key)
-    ]
-    return "".join(f'<span class="bs">{part}</span>' for part in parts)
+    rows = []
+    for key, label in (("born", "出生加成"), ("buff", "关卡加成")):
+        said = [(difficulty, "　".join(escape(note) for note in foe.get(key) or [])) for difficulty, foe in found]
+        if any(text for _, text in said):
+            rows.append(f'<div class="bonus"><i>{label}</i>{_per_difficulty(said)}</div>')
+    return "".join(rows)
+
+
+def _numbers(columns: list[str], foes: list[dict | None], names: dict[str, str]) -> str:
+    """数值表：一列一个难度，最后一列是最高的；这个难度没有这个敌人时写一横。"""
+    most = max((foe.get("hp", 0) for foe in foes if foe), default=0) or 1
+    last = len(columns) - 1 if len(columns) > 1 else -1
+
+    def cell(key: str, no: int, foe: dict | None) -> str:
+        css = " ".join(filter(None, (key == "hp" and "hp", no == last and "last")))
+        value = f"{foe.get(key, 0):,}" if foe else "—"
+        bar = f'<u style="--hp:{max(2, round(foe.get("hp", 0) / most * 100))}%"></u>' if foe and key == "hp" and last > 0 else ""
+        return f'<td class="{css}">{value}{bar}</td>'
+
+    head = "".join(f'<th class="{"last" if no == last else ""}">{column}</th>' for no, column in enumerate(columns))
+    rows = "".join(f'<tr><td>{name}</td>{"".join(cell(key, no, foe) for no, foe in enumerate(foes))}</tr>' for key, name in names.items())
+    return f"<table><tr><th></th>{head}</tr>{rows}</table>"
+
+
+def _art(src: str) -> str:
+    return f'<div class="art">{RING}{_img(src)}</div>'
 
 
 def _lines(feature: str) -> list[str]:
@@ -165,55 +229,67 @@ def _mechanics(stages: list[dict], stepwise: bool = False) -> str:
         else:
             blocks.append(([stage["difficulty"]], text))
     rows = "".join(f'<div class="mech"><span class="dt">{"<br>".join(escape(d) for d in names)}</span><div class="desc">{text}</div></div>' for names, text in blocks)
-    goals = "".join(f'<div class="mech"><span class="dt">增辉</span><div class="desc">{escape(s["difficulty"])}难度：{escape(s["extra_goal"])}</div></div>' for s in stages if s.get("extra_goal"))
+    goals = "".join(f'<div class="mech goal"><span class="dt">增辉</span><div class="desc">{escape(s["difficulty"])}难度：{escape(s["extra_goal"])}</div></div>' for s in stages if s.get("extra_goal"))
     return rows + goals  # 增辉条件单独成行，所以机制相同的难度仍可合用一块
 
 
+def _by_enemy(stages: list[dict]) -> list[list[dict | None]]:
+    """每个敌人一行，各难度的它排成一列；同名的按第几个对上，这个难度没有的是 None。"""
+    rows: dict[tuple[str, int], list[dict | None]] = {}
+    for column, stage in enumerate(stages):
+        seen: Counter[str] = Counter()
+        for foe in stage["enemies"]:
+            rows.setdefault((foe["name"], seen[foe["name"]]), [None] * len(stages))[column] = foe
+            seen[foe["name"]] += 1
+    return list(rows.values())
+
+
+def _enemy(stages: list[dict], foes: list[dict | None], names: dict[str, str], icons: dict[str, str], alone: bool) -> str:
+    """alone：这一关只有它，立绘已经在上面了。"""
+    found = [(stage["difficulty"], foe) for stage, foe in zip(stages, foes) if foe]
+    foe = found[-1][1]
+    star = " *" if any(one.get("plain") for _, one in found) else ""
+    face = "" if alone else f'<div class="face">{_img(icons.get(foe.get("icon", ""), ""), PLACEHOLDER)}</div>'
+    resistance = _per_difficulty([(difficulty, res_html(one)) for difficulty, one in found])
+    columns = [f'{escape(stage["difficulty"])}<small>LV {foe["level"] if foe else stage["recommend_lv"]}</small>' for stage, foe in zip(stages, foes)]
+    if any(foe and foe["level"] != stage["recommend_lv"] for stage, foe in zip(stages, foes)):  # 分级的丰碑里有几级的敌人比推荐的高
+        foes = [foe and foe | {"recommend": stage["recommend_lv"]} for stage, foe in zip(stages, foes)]
+        names = names | {"recommend": "推荐等级"}
+    return (
+        f'<div class="foe{" wide" if len(stages) > WIDE else ""}"><div class="who">{face}<div>'
+        f'<h4>{escape(foe["name"])}{star}</h4><div class="res">{resistance}</div>{_bonuses(found)}</div></div>'
+        f"{_numbers(columns, foes, names)}</div>"
+    )
+
+
 def enemies_html(theme, kicker: str, title: str, chips: str, groups: list[dict], difficulty: str | None, icons: dict[str, str], version: str) -> str:
-    """机制和敌人属性：每关一个分区，包含所有难度（或只有 `difficulty`）。
+    """机制和敌人属性：每关一块，包含所有难度（或只有 `difficulty`）。
 
     多关且未指定难度时，为了让图短一些只写最高难度的机制；
-    敌人表仍列出所有难度。
+    敌人的数值仍列出所有难度。
     """
-    sections, same_def, plain = [], set(), False
     brief = len(groups) > 1 and difficulty is None
-    for group in groups:
-        stages = [s for s in group["stages"] if difficulty in (None, s["difficulty"])] or group["stages"]
-        mechanics = _mechanics(stages[-1:] if brief else stages, stepwise=bool(group.get("tiered")))
-        show_def = len({foe.get("def") for s in stages for foe in s["enemies"]}) > 1
-        same_def.update(foe.get("def") for s in stages for foe in s["enemies"])
-        rows = []
-        for stage_no, stage in enumerate(stages):
-            span = sum(2 if notes_html(foe) else 1 for foe in stage["enemies"])
-            for foe_no, foe in enumerate(stage["enemies"]):
-                plain = plain or bool(foe.get("plain"))
-                icon, notes = icons.get(foe.get("icon", ""), ""), notes_html(foe)
-                level = f'<td class="df" rowspan="{span}">{escape(stage["difficulty"])}<small>Lv{stage["recommend_lv"]}</small></td>' if not foe_no else ""
-                rows.append(
-                    f'<tr class="{"top" if not stage_no and not foe_no else "first" if not foe_no else ""}">{level}'
-                    f'<td class="ei"{" rowspan=2" if notes else ""}>{_img(icon, PLACEHOLDER)}</td>'
-                    f'<td class="fe">{escape(foe["name"])}{" *" if foe.get("plain") else ""}</td><td class="lv">Lv{foe["level"]}</td>'
-                    f'<td class="num">{foe.get("hp", 0):,}</td><td class="num">{foe.get("atk", 0):,}</td>'
-                    + (f'<td class="num">{foe.get("def", 0):,}</td>' if show_def else "")
-                    + f'<td class="num">{foe.get("poise", 0):,}</td><td class="rs">{res_html(foe)}</td></tr>'
-                    + (f'<tr class="bn"><td colspan="{7 if show_def else 6}">{notes}</td></tr>' if notes else "")
-                )
-        numbers = 3 if show_def else 2
-        head = (
-            '<colgroup><col class="c-df"><col class="c-ei"><col class="c-fe"><col class="c-lv">' + '<col class="c-num">' * numbers + '<col class="c-po"><col></colgroup>'
-            '<tr><th>难度</th><th></th><th>敌人</th><th>等级</th><th class="num">生命值</th><th class="num">攻击力</th>'
-            + ('<th class="num">防御力</th>' if show_def else "")
-            + '<th class="num">失衡值上限</th><th>抗性</th></tr>'
-        )
-        number = f'<span class="no">{group["no"]}</span>' if group.get("no") else ""
+    chosen = [[s for s in group["stages"] if difficulty in (None, s["difficulty"])] or group["stages"] for group in groups]
+    foes = [foe for stages in chosen for s in stages for foe in s["enemies"]]
+    defenses = {foe.get("def") for foe in foes}
+    names = {"hp": "生命值", "atk": "攻击力"} | ({"def": "防御力"} if len(defenses) > 1 else {}) | {"poise": "失衡值上限"}
+    sections = []
+    for group, stages in zip(groups, chosen):
+        rows = _by_enemy(stages)
+        number = f"{group['no']:02}" if group.get("no") else ""  # 单独查一关战争回响时不知道是第几关
         where = escape(group.get("series") or group["mode"]) + (f" · 第{group['no']}关" if group.get("no") else "")
-        small = f'<small class="cjk">{where}</small>'
-        sections.append(f'<div class="ef-sec"><h3>{number}{escape(group["name"])}{small}</h3>{mechanics}<table>{head}{"".join(rows)}</table></div>')
+        boss = max(stages[-1]["enemies"], key=lambda foe: foe.get("hp", 0), default={})  # 立绘用血最多的那个
+        sections.append(
+            f'<div class="stage"><div class="top"><div class="ghost">{number}</div>{_art(icons.get(boss.get("icon", ""), ""))}'
+            f'<div class="ef-kick">Stage {number}</div><h2>{escape(group["name"])}<small>{where}</small></h2>'
+            f'{_mechanics(stages[-1:] if brief else stages, stepwise=bool(group.get("tiered")))}</div>'
+            f'{"".join(_enemy(stages, row, names, icons, len(rows) == 1) for row in rows)}</div>'
+        )
     notes = []
-    if len(same_def) == 1:
-        notes.append(f"防御力均为 {next(iter(same_def))}")
-    notes.append("数值为敌人在本关卡内的最终属性，已包含每行下方列出的出生加成（该敌人自带）和关卡加成；抗性越高，受到该类伤害越少")
-    if plain:
+    if len(defenses) == 1:
+        notes.append(f"防御力均为 {next(iter(defenses))}")
+    notes.append("数值为敌人在本关卡内的最终属性，已包含写出的出生加成（该敌人自带）和关卡加成；抗性越高，受到该类伤害越少")
+    if any(foe.get("plain") for foe in foes):
         notes.append("带 * 的敌人不在关卡的固定刷怪配置中（多为战斗中召唤），按其自身属性显示")
     return _page(
         theme,
@@ -226,31 +302,26 @@ def enemies_html(theme, kicker: str, title: str, chips: str, groups: list[dict],
 
 def leader_html(theme, leader: dict, icon: str, version: str) -> str:
     """领袖敌人：背景、特性，以及它在危境挑战各级的默认属性。"""
-    rows = []
-    for no, lv in enumerate(leader["levels"]):
-        rows.append(
-            f'<tr class="{"top" if not no else ""}"><td class="tr">{escape(lv["tier"] or "—")}</td><td class="sg">{escape(lv["stage"] or "没有专属挑战")}</td>'
-            f'<td class="lv">Lv{lv["level"]}</td><td class="num">{lv.get("hp", 0):,}</td><td class="num">{lv.get("atk", 0):,}</td>'
-            f'<td class="num">{lv.get("poise", 0):,}</td><td class="rs">{res_html(lv)}</td></tr>'
-        )
-    head = (
-        '<colgroup><col style="width:84px"><col style="width:230px"><col class="c-lv"><col class="c-num"><col class="c-num"><col style="width:110px"><col></colgroup>'
-        '<tr><th>难度</th><th>挑战</th><th>等级</th><th class="num">生命值</th><th class="num">攻击力</th><th class="num">失衡值上限</th><th>抗性</th></tr>'
-    )
-    traits = "".join(f'<div class="trait"><span class="no">{n}</span><div>{escape(t)}</div></div>' for n, t in enumerate(leader["traits"], 1))
+    levels = leader["levels"]
+    traits = "".join(f'<div class="trait"><b>{n}</b><div>{escape(t)}</div></div>' for n, t in enumerate(leader["traits"], 1))
     lore = f'<div class="lore">{escape(leader["desc"])}</div>' if leader["desc"] else ""
-    defense = {lv.get("def") for lv in leader["levels"]}
+    defense = {lv.get("def") for lv in levels}
     notes = ["默认属性：敌人自身在该等级的数值，不含任何关卡加成"]
     if len(defense) == 1:
         notes.append(f"防御力均为 {defense.pop()}")
     if not leader["challenge"]:
-        notes.append(f"这个敌人没有自己的危境挑战（多为其他战斗的一部分），按 Lv{leader['levels'][0]['level']} 显示")
+        notes.append(f"这个敌人没有自己的危境挑战（多为其他战斗的一部分），按 Lv{levels[0]['level']} 显示")
     notes.append("在战争回响、影拓丰碑里的数值会被关卡加成改变，请发 /敌人 关卡名")
-    chips = '<span class="live">领袖敌人</span>' + (f'<span>危境挑战 · 共 {len(leader["levels"])} 级</span>' if leader["challenge"] else "")
+    chips = '<span class="live">领袖敌人</span>' + (f'<span>危境挑战 · 共 {len(levels)} 级</span>' if leader["challenge"] else "")
+    columns = [f'{escape(lv["tier"] or "—")}<small>LV {lv["level"]}</small>' for lv in levels]
+    stages = "".join(f"<span>{escape(lv['tier'])} {escape(lv['stage'])}</span>" for lv in levels if lv["tier"] and lv["stage"])
+    resistance = _per_difficulty([(lv["tier"] or f"Lv{lv['level']}", res_html(lv)) for lv in levels])
     body = (
-        f'<div class="boss"><div class="face">{_img(icon, PLACEHOLDER)}</div>'
-        f'<div class="ef-sec about"><h3>敌人特性</h3>{lore}{traits or '<div class="trait dim">暂无特性说明</div>'}</div></div>'
-        f'<div class="ef-sec"><h3>各级属性</h3><table>{head}{"".join(rows)}</table></div>'
+        f'<div class="stage"><div class="top">{_art(icon)}<div class="ef-kick">Traits</div><h2>敌人特性</h2>{lore}'
+        f'{traits or '<div class="trait dim">暂无特性说明</div>'}</div>'
+        f'<div class="foe{" wide" if len(levels) > WIDE else ""}"><div class="who"><div><h4>各级属性</h4><div class="res">{resistance}</div>'
+        f'<div class="res">{stages or "没有专属挑战"}</div></div></div>'
+        f'{_numbers(columns, levels, {"hp": "生命值", "atk": "攻击力", "poise": "失衡值上限"})}</div></div>'
         f'<div class="note">{"；".join(notes)}</div>'
     )
     return _page(theme, theme.head("Arknights: Endfield · Leader Enemy", escape(leader["name"]), chips), body,
@@ -266,7 +337,7 @@ ENEMY_NOTES = (
     "<b>关卡内数值 = 基础数值 ×（1 + 出生加成）×（1 + 关卡加成）</b>，固定数值的加成（如 失衡值上限 +40）直接相加",
     "<b>出生加成</b>是这只敌人自带的；<b>关卡加成</b>是本关卡额外给的，同一只敌人换一关数值就不同",
     "<b>失衡值上限</b>越高越难打进失衡；<b>抗性</b>越高，受到该属性的伤害越少",
-    "「五种属性」指 物理、灼热、电磁、寒冷、自然；表里的数值已是最终值，不需要再自己乘加成",
+    "抗性的五个图标依次是 物理、灼热、电磁、寒冷、自然；表里的数值已是最终值，不需要再自己乘加成",
 )
 
 RICH_CSS = ""  # 游戏的文字颜色和术语图标（endfield_wiki.rich_css），生成页面前设置

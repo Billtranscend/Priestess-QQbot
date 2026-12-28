@@ -529,24 +529,24 @@ td.rk .ef-rank { line-height: 24px; }
 table { width: 100%%; border-collapse: collapse; }
 td { padding: 8px 10px; border-top: 1px solid var(--ef-line-2); font-size: 18px; vertical-align: middle; }
 tr:first-child td { border-top: 0; }
-tr.me td { background: rgba(255,225,0,.22); }
+tr.me td { background: rgba(255,225,0,.13); }
 tr.me td:first-child { box-shadow: inset 5px 0 0 var(--ef-yellow); }
 td.rk { width: 54px; text-align: center; }
 td.nm { width: 220px; max-width: 220px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 td.tm { width: 130px; font-family: var(--ef-num); font-weight: 700; font-size: 24px; letter-spacing: .3px; white-space: nowrap; line-height: 1.15; }
 td.tm small { display: block; font-size: 13px; color: var(--ef-sub); font-weight: 500; letter-spacing: .5px; }
-.turn { display: flex; margin-top: 14px; border: 1px solid var(--ef-ink); background: var(--ef-panel); }
+.turn { display: flex; margin-top: 14px; border: 1px solid var(--ef-edge); background: var(--ef-panel); }
 .turn div { padding: 10px 24px 12px; border-left: 1px solid var(--ef-line); }
-.turn div:first-child { border-left: 0; background: var(--ef-yellow); }
+.turn div:first-child { border-left: 0; background: var(--ef-yellow); color: var(--ef-on); }
 .turn div:nth-child(3) { flex: 1; }
 .turn small { display: block; font-size: 17px; font-weight: 700; color: var(--ef-sub); }
-.turn div:first-child small { color: var(--ef-ink); }
+.turn div:first-child small { color: var(--ef-on); }
 .turn p { font-size: 24px; font-weight: 900; line-height: 48px; white-space: nowrap; }
 .turn b { font-family: var(--ef-num); font-weight: 700; font-size: 46px; line-height: 48px; margin: 0 5px 0 0; vertical-align: -4px; }
 .turn b ~ b { margin-left: 8px; }
 .turn em { display: block; font-style: normal; font-size: 24px; line-height: 1.35; white-space: normal; padding-top: 7px; }
 .mini { display: inline-block; text-align: center; margin-right: 6px; vertical-align: top; }
-.mini img, .mini .ph { display: block; width: 46px; height: 46px; object-fit: contain; background: var(--ef-panel-2); border: 1px solid var(--ef-line); border-bottom: 2px solid var(--ef-ink); }
+.mini img, .mini .ph { display: block; width: 46px; height: 46px; object-fit: contain; background: var(--ef-well); border: 1px solid var(--ef-line); border-bottom: 2px solid var(--ef-edge); }
 .mini em { font-style: normal; font-family: var(--ef-num); font-weight: 500; font-size: 13px; color: var(--ef-sub); }
 """
 

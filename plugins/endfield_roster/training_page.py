@@ -11,14 +11,13 @@ from html import escape
 from plugins.open_box import NOTHING, SANITY, TRAINING, amount, average, lacking, lacking_title, percent, price
 from plugins.skland.schemas.ef_card import EndfieldCard
 
-from .page import ELEMENT_ICON, ICONS, _img, _page, _taken_at
+from .page import ELEMENT_COLOR, ELEMENT_ICON, ICONS, _img, hero, page_html, taken_at, title
 from .query import ELEMENTS, rarity_of
 from .sanity import KINDS
 from .training import Parts, Training, mean_parts, tally
 
 EDGES = ("等级", "技能", "专精", "天赋", "武器", "基质")  # 从右上那条边起顺时针
-ELEMENT_COLOR = {"灼热": "#ff623d", "寒冷": "#21c6d0", "电磁": "#ffc000", "自然": "#9edc23", "物理": "#888888"}  # 和图标自带的底色一样
-KIND_COLOR = dict(zip(KINDS, ("#ffe100", "#ffb71c", "#e07a2c", "#f4f4f0", "#b9bab4", "#7f8178"), strict=True))
+KIND_COLOR = dict(zip(KINDS, ("#e4dc5c", "#f0a92e", "#d9702c", "#f4f4f4", "#b5b5b5", "#7d7d7d"), strict=True))
 CLOSEST = 12
 WORTH = 0.6  # 练到这么多才列出还差什么：刚开始练的样样都差，说不出重点
 ALL_DONE = "全部练满了"
@@ -30,7 +29,7 @@ RULES = (
 SANITY_LEFT = "全部练满还差"
 SANITY_RULE = f"{SANITY}：材料都按刷本算，白送的也算；基质按平均要喂几个算；装备和刷不到的存续的痕迹不算"
 
-WALL = 952  # 蜂巢的宽，两边各留 6
+WALL = 940  # 蜂巢的宽，两边各留 6
 PER_ROW, ROWS = 8, 6  # 一行几格；这么排超过几行就换成一行 DENSE 格
 DENSE = 10  # 不再往小缩：手机上要认得出是谁，再多就让图长一点
 HEX = 0.94  # 徽章占格子多宽：小一圈，边才分得清是谁的
@@ -56,40 +55,40 @@ PLATES = {
 }
 
 CSS = """
-.top { display: grid; grid-template-columns: 470px minmax(0, 1fr); gap: 9px; margin-top: 10px; }
-.big { background: var(--ef-dark); }
+.top { position: relative; display: grid; grid-template-columns: 470px minmax(0, 1fr); gap: 9px; margin-top: 10px; }
+.big { background: var(--ef-panel); }
 .big svg { display: block; }
 .big text { fill: #f4f4f0; font: 700 25px var(--ef-num); }
 .big .nm { font: 400 22px var(--ef-cjk); fill: #c9c9c2; }
 .big .all { font: 700 84px var(--ef-num); fill: var(--ef-yellow); }
 .big .cap { font: 400 23px var(--ef-cjk); fill: #c9c9c2; }
-.off { stroke: #46474c; } .part { stroke: #b39b16; } .on { stroke: var(--ef-yellow); }
+.off { stroke: var(--ef-off); } .part { stroke: #a39d40; } .on { stroke: var(--ef-yellow); }
 .sum { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--ef-line); border: 1px solid var(--ef-line);
-  border-top: 3px solid var(--ef-ink); }
+  border-top: 3px solid var(--ef-chip); }
 .sum div { display: grid; align-content: center; padding: 4px 16px; background: var(--ef-panel); white-space: nowrap; }
 .sum small { font-size: 21px; line-height: 28px; color: var(--ef-sub); }
 .sum b { font: 700 42px/44px var(--ef-num); }
 .sum b i { font-style: normal; font-weight: 600; font-size: 27px; color: var(--ef-sub); }
 
-.sanity { margin-top: 9px; padding: 13px 20px 14px; background: var(--ef-dark); color: #c9c9c2; }
+.sanity { margin-top: 9px; padding: 13px 20px 14px; background: var(--ef-panel); color: #c9c9c2; }
 .sanity p { display: flex; align-items: baseline; gap: 12px; font-size: 22px; line-height: 40px; }
 .sanity p b { font: 700 44px/40px var(--ef-num); color: var(--ef-yellow); }
 .sanity p span { margin-left: auto; }
 .sanity p span b { margin-left: 8px; font-size: 32px; color: #f4f4f0; }
 .sanity .bar { display: flex; gap: 4px; height: 26px; margin: 9px 0 8px; }
 .sanity .bar i { flex: 0 1 var(--w); background: var(--c); }
-.sanity .bar u { flex: 1 1 0; background: repeating-linear-gradient(-45deg, #3a3b40 0 6px, #2b2c30 6px 12px); }
+.sanity .bar u { flex: 1 1 0; background: repeating-linear-gradient(-45deg, var(--ef-chip) 0 6px, var(--ef-lit) 6px 12px); }
 .sanity .kinds { display: flex; gap: 26px; font-size: 20px; line-height: 26px; white-space: nowrap; }
 .sanity .kinds i { display: inline-block; width: 14px; height: 14px; margin-right: 8px; background: var(--c); }
 .sanity .kinds b { margin-left: 6px; font: 600 22px/26px var(--ef-num); color: #f4f4f0; }
 
-.hive { position: relative; margin-top: 9px; background: var(--ef-dark); }
+.hive { position: relative; margin-top: 9px; background: var(--ef-panel); }
 .hx { position: absolute; width: var(--hex); height: calc(var(--hex) * 1.1547); }
 .hx > img { position: absolute; inset: 12% 6% auto; width: 88%;  /* 裁成的六角形比徽章小一圈，不伸到边外 */
   clip-path: polygon(50% -12%, 103.5% 19%, 103.5% 81%, 50% 112%, -3.5% 81%, -3.5% 19%); }
 .hx > .ph, .hx > i { position: absolute; inset: 4px;
   clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
-.hx > .ph { background: #3a3b3f; }
+.hx > .ph { background: var(--ef-chip); }
 .hx svg { position: absolute; inset: 0; }
 /* 练满的镀层：人印在底板上，同一张彩膜再盖住整枚，脸上那块轻一点，认得出是谁；最上面两道反光 */
 .hx.full { isolation: isolate; }
@@ -107,13 +106,13 @@ CSS = """
 .dense .hx.kind b i { font-size: 22px; }
 
 .todo { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--ef-line); border: 1px solid var(--ef-line);
-  border-top: 3px solid var(--ef-ink); }
+  border-top: 3px solid var(--ef-chip); }
 .todo div { display: flex; align-items: center; gap: 12px; padding: 7px 12px; background: var(--ef-panel); }
 .todo .hx { position: relative; flex: none; width: 62px; height: 71.6px; }
 .todo section { flex: 1; min-width: 0; }
 .todo p { display: flex; align-items: baseline; font-size: 27px; line-height: 32px; font-weight: 900; }
 .todo p b { margin-left: 9px; font: 700 25px var(--ef-num); color: var(--ef-sub); }
-.todo p em { margin-left: auto; font: 700 23px/28px var(--ef-num); font-style: normal; color: #8a6a00; white-space: nowrap; }
+.todo p em { margin-left: auto; font: 700 23px/28px var(--ef-num); font-style: normal; color: var(--ef-yellow); white-space: nowrap; }
 .todo small { display: block; font-size: 20px; line-height: 25px; }
 .todo small span { white-space: nowrap; }
 .todo small.more { color: var(--ef-sub); }
@@ -182,17 +181,6 @@ def _badge(one: Training, width: float, thick: float, place: str = "") -> str:
     return f'<div class="hx" style="{place}">{picture}{size}{_ring(one.parts, width, thick)}</svg></div>'
 
 
-def _head(card: EndfieldCard, summary: str) -> str:
-    base = card.base
-    chosen = f"<em>{escape(summary)}</em>" if summary else ""
-    return (
-        f'<div class="ef-head"><div class="me">{_img(base.avatarUrl)}</div>'
-        f'<div class="who"><h1>{escape(base.name)}</h1>'
-        f"<p><em>{TRAINING}</em>{chosen}<span>权限等级 <b>{base.level}</b></span></p></div>"
-        f'<div class="side"><small>UID</small><b>{escape(base.roleId)}</b></div></div>'
-    )
-
-
 def _whole(trained: list[Training]) -> str:
     """整个账号的大徽章：六条边旁边写着各练到多少，中间是平均。"""
     parts, width = mean_parts(trained), 268.0
@@ -244,7 +232,7 @@ def _sanity(trained: list[Training]) -> str:
 
 def _kind(element: str, count: int, place: str) -> str:
     """一枚属性的徽章，写着有几位。"""
-    icon = _img((ICONS / f"{ELEMENT_ICON[element]}.png").as_uri()) if element in ELEMENT_ICON else ""
+    icon = _img((ICONS / "property" / f"{ELEMENT_ICON[element]}.png").as_uri()) if element in ELEMENT_ICON else ""
     color = ELEMENT_COLOR.get(element, "#888888")
     said = f"<b>{escape(element)}<i>{count}</i></b>"
     return f'<div class="hx kind" style="{place};--k:{color}"><i></i>{icon}{said}</div>'
@@ -291,16 +279,18 @@ def _todo(trained: list[Training], filtered: bool) -> str:
     """最接近练满的几位。写了筛选词就是要看这几位，练得再少、只剩精锻的也列。"""
     unfinished = [one for one in trained if not one.full or filtered and one.apart]
     if near := [one for one in unfinished if filtered or one.total >= WORTH][:CLOSEST]:
-        return f'{lacking_title(filtered, near[0].worth is not None)}<div class="todo">{"".join(map(_lacks, near))}</div>'
-    return f"<h3>干员<small>{ALL_DONE}</small></h3>" if trained and not unfinished else ""
+        heading = title("In Progress", *lacking_title(filtered, near[0].worth is not None))
+        return f'{heading}<div class="todo">{"".join(map(_lacks, near))}</div>'
+    return title("Operators", "干员", ALL_DONE) if trained and not unfinished else ""
 
 
 def training_html(card: EndfieldCard, trained: list[Training], summary: str) -> str:
     """trained 练得好的在前；summary 是筛选词，没筛时是空的。"""
     sanity = _sanity(trained)
     rules = "".join(f'<p class="rule">{rule}</p>' for rule in (*RULES, SANITY_RULE if sanity else "") if rule)
+    head = hero(card.base, f'权限等级<strong>{card.base.level}</strong>', TRAINING, summary)
     body = (
-        f'<style>{CSS}</style>{_head(card, summary)}<div class="top">{_whole(trained)}{_sums(trained)}</div>{sanity}'
-        f'<h3>全部干员<small>{LEGEND}</small></h3>{_hive(trained)}{_todo(trained, bool(summary))}{rules}'
+        f'<style>{CSS}</style>{head}<div class="top">{_whole(trained)}{_sums(trained)}</div>{sanity}'
+        f'{title("All Operators", "全部干员", LEGEND)}{_hive(trained)}{_todo(trained, bool(summary))}{rules}'
     )
-    return _page(body, "", _taken_at(card))
+    return page_html(body, "", taken_at(card))

@@ -253,7 +253,8 @@ def _tile(one: Training) -> str:
 
 def _closest(members: list[Training], filtered: bool) -> str:
     if near := closest(members, filtered):
-        return f'{lacking_title(filtered, any(one.worth for one in near))}<div class="near">{"".join(map(_tile, near))}</div>'
+        name, note = lacking_title(filtered, any(one.worth for one in near))
+        return f'<h3>{name}<small>{note}</small></h3><div class="near">{"".join(map(_tile, near))}</div>'
     return f"<h3>{ALL_DONE}</h3>" if members and not any(one.missing for one in members) else ""
 
 

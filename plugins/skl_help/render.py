@@ -45,7 +45,7 @@ def _name() -> str:
 
 
 def page(*, name: str, rows: str = "") -> str:
-    """填好机器人名字、本机的几行和主题字体的 help.html。"""
+    """填好机器人名字、本机的几行和共用样式的 help.html。"""
     return _page(SOURCE, SOURCE.stat().st_mtime_ns, name, rows)
 
 
@@ -56,7 +56,7 @@ def _page(source: Path, changed: int, name: str, rows: str) -> str:
 
     html = source.read_text("utf-8").replace("<!--own_rows-->", rows)
     # 字体 URL 是本检出目录下的 file:// 路径，所以在这里填入，而不是写死在文件里
-    return html.replace("BOT_NAME", markup.escape(name)).replace("/*EF_FONTS*/", ef_theme.fonts_css())
+    return html.replace("BOT_NAME", markup.escape(name)).replace("/*EF_CSS*/", ef_theme.css())
 
 
 def fingerprint(html: str) -> str:

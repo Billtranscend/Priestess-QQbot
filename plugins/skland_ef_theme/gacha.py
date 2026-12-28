@@ -284,7 +284,7 @@ def _templates(
         "ahead": lambda pools, pity: ahead(pools, pity, _closings(), time.time()),
         "view": sheet,
         "rows": lambda pool: rows_of(pool, gifts.get(pool.pool_id, {})),
-        "ef_fonts": ef_theme.fonts_css(),
+        "ef_css": ef_theme.css(),
     }
 
 

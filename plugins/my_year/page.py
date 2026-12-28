@@ -39,8 +39,8 @@ class Look:
 
 LOOKS = {
     "endfield": Look("ef", ef_theme, EF_RARITY, """--ink: var(--ef-ink); --sub: var(--ef-sub); --panel: var(--ef-panel); --line: var(--ef-line);
-  --accent: var(--ef-yellow); --digits: var(--ef-yellow); --top: #17181a; --glow: #4a4b40; --num: var(--ef-num); --cjk: var(--ef-cjk);
-  --seat: linear-gradient(#d9d9d3, #c6c6be); --rail: #dcdcd6; --strip: repeating-linear-gradient(-45deg, var(--ef-yellow) 0 12px, #17181a 12px 24px);"""),
+  --accent: var(--ef-yellow); --digits: var(--ef-yellow); --top: #121212; --glow: #3c3c36; --num: var(--ef-num); --cjk: var(--ef-cjk);
+  --seat: linear-gradient(#3d3e45, #232327); --rail: var(--ef-chip); --strip: linear-gradient(90deg, #fffa00 90px, #29e6a5 90px 180px, #f31cf3 180px 270px, #4d4d4d 270px);"""),
     "arknights": Look("ak", ark_theme, ark_theme.RARITY_COLOR, """--ink: #fff; --sub: var(--ak-sub); --panel: var(--ak-panel); --line: var(--ak-line);
   --accent: var(--ak-blue); --digits: #fff; --top: #0e0f11; --glow: #1d4052; --num: var(--ak-num); --cjk: var(--ak-cjk);
   --seat: linear-gradient(#3d3e45, #232327); --rail: #3a3a3f; --strip: linear-gradient(90deg, var(--ak-blue) 0 34%, #3a3a3f 34%);"""),

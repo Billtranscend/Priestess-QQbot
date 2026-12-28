@@ -87,7 +87,7 @@ TABLES = (
     "GachaWeaponPoolContentTable",
     "RewardTable",
 )
-INDEX_SCHEMA = 35  # 索引结构变化时加一以强制重建（35：基质蚀刻折合的理智；34：养成折合的理智；33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
+INDEX_SCHEMA = 36  # 索引结构变化时加一以强制重建（36：游戏文字换成配深色页面的颜色；35：基质蚀刻折合的理智；34：养成折合的理智；33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
 ENDMIN = "chr_9000_endmin"  # 管理员的公用条目，游戏现在的文字和数值在这里
 ENDMIN_BY_GENDER = ("chr_0002_endminm", "chr_0003_endminf")
 EXTRA_GOAL_FILES = ("GameplayConfig/SubGameInstanceDataTable.json", "GameplayConfig/ScriptTaskExtraInfoTable.json")
@@ -306,7 +306,6 @@ def strip_live_values(text: str) -> str:
 # 游戏的战斗文本样式（RichTextStyleTable，ba.*）：每个标签一种颜色、分三个变体，状态类术语
 # 还带图标（TermIcon/…）。由 build_index 填充；卡片按游戏里的样子绘制。
 RICH_STYLES: dict[str, dict[str, str]] = {}
-STYLE_VARIANT = 2  # 第三种颜色在浅色页面上看得清（电磁用 #cc9900 而不是 #ffcc00）
 
 
 def parse_rich_styles(table: dict) -> dict[str, dict[str, str]]:
@@ -315,7 +314,7 @@ def parse_rich_styles(table: dict) -> dict[str, dict[str, str]]:
         if not tag.startswith("ba."):
             continue
         pre = row.get("preDef") or [""]
-        definition = pre[STYLE_VARIANT] if len(pre) > STYLE_VARIANT else pre[0]
+        definition = pre[0]  # 第一种是配深色页面的（寒冷用 #30d6e0 而不是 #009cad）
         color = re.search(r"<color=(#[0-9a-fA-F]{6})>", definition)
         icon = re.search(r'<image="TermIcon/([^"]+)"', definition)
         out[tag] = {"color": color.group(1).lower() if color else "", "icon": icon.group(1) if icon else ""}

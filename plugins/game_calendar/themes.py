@@ -1,6 +1,6 @@
 """日历图的页面样式：每个游戏的图片都仿照该游戏自己的界面。
 
-终末地在共用的 ef_theme（浅色工业面板、黑配黄）基础上加了 ENDFIELD 水印、角标和英文小标题。
+终末地在共用的 ef_theme 基础上加了 ENDFIELD 水印和英文小标题。
 明日方舟按游戏菜单做成深色：近黑面板、白字、带角标的细线框、蓝色强调色、英文标签用窄体大写。
 两套主题生成同样的部件（标题、分区卡片、标签、行、开放通知板），日历代码只需选一个主题。
 （/mrfz开盒 用的是 plugins/ark_theme，与这里的明日方舟主题是两套。）
@@ -25,14 +25,11 @@ class EndfieldTheme:
     body_class = "ef"
     css_rows = """
 body { width: %dpx; padding: 26px; }
-/* header watermark, corner marks and captions on top of the shared theme */
+/* header watermark and captions on top of the shared theme */
 .ef-head .wm { position: absolute; right: 20px; bottom: 14px; font-family: var(--ef-num); font-weight: 700; font-size: 100px; line-height: .78; letter-spacing: 8px;
   color: rgba(255,255,255,.07); white-space: nowrap; }
 .ef-head .k, .ef-head h1, .ef-head p, .ef-head .code { z-index: 1; }
 .ef-head .k, .ef-head h1, .ef-head p { position: relative; }
-.ef-sec { position: relative; }
-.ef-sec:before { content: ""; position: absolute; left: -1px; top: -1px; width: 16px; height: 16px; border-left: 3px solid var(--ef-ink); border-top: 3px solid var(--ef-ink); }
-.ef-sec:after { content: ""; position: absolute; right: -1px; bottom: -1px; width: 16px; height: 16px; border-right: 3px solid var(--ef-yellow-2); border-bottom: 3px solid var(--ef-yellow-2); }
 .ef-sec > h3 i { font-style: normal; font-family: var(--ef-num); font-weight: 600; font-size: 14px; letter-spacing: 4px; color: var(--ef-sub); }
 .row { display: flex; align-items: center; gap: 16px; padding: 12px 16px; border-top: 1px solid var(--ef-line-2); }
 .row:first-of-type { border-top: 0; }
@@ -61,19 +58,19 @@ body { width: %dpx; padding: 26px; }
 .row .duo { flex: none; align-self: stretch; position: relative; display: flex; }
 .row .duo .wpn { position: absolute; left: -70px; top: -14px; bottom: -14px; width: 200px; background: center / contain no-repeat; filter: drop-shadow(0 3px 5px rgba(0,0,0,.35)); }
 /* opening notice */
-.hero { position: relative; overflow: hidden; margin-top: 16px; background: var(--ef-panel); border: 2px solid var(--ef-ink); border-left: 12px solid var(--ef-yellow); padding: 18px 22px 20px; }
+.hero { position: relative; overflow: hidden; margin-top: 16px; background: var(--ef-panel); border: 2px solid var(--ef-edge); border-left: 12px solid var(--ef-yellow); padding: 18px 22px 20px; }
 .hero .art { position: absolute; right: 16px; top: 8px; width: 270px; height: 116px; background: right center / auto 100%% no-repeat; }
 .hero.pic:after { content: none; }
 .hero.pic h2 { padding-right: 280px; }
-.hero:after { content: "EVENT"; position: absolute; right: 12px; top: -28px; font-family: var(--ef-num); font-weight: 700; font-size: 124px; letter-spacing: 6px; color: rgba(0,0,0,.05); }
+.hero:after { content: "EVENT"; position: absolute; right: 12px; top: -28px; font-family: var(--ef-num); font-weight: 700; font-size: 124px; letter-spacing: 6px; color: rgba(255,255,255,.05); }
 .hero .hk, .hero h2, .hero .end, .hero .from { position: relative; z-index: 1; }
 .hero .hk { display: flex; align-items: center; gap: 10px; font-size: 15px; color: var(--ef-sub); }
-.hero .hk i { font-style: normal; font-weight: 900; font-size: 15px; padding: 1px 10px; background: var(--ef-ink); color: var(--ef-yellow); letter-spacing: 2px; }
+.hero .hk i { font-style: normal; font-weight: 900; font-size: 15px; padding: 1px 10px; background: var(--ef-chip); color: var(--ef-yellow); letter-spacing: 2px; }
 .hero h2 { margin-top: 8px; font-size: 46px; font-weight: 900; line-height: 1.2; }
-.hero .end { margin-top: 14px; display: flex; align-items: stretch; border: 2px solid var(--ef-ink); }
-.hero .end span { flex: none; display: flex; align-items: center; padding: 0 18px; background: var(--ef-ink); color: var(--ef-yellow); font-size: 20px; font-weight: 900; letter-spacing: 4px; }
-.hero .end b { flex: 1; padding: 8px 18px; background: var(--ef-yellow); font-family: var(--ef-num), var(--ef-cjk); font-weight: 700; font-size: 38px; line-height: 1.2; letter-spacing: 1px; }
-.hero .end em { flex: none; display: flex; align-items: center; padding: 0 18px; font-style: normal; font-size: 18px; font-weight: 700; background: #fff; border-left: 2px solid var(--ef-ink); }
+.hero .end { margin-top: 14px; display: flex; align-items: stretch; border: 2px solid var(--ef-edge); }
+.hero .end span { flex: none; display: flex; align-items: center; padding: 0 18px; background: var(--ef-chip); color: var(--ef-yellow); font-size: 20px; font-weight: 900; letter-spacing: 4px; }
+.hero .end b { flex: 1; padding: 8px 18px; background: var(--ef-yellow); font-family: var(--ef-num), var(--ef-cjk); font-weight: 700; font-size: 38px; line-height: 1.2; letter-spacing: 1px; color: var(--ef-on); }
+.hero .end em { flex: none; display: flex; align-items: center; padding: 0 18px; font-style: normal; font-size: 18px; font-weight: 700; background: var(--ef-panel-2); border-left: 2px solid var(--ef-edge); }
 .hero .from { margin-top: 10px; font-size: 16px; color: var(--ef-sub); }
 """
 

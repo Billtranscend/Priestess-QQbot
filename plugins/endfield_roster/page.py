@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections import Counter
 from datetime import datetime
@@ -16,11 +17,14 @@ from plugins.open_box import COUNT, PAGE, UNOWNED
 from plugins.skland.schemas.ef_card import Domain, EndfieldCard, Equip, Operator, PlayerBase, Weapon
 
 from .missing import MissingOperator
-from .query import ELEMENTS, rarity_of, skill_levels
+from .query import ELEMENTS, PROFESSIONS, rarity_of, skill_levels
 
 WIDTH = 1000
 QUALITY = 55  # 晚上往 QQ 上传慢，等待时间取决于大小
 PER_PAGE = 20  # 按屏幕宽度看，首页约一屏多一点，后面的页不到一屏
+SUITS = 2  # 装备旁边只有两行的位置
+LONG_NAME = 5  # 名字比这么多个字还长就小一号，不碰到右边的潜能
+LONG_SUIT = 4  # 套装名比这么多个汉字还长就小一号，不伸出格子
 
 NO_WEAPON = "未装备武器"
 NO_GEAR = "未穿装备"
@@ -28,7 +32,6 @@ NO_SUIT = "未成套"
 ORDER = "练度高的在前"
 FULL = "已回满"
 FULL_IN = "{}小时{}分后回满"
-NOTES = ("全部指令发 <b>/skl帮助</b> 查看，数据以游戏内为准",)
 CONTROL_CENTER = 0  # 总控中枢在 spaceShip 里的房间类型
 REGIONS = {"domain_1": "四号谷地", "domain_2": "武陵"}  # 回答里没写地区名时按编号认
 UNKNOWN_REGION = "未知据点"
@@ -36,132 +39,139 @@ SLOTS = ("bodyEquip", "armEquip", "firstAccessory", "secondAccessory")
 MASTERY_FROM = 10  # 技能 10-12 级是专精；游戏里显示为三个依次点亮的六边形
 MAX_POTENTIAL = 5
 
-RARITY_COLOR = {6: "#FF7101", 5: "#FFCC00", 4: "#A85FD6", 3: "#00B0FF"}
-PLAIN_COLOR = "#5a6478"  # 认不出稀有度时
-ICONS = Path(__file__).with_name("icons") / "property"
+RARITY_COLOR = {6: "#fe5a00", 5: "#ffbb03", 4: "#9451f9", 3: "#26bafb"}  # 官网、游戏里的星级颜色
+PLAIN_COLOR = "#7d7d7d"  # 认不出稀有度时
+ICONS = Path(__file__).with_name("icons")
 ELEMENT_ICON = dict(zip(ELEMENTS, ("fire", "cryst", "pulse", "natural", "physical")))
+ELEMENT_COLOR = {"灼热": "#ff623d", "寒冷": "#21c6d0", "电磁": "#ffc000", "自然": "#9edc23", "物理": "#888888"}  # 和图标自带的底色一样
+PROFESSION_ICON = dict(zip(PROFESSIONS, ("striker", "guard", "defender", "vanguard", "caster", "supporter")))
+MODEL = re.compile(r"·(.型)$")  # 几件装备用同一张图，名字只差这个型号
+
+# 游戏里的潜能标：同一条边转五次拼成五角星，每一潜点亮一条，按这个先后；边画在以星星正中为原点、半径 100 的圆里
+STAR_EDGE = "-57,17.5 63,17.5 97,36.5 -23,36.5"
+STAR_TURNS = (-144, 144, 72, 0, -72)
 
 CSS = """
-body { width: %dpx; padding: 18px; }
+body { width: %dpx; padding: 0 24px 24px; }
 img { display: block; object-fit: contain; }
-.ph { background: var(--ef-panel-2); }
+i, s, u, em { font-style: normal; text-decoration: none; }
+.ph { background: var(--ef-chip); }
+.strip { display: block; height: 4px; background: var(--ef-strip); }
 
 /* 页头：UID 单独放大，别人要照着它核对、加好友 */
-.ef-head { display: flex; align-items: center; gap: 17px; padding: 13px 20px 21px 29px; }
-.ef-head .me { flex: none; width: 89px; height: 89px; border: 1px solid #6a6a64; background: var(--ef-dark-2); }
-.ef-head .me img, .ef-head .me .ph { width: 87px; height: 87px; background: var(--ef-dark-2); }
-.ef-head .who { flex: 1; min-width: 0; }
-.ef-head h1 { margin: 0; font-size: 37px; line-height: 44px; overflow-wrap: anywhere; }
-.ef-head p { display: flex; flex-wrap: wrap; column-gap: 18px; margin-top: 4px;
-  font-size: 21px; line-height: 30px; color: #c9c9c2; }
-.ef-head p b { font: 600 27px var(--ef-num); color: #f4f4f0; }
-.ef-head p em { padding: 0 9px; font-style: normal; background: var(--ef-yellow); color: var(--ef-ink); }
-.ef-head .side { flex: none; text-align: right; }
-.ef-head .side small { display: block; font: 600 21px/26px var(--ef-num); letter-spacing: 3px;
-  color: var(--ef-yellow); }
-.ef-head .side b { font: 700 42px/44px var(--ef-num); letter-spacing: 1.5px; }
-.ef-head .side span { font-size: 21px; line-height: 26px; color: #c9c9c2; }
+.hero { position: relative; display: flex; gap: 22px; padding: 28px 0 20px 18px; }
+.hero:before { content: ""; position: absolute; right: -24px; top: 0; width: 420px; height: 330px;  /* 官网背景上的大圆 */
+  background: radial-gradient(circle at 266px 118px, transparent 236px, rgba(255, 255, 255, .10) 237px 238px, transparent 239px 262px,
+    rgba(255, 255, 255, .05) 263px 270px, transparent 271px); -webkit-mask-image: linear-gradient(#000 40%%, transparent 96%%); }
+.hero > * { position: relative; }
+.hero .me { flex: none; align-self: flex-start; width: 122px; background: #fff; }
+.hero .me img, .hero .me .ph { width: 122px; height: 122px; }
+.hero .me .strip { height: 6px; }
+.hero section { flex: 1; min-width: 0; }
+.hero h1 { margin-top: 4px; font-size: 42px; line-height: 52px; font-weight: 900; overflow-wrap: anywhere; }
+.uid, .kv div { display: inline-flex; background: var(--ef-plate); color: var(--ef-on); white-space: nowrap; }
+.uid i, .kv i { flex: none; background: var(--ef-chip); color: var(--ef-ink); }
+.uid { margin-top: 8px; font: 700 28px/34px var(--ef-num); letter-spacing: 1px; }
+.uid i { padding: 0 10px; font-weight: 600; font-size: 21px; }
+.uid b { padding: 0 12px; }
+.hero .ef-tag { margin-left: 6px; padding: 0 10px; vertical-align: 2px; font-size: 19px; line-height: 32px; }
+.hero .facts { flex: none; text-align: right; font-size: 18px; line-height: 26px; color: var(--ef-sub); }
+.facts strong { display: block; font: 600 27px/32px var(--ef-num); letter-spacing: 1px; color: var(--ef-ink); }
+.kv { display: grid; grid-template-columns: repeat(2, 206px); gap: 8px; margin-bottom: 4px; }
+.kv i { padding: 0 9px; font-size: 18px; line-height: 34px; }
+.kv b { flex: 1; text-align: center; font: 700 24px/34px var(--ef-num); }
+.kv s { font-size: .8em; color: #7c7c7c; }
+.kv div:first-child i { background: var(--ef-yellow); color: var(--ef-on); }
 
-/* 账号的数字：上排每天在变，下排是攒下的 */
-.nums { display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); gap: 1px; margin-top: 10px;
-  background: var(--ef-line); border: 1px solid var(--ef-line); border-top: 3px solid var(--ef-ink); }
-.nums div { grid-column: span 5; padding: 6px 11px 7px; background: var(--ef-panel); white-space: nowrap; }
-.nums div:first-child { grid-column: span 10; }
-.nums div:nth-child(n+6) { grid-column: span 6; display: flex; align-items: center; justify-content: space-between;
-  padding: 3px 11px 4px; }
-.nums small { display: block; font-size: 20px; line-height: 26px; color: var(--ef-sub); }
-.nums b { font: 700 36px/37px var(--ef-num); }
-.nums b i { font-style: normal; font-weight: 600; font-size: 26px; color: var(--ef-sub); }
-.nums em { margin-left: 10px; font-style: normal; font-size: 20px; }
+/* 攒下的数字 */
+.saved { position: relative; display: grid; grid-template-columns: repeat(6, 1fr); margin-left: 18px; border-top: 1px solid #4d4d4d; }
+.saved div { padding: 9px 0 12px 14px; border-left: 1px solid var(--ef-line-2); }
+.saved div:first-child { padding-left: 0; border-left: 0; }
+.saved b { display: block; font: 600 42px/44px var(--ef-num); letter-spacing: .5px; }
+.saved small { font-size: 18px; color: var(--ef-sub); }
 
-/* 据点：一个地区一排，每格底边的黄条是库存 */
-.areas { display: grid; gap: 1px; margin-top: 10px; background: var(--ef-line); border: 1px solid var(--ef-line); }
-.area { display: grid; grid-template-columns: 238px minmax(0, 1fr); gap: 1px; }
-.region { padding: 6px 11px 7px; background: var(--ef-dark-2); color: #f4f4f0; white-space: nowrap; }
-.region b { font-size: 24px; line-height: 30px; }
-.region i { margin-left: 9px; padding: 0 7px; background: var(--ef-yellow); color: var(--ef-ink);
-  font: 700 21px var(--ef-num); }
-.region p { font-size: 19px; line-height: 28px; color: #c9c9c2; }
-.towns { display: grid; grid-template-columns: repeat(auto-fit, minmax(236px, 1fr)); gap: 1px; }
-.town { position: relative; display: flex; align-items: center; gap: 9px; padding: 6px 9px 10px;
-  background: var(--ef-panel); white-space: nowrap; }
-.town img, .town .ph { flex: none; width: 47px; height: 47px; border: 1px solid var(--ef-line); }
-.town small { display: block; font-size: 20px; line-height: 26px; }
-.town i { margin-right: 9px; font: 600 21px var(--ef-num); color: var(--ef-sub); }
-.town u { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; background: rgba(20,20,20,.09); }
-.town u:before { content: ""; display: block; width: var(--held); height: 100%%; background: var(--ef-yellow); }
-.areas .sum { font: 700 26px/27px var(--ef-num); } .areas .sum s { font-size: .72em; text-decoration: none; }
+/* 据点：一个地区一块，白线是库存 */
+.areas { position: relative; display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 12px; margin: 4px 0 0 18px; }
+.area { padding: 10px 15px 14px; background: var(--ef-panel); border-top: 3px solid var(--ef-chip); white-space: nowrap; }
+.area h4 { display: flex; align-items: baseline; font-size: 24px; line-height: 32px; font-weight: 900; }
+.area h4 i { margin-left: 10px; font: 600 21px var(--ef-num); color: #c4c4c4; }
+.area h4 span { margin-left: auto; font-size: 17px; font-weight: 400; color: var(--ef-sub); }
+.area .sum { font: 600 21px/24px var(--ef-num); color: var(--ef-ink); }
+.area .sum s { font-size: .76em; }
+.town { display: grid; grid-template-columns: 1fr auto; margin-top: 4px; font-size: 18px; line-height: 24px; color: #dcdcdc; }
+.town u { grid-column: span 2; height: 3px; margin-top: 1px; background: linear-gradient(90deg, #f0f0f0 var(--held), var(--ef-chip) var(--held)); }
 
-h3 { display: flex; align-items: center; gap: 11px; margin: 11px 0 8px; font-size: 28px; line-height: 32px; }
-h3:before { content: ""; width: 8px; height: 24px; background: var(--ef-yellow); box-shadow: 0 0 0 1px var(--ef-ink); }
-h3 small { margin-left: auto; font-size: 21px; font-weight: 400; color: var(--ef-sub); }
-h3 small b { margin-left: 11px; font: 700 27px var(--ef-num); letter-spacing: .5px; color: var(--ef-ink); }
+.title { display: flex; align-items: flex-end; margin: 23px 0 13px 18px; }
+.title h3 { margin-top: 3px; font-size: 32px; line-height: 38px; font-weight: 900; }
+.title p { margin-left: auto; font-size: 19px; color: var(--ef-sub); }
+.title p b { margin-left: 10px; font: 600 26px var(--ef-num); color: var(--ef-ink); }
 
-/* 干员：头像下面是星星，脸上什么都不压 */
-.wall { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 9px; }
-.ef-head + .wall { margin-top: 11px; }
-.op { padding: 7px; background: var(--ef-panel); border: 1px solid var(--ef-line); border-left: 6px solid var(--c); }
-.up { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 11px; align-items: center; }
-.av { background: var(--ef-panel-2); border: 1px solid var(--ef-ink); }
-.av img, .av .ph { width: 98px; height: 98px; object-fit: cover; }
-.av p { height: 19px; background: var(--ef-dark); color: var(--c);
-  font-size: 15px; line-height: 18px; letter-spacing: -.5px; text-align: center; }
-.nm { display: flex; align-items: center; gap: 7px; min-height: 40px;
-  font-size: 35px; font-weight: 900; line-height: 38px; }
-.nm > * { flex: none; }
-.nm > :first-child { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.lv { font: 700 30px/1 var(--ef-num); }
-.lv i { margin-right: 1px; font-style: normal; font-weight: 600; font-size: .62em; }
-.kd { display: flex; align-items: center; gap: 3px; margin-left: auto;
-  font-size: 20px; font-weight: 400; color: var(--ef-sub); }
-.kd img { width: 27px; height: 27px; }
-.hold { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; }
-.wp { font-size: 26px; line-height: 38px; }
-.wp span { white-space: nowrap; }
-.wp .lv { margin: 0 8px 0 7px; font-size: 29px; }
-.pot { display: inline-flex; background: var(--ef-panel); border: 1px solid var(--ef-ink);
-  font-size: 18px; font-weight: 400; line-height: 26px; }
-.pot i { padding: 0 3px; font-style: normal; background: var(--ef-ink); color: #f4f4f0; }
-.pot b { min-width: 22px; font: 700 25px/26px var(--ef-num); text-align: center; }
-.pot.full b { background: var(--ef-yellow); }
-.wp .pot, .wp .pot b { line-height: 24px; } .wp .pot { vertical-align: 3px; }
-.su { font-size: 23px; line-height: 34px; }
-.su span { margin-right: 8px; white-space: nowrap; }
-.su b { font: 700 26px/1 var(--ef-num); }
-.none { color: var(--ef-faint); }
-.low { display: flex; justify-content: space-between; margin-top: 7px; }
-.low div { display: flex; }
-.low > div { gap: 4px; }
-.sk { align-items: center; width: 62px; height: 47px; background: var(--ef-dark-2); border: 1px solid var(--ef-ink); }
-.sk img, .sk .ph { flex: none; width: 31px; height: 31px; margin-left: 1px; }
-.sk .ph { background: #3a3b3f; }
-.sk b { flex: 1; font: 700 33px var(--ef-num); text-align: center; color: #fff; }
-.sk svg { width: 27px; height: 29px; margin: 0 auto; }
-.sk polygon { fill: #5c5d62; }
-.sk polygon.on { fill: var(--ef-yellow); }
-.eq { display: flex; align-items: center; justify-content: center; width: 44px; height: 47px;
-  background: #fbfbf9; border: 1px solid var(--ef-line); border-bottom: 3px solid var(--c); }
-.eq img { width: 40px; height: 40px; }
-.eq.empty { background: none; border: 1px dashed var(--ef-line); }
-.hold .eq { flex: none; width: 72px; height: 74px; }
-.hold .eq img { width: 68px; height: 68px; }
+/* 干员：左边照官网的干员牌，下面一条是稀有度 */
+.wall { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+.hero + .wall { margin-top: 2px; }
+.op { position: relative; height: 206px; padding: 7px 11px 0 165px; background: var(--ef-panel); border-radius: 3px; overflow: hidden; white-space: nowrap; }
+.card { position: absolute; left: 0; top: 0; width: 152px; height: 206px; background: #fff; border-bottom: 6px solid var(--c); }
+.pic { height: 160px; overflow: hidden; background: linear-gradient(90deg, transparent 60%%, #f0f0f0 60%%),
+  repeating-linear-gradient(-45deg, rgba(0, 0, 0, .055) 0 1px, transparent 1px 5px), #fafafa; }
+.pic img, .pic .ph { width: 152px; height: 172px; object-fit: cover; object-position: top; }
+.card .strip { width: 78px; }
+.card p { display: flex; align-items: center; height: 36px; padding: 0 7px 0 8px; font-size: 18px; color: var(--ef-on); }
+.card p > b { flex: 1; font: 700 34px/36px var(--ef-num); }
+.card p > b i { margin-right: 3px; font-size: .5em; }
+.card p img { width: 27px; height: 27px; background: #2a2a2a; }
+.nm { display: flex; align-items: center; height: 40px; font-size: 31px; font-weight: 900; }
+.nm.long { font-size: 24px; }
+.nm .pot, .wp .pot { margin-left: auto; }
+.pot { display: inline-flex; align-items: center; font: 700 26px/34px var(--ef-num); }
+.pot svg { width: 35px; height: 35px; margin-right: 4px; }
+.pot polygon { fill: var(--ef-off); stroke: var(--ef-panel); stroke-width: 4; }
+.pot .on { fill: var(--ef-ink); }
+.pot.full { color: var(--ef-yellow); }
+.pot.full .on { fill: var(--ef-yellow); }
+.wp { display: flex; align-items: center; height: 46px; margin-top: 2px; padding-right: 8px; background: var(--ef-lit); border-left: 4px solid var(--c); }
+.wp > img, .wp > .ph { flex: none; width: 62px; height: 42px; margin: 0 8px 0 6px; }
+.wp em { display: block; font-size: 20px; line-height: 23px; }
+.wp small { font: 600 18px/19px var(--ef-num); color: #b0b0b0; }
+.wp small i { margin-right: 3px; font-size: .8em; }
+.wp .pot { font-size: 23px; }
+.wp .pot svg { width: 31px; height: 31px; }
+.wp .pot polygon { stroke: var(--ef-lit); }
+.sks { display: flex; justify-content: space-between; height: 35px; margin-top: 7px; }
+.sk { display: flex; align-items: center; width: 71px; }
+.sk img, .sk .ph { flex: none; width: 35px; height: 35px; padding: 3px; background: #333; }
+.sk svg { width: 29px; height: 31px; margin-left: 4px; }
+.sk polygon { fill: var(--ef-off); }
+.sk .on { fill: var(--ef-yellow); }
+.sk b { margin-left: 9px; font: 700 26px/35px var(--ef-num); color: #c9c9c9; }
+.gear { display: flex; align-items: center; gap: 5px; height: 53px; margin-top: 8px; }
+.eq { position: relative; width: 45px; height: 53px; background: repeating-linear-gradient(-45deg, rgba(0, 0, 0, .055) 0 1px, transparent 1px 5px), #f1f1f1;
+  border-bottom: 4px solid var(--c); }
+.eq img { width: 41px; height: 36px; margin: 6px 2px 0; }
+.eq.empty { background: none; border: 1px dashed var(--ef-edge); }
+/* 型号另占一条，不压着图 */
+.eq.kind img { margin-top: 0; }
+.eq u { position: absolute; left: 0; right: 0; bottom: 0; height: 14px; text-align: center; font-size: 13px; line-height: 15.6px; font-weight: 700;
+  background: #d9d9d9; color: var(--ef-on); }
+.eq u i { display: block; transform: translateY(-.8px); }  /* 字只能按整格挪，再抬一个像素才在正中 */
+.su { margin-left: 5px; font-size: 17px; line-height: 23px; color: #c2c2c2; }
+.su b { font: 600 20px/23px var(--ef-num); }
+.su .long { font-size: 14px; }
+.none { font-size: 19px; color: var(--ef-faint); }
+.wp.none { padding-left: 12px; border: 0; }
 
 /* 未拥有：头像灰掉，内容少，一排放三位 */
 .wall.rest { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.rest .op { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 11px; align-items: center;
-  border-left-color: var(--ef-faint); }
-.rest .av img { filter: grayscale(1); opacity: .55; }
-.rest .nm { font-size: 32px; }
-.rest .kd { margin: 0; font-size: 22px; line-height: 30px; }
-.rest .ef-tag { margin-top: 5px; font-size: 18px; line-height: 24px;
-  color: var(--ef-sub); border-color: var(--ef-faint); }
+.rest .op { height: 126px; padding: 14px 8px 0 134px; }
+.rest .card { width: 120px; height: 126px; background: var(--ef-chip); }
+.rest .card img, .rest .card .ph { width: 120px; height: 120px; object-fit: cover; filter: grayscale(1); opacity: .5; }
+.rest .nm { font-size: 27px; }
+.rest .nm.long { font-size: 21px; }
+.kd { display: flex; align-items: center; margin-top: 8px; font-size: 18px; color: var(--ef-sub); }
+.kd img { width: 27px; height: 27px; background: #2a2a2a; }
+.kd .ef-tag { margin-left: 9px; font-size: 18px; line-height: 23px; color: var(--ef-sub); }
 
-/* 页尾说明只留一行，正好给看图时盖在底部的按钮让位 */
-.ef-tail { min-height: 0; margin-top: 12px; padding: 20px 24px 17px 33px; }
-.ef-tail .t { display: none; }
-.ef-tail .ln { font-size: 21px; }
-.ef-tail .wm { bottom: -20px; font-size: 107px; }
-.ef-foot { margin-top: 10px; font-size: 19px; }
+.ef-foot { margin-top: 14px; font-size: 18px; }
+.ef-foot .mark { font-size: 19px; }
 """ % WIDTH
 
 
@@ -200,72 +210,62 @@ def _img(url: str) -> str:
 
 # ── 账号 ─────────────────────────────────────────────────────────
 
-def _home_head(base: PlayerBase) -> str:
-    facts = [
-        escape(base.serverName), f"权限等级 <b>{base.level}</b>", f"探索等级 <b>{base.worldLevel}</b>",
-        f"苏醒日 <b>{day}</b>" if (day := _day(base.createTime)) else "",
-        f"主线「{escape(base.mainMission.description)}」" if base.mainMission.description else "",
-    ]
-    shown = "".join(f"<span>{fact}</span>" for fact in facts if fact)
+def hero(base: PlayerBase, facts: str, *tags: str) -> str:
+    """页头：谁的卡，右边是 facts；tags 写在 UID 后面。"""
+    chosen = "".join(f' <span class="ef-tag y">{escape(tag)}</span>' for tag in tags if tag)
     return (
-        f'<div class="ef-head"><div class="me">{_img(base.avatarUrl)}</div>'
-        f'<div class="who"><h1>{escape(base.name)}</h1><p>{shown}</p></div>'
-        f'<div class="side"><small>UID</small><b>{escape(base.roleId)}</b></div></div>'
-    )
-
-
-def _list_head(base: PlayerBase, summary: str, count: int, number: int, total: int) -> str:
-    chosen = f"<em>{escape(summary)}</em>" if summary else ""
-    return (
-        f'<div class="ef-head"><div class="who"><h1>{escape(base.name)}</h1>'
-        f"<p><span>UID <b>{escape(base.roleId)}</b></span>{chosen}</p></div>"
-        f'<div class="side"><small>{PAGE.format(number, total)}</small><span>{COUNT.format(count)}</span></div></div>'
+        f'<div class="hero"><div class="me">{_img(base.avatarUrl)}<i class="strip"></i></div>'
+        f'<section><div class="ef-kick">Endministrator</div><h1>{escape(base.name)}</h1>'
+        f'<div class="uid"><i>UID</i><b>{escape(base.roleId)}</b></div>{chosen}</section><div class="facts">{facts}</div></div>'
     )
 
 
 def _of(held: int, limit: int) -> str:
-    return f"{held}<i> / {limit}</i>"
+    return f"{held}<s> / {limit}</s>"
 
 
-def _numbers(card: EndfieldCard, now: float) -> str:
-    dungeon = card.dungeon
+def _home_head(card: EndfieldCard, now: float) -> str:
+    base, dungeon = card.base, card.dungeon
     held, limit = int(dungeon.curStamina or 0), int(dungeon.maxStamina or 0)
     left = max(0.0, float(dungeon.maxTs) - now) if dungeon.maxTs else 0.0
     note = FULL if held >= limit or left <= 0 else FULL_IN.format(int(left // 3600), int(left % 3600 // 60))
-    collections = [collection for domain in card.domain for collection in domain.collections]
-    control = next((room.level for room in card.spaceShip.rooms if room.type == CONTROL_CENTER), 0)
-    cells = [
+    day = _day(base.createTime)
+    numbers = "".join(f"<div><i>{name}</i><b>{value}</b></div>" for name, value in (
+        ("理智", _of(held, limit)),
+        ("权限等级", base.level),
         ("日常活跃", _of(card.dailyMission.dailyActivation, card.dailyMission.maxDailyActivation)),
+        ("探索等级", base.worldLevel),
         ("周常分数", _of(card.weeklyMission.score, card.weeklyMission.total)),
         ("通行证", _of(card.bpSystem.curLevel, card.bpSystem.maxLevel)),
-        ("总控中枢", f"<i>Lv.</i>{control}"),
+    ))
+    more = " · ".join(filter(None, (f"理智 {note}", escape(base.serverName), day and f"苏醒日 {day}")))
+    return hero(base, f'<div class="kv">{numbers}</div>{more}')
+
+
+def _saved(card: EndfieldCard) -> str:
+    collections = [collection for domain in card.domain for collection in domain.collections]
+    cells = "".join(f"<div><b>{value}</b><small>{name}</small></div>" for name, value in (
         ("干员", card.base.charNum or len(card.chars)),
         ("武器", card.base.weaponNum),
         ("醚质", sum(collection.puzzleCount for collection in collections)),
         ("储藏箱", sum(collection.trchestCount for collection in collections)),
         ("光荣之路", card.achieve.count),
-    ]
-    first = f"<div><small>理智</small><b>{_of(held, limit)}</b><em>{note}</em></div>"
-    return f'<div class="nums">{first}{"".join(f"<div><small>{a}</small><b>{b}</b></div>" for a, b in cells)}</div>'
+        ("总控中枢", next((room.level for room in card.spaceShip.rooms if room.type == CONTROL_CENTER), 0)),
+    ))
+    return f'<div class="saved">{cells}</div>'
 
 
 def _area(domain: Domain) -> str:
     """一个地区的调度券，和下属聚落的库存。"""
     held = domain.moneyMgr
-    money = f"<p>调度券 {_sum(_number(held.count), _number(held.total))}</p>" if held else ""
+    money = f"<span>调度券 {_sum(_number(held.count), _number(held.total))}</span>" if held else ""
     towns = []
     for town in domain.settlements:
         left, limit = _number(town.remainMoney), _number(town.moneyMax)
         share = min(round(left / limit * 100), 100) if left and limit and limit > 0 else 0
-        towns.append(
-            f'<div class="town">{_img(town.officerCharAvatar)}<div><small>{escape(town.name)}</small>'
-            f'<i>Lv.{town.level}</i>{_sum(left, limit)}</div><u style="--held:{share}%"></u></div>'
-        )
+        towns.append(f'<div class="town">{escape(town.name)}{_sum(left, limit)}<u style="--held:{share}%"></u></div>')
     name = domain.name or REGIONS.get(domain.domainId, UNKNOWN_REGION)
-    return (
-        f'<div class="area"><div class="region"><b>{escape(name)}</b><i>Lv.{domain.level}</i>{money}</div>'
-        f'<div class="towns">{"".join(towns)}</div></div>'
-    )
+    return f'<div class="area"><h4>{escape(name)}<i>LV {domain.level}</i>{money}</h4>{"".join(towns)}</div>'
 
 
 # ── 干员 ─────────────────────────────────────────────────────────
@@ -275,11 +275,13 @@ def _color(stars: int) -> str:
 
 
 def _potential(level: int) -> str:
-    return f'<span class="pot{" full" if level >= MAX_POTENTIAL else ""}"><i>潜</i><b>{level}</b></span>'
-
-
-def _level(level: int) -> str:
-    return f'<b class="lv"><i>Lv.</i>{level}</b>'
+    """潜能标太小，数不清亮了几条，旁边写上数字。"""
+    edges = "".join(
+        f'<polygon points="{STAR_EDGE}" transform="rotate({turn})"{" class=\"on\"" if n < level else ""}/>'
+        for n, turn in enumerate(STAR_TURNS)
+    )
+    full = " full" if level >= MAX_POTENTIAL else ""
+    return f'<span class="pot{full}"><svg viewBox="-100 -100 200 200">{edges}</svg>{level}</span>'
 
 
 def _hexagon(cx: float, cy: float) -> str:
@@ -301,70 +303,75 @@ def _skill(icon: str, level: int | None) -> str:
     return f'<div class="sk">{_img(icon)}{shown}</div>'
 
 
-def _thing(icon: str, rarity: str) -> str:
-    return f'<div class="eq" style="{_color(rarity_of(rarity))}">{_img(icon)}</div>'
+def _piece(equip: Equip | None) -> str:
+    """一件装备；名字带型号的写上型号，没穿的是空格子。"""
+    if not equip or not equip.equipData.iconUrl:
+        return '<div class="eq empty"></div>'
+    data = equip.equipData
+    model = MODEL.search(data.name)
+    css, said = (" kind", f"<u><i>{escape(model[1])}</i></u>") if model else ("", "")
+    return f'<div class="eq{css}" style="{_color(rarity_of(data.rarity.key))}">{_img(data.iconUrl)}{said}</div>'
 
 
-def _gear(worn: list[Equip | None]) -> str:
-    """四个位置的装备，没穿的是空格子；一件都没穿就什么都不画。"""
-    if not any(worn):
-        return ""
-    return "".join(
-        _thing(equip.equipData.iconUrl, equip.equipData.rarity.key) if equip and equip.equipData.iconUrl
-        else '<div class="eq empty"></div>' for equip in worn
-    )
+def _suit(name: str, count: int) -> str:
+    small = " class=\"long\"" if sum(letter > "\xff" for letter in name) > LONG_SUIT else ""
+    return f"<span{small}>{escape(name)}</span><b>×{count}</b>"
 
 
 def _suits(worn: list[Equip | None]) -> str:
-    """各套装穿了几件，多的在前。"""
-    if not any(worn):
-        return f'<div class="su none">{NO_GEAR}</div>'
+    """穿得最多的两套各穿了几件。"""
     suits = [equip.equipData.suit for equip in worn if equip]
-    pieces = Counter(suit.name for suit in suits if suit and suit.name).most_common()
+    pieces = Counter(suit.name for suit in suits if suit and suit.name).most_common(SUITS)
     if not pieces:
         return f'<div class="su none">{NO_SUIT}</div>'
-    return f'<div class="su">{"".join(f"<span>{escape(name)}<b>×{n}</b></span>" for name, n in pieces)}</div>'
+    return f'<div class="su">{"<br>".join(_suit(*piece) for piece in pieces)}</div>'
 
 
-def _held(weapon: Weapon) -> tuple[str, str]:
-    """武器的一行字和它的图。"""
+def _gear(worn: list[Equip | None]) -> str:
+    """四个位置的装备和套装；一件都没穿就只说一句。"""
+    if not any(worn):
+        return f'<div class="gear su none">{NO_GEAR}</div>'
+    return f'<div class="gear">{"".join(map(_piece, worn))}{_suits(worn)}</div>'
+
+
+def _held(weapon: Weapon) -> str:
     data = weapon.weaponData
     if not data.name:
-        return f'<div class="wp none">{NO_WEAPON}</div>', ""
-    trained = f"<span>{_level(weapon.level)}{_potential(weapon.refineLevel)}</span>"
-    return f'<div class="wp">{escape(data.name)}{trained}</div>', _thing(data.iconUrl, data.rarity.key)
+        return f'<div class="wp none">{NO_WEAPON}</div>'
+    return (
+        f'<div class="wp" style="{_color(rarity_of(data.rarity.key))}">{_img(data.iconUrl)}'
+        f"<div><em>{escape(data.name)}</em><small><i>LV</i>{weapon.level}</small></div>{_potential(weapon.refineLevel)}</div>"
+    )
 
 
-def _kind(element: str, profession: str) -> str:
-    """属性图标和职业；认不出的属性写名字。"""
-    icon = ELEMENT_ICON.get(element)
-    return (_img((ICONS / f"{icon}.png").as_uri()) if icon else escape(element)) + escape(profession)
+def _icons(element: str, profession: str) -> str:
+    """职业和属性；没有图标的写名字。"""
+    return "".join(
+        _img((ICONS / folder / f"{icons[name]}.png").as_uri()) if name in icons else escape(name)
+        for folder, icons, name in (("profession", PROFESSION_ICON, profession), ("property", ELEMENT_ICON, element))
+    )
 
 
-def _avatar(picture: str, stars: int) -> str:
-    return f'<div class="av">{_img(picture)}<p>{"★" * min(stars, 6)}</p></div>'
+def _name(name: str, after: str = "") -> str:
+    return f'<div class="nm{" long" if len(name) > LONG_NAME else ""}">{escape(name)}{after}</div>'
 
 
 def _tile(char: Operator) -> str:
-    data, stars = char.charData, rarity_of(char.charData.rarity.key)
+    data = char.charData
     worn = [getattr(char, slot) for slot in SLOTS]
-    weapon, picture = _held(char.weapon)
     skills = "".join(_skill(*skill) for skill in skill_levels(char))
     return (
-        f'<div class="op" style="{_color(stars)}"><div class="up">{_avatar(data.avatarSqUrl, stars)}<div>'
-        f'<div class="nm"><span>{escape(data.name)}</span>{_level(char.level)}{_potential(char.potentialLevel)}'
-        f'<span class="kd">{_kind(data.property.value, data.profession.value)}</span></div>'
-        f'<div class="hold"><div>{weapon}{_suits(worn)}</div>{picture}</div></div></div>'
-        f'<div class="low"><div>{skills}</div><div>{_gear(worn)}</div></div></div>'
+        f'<div class="op" style="{_color(rarity_of(data.rarity.key))}">'
+        f'<div class="card"><div class="pic">{_img(data.avatarRtUrl or data.avatarSqUrl)}</div><i class="strip"></i>'
+        f"<p><b><i>LV</i>{char.level}</b>{_icons(data.property.value, data.profession.value)}</p></div>"
+        f'{_name(data.name, _potential(char.potentialLevel))}{_held(char.weapon)}<div class="sks">{skills}</div>{_gear(worn)}</div>'
     )
 
 
 def _missing_tile(operator: MissingOperator, picture: str) -> str:
     return (
-        f'<div class="op" style="{_color(operator.stars)}">{_avatar(picture, operator.stars)}'
-        f'<div><div class="nm"><span>{escape(operator.name)}</span></div>'
-        f'<div class="kd">{_kind(operator.element, operator.profession)}</div>'
-        f'<span class="ef-tag">{UNOWNED}</span></div></div>'
+        f'<div class="op" style="{_color(operator.stars)}"><div class="card">{_img(picture)}</div>{_name(operator.name)}'
+        f'<div class="kd">{_icons(operator.element, operator.profession)}<span class="ef-tag">{UNOWNED}</span></div></div>'
     )
 
 
@@ -378,28 +385,32 @@ def missing_wall(operators: list[MissingOperator], pictures: list[str]) -> str:
 
 # ── 整页 ─────────────────────────────────────────────────────────
 
-def _page(top: str, tiles: str, now: float) -> str:
+def page_html(top: str, tiles: str, now: float) -> str:
     made = time.strftime("%Y-%m-%d %H:%M", time.localtime(now))
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ef_theme.css()}{CSS}</style></head><body class="ef">'
-        f"{top}{tiles}"
-        f'{ef_theme.foot(f"数据来源 森空岛 · {made}", notes=NOTES)}</body></html>'
+        f'{top}{tiles}{ef_theme.foot(f"数据来源 森空岛 · {made}", tail=False)}</body></html>'
     )
 
 
-def _taken_at(card: EndfieldCard) -> float:
+def taken_at(card: EndfieldCard) -> float:
     return float(card.currentTs) if card.currentTs else time.time()
+
+
+def title(kicker: str, text: str, note: str = "") -> str:
+    """一节的标题：英文小字、中文，右边一句说明。note 可以用 HTML。"""
+    return f'<div class="title"><div><div class="ef-kick">{kicker}</div><h3>{text}</h3></div><p>{note}</p></div>'
 
 
 def home_html(card: EndfieldCard, chars: list[Operator], total: int) -> str:
     """首页：chars 是练度最高的一页，一共 total 页。"""
-    now = _taken_at(card)
+    now = taken_at(card)
     areas = f'<div class="areas">{"".join(map(_area, card.domain))}</div>' if card.domain else ""
     place = f"<b>{PAGE.format(1, total)}</b>" if total > 1 else ""
-    title = f"<h3>干员<small>{ORDER}{place}</small></h3>"
-    return _page(f"{_home_head(card.base)}{_numbers(card, now)}{areas}{title}", wall(chars), now)
+    return page_html(f'{_home_head(card, now)}{_saved(card)}{areas}{title("Operators", "干员", ORDER + place)}', wall(chars), now)
 
 
 def list_html(card: EndfieldCard, summary: str, tiles: str, *, count: int, number: int, total: int) -> str:
     """只有干员的一页：tiles 是 wall 或 missing_wall，count 是一共几位，这是 total 页里的第 number 页。"""
-    return _page(_list_head(card.base, summary, count, number, total), tiles, _taken_at(card))
+    place = f'<strong>{PAGE.format(number, total)}</strong>{COUNT.format(count)}'
+    return page_html(hero(card.base, place, summary), tiles, taken_at(card))

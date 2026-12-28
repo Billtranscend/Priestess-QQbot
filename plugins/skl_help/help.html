@@ -3,51 +3,12 @@
 <head>
 <meta charset="utf-8">
 <style>
-/* 终末地的公用样式：抄自 plugins/ef_theme 的 css()，只留这一页用到的 */
-/*EF_FONTS*/
-
-:root {
-  --ef-bg: #e3e3df; --ef-grid: rgba(20,20,20,.045);
-  --ef-panel: #f5f5f2; --ef-panel-2: #ebebe6; --ef-line: #cbcbc4; --ef-line-2: #deded8;
-  --ef-ink: #151515; --ef-sub: #66665f; --ef-faint: #96968e;
-  --ef-yellow: #ffe100; --ef-dark: #1b1c1e; --ef-dark-2: #2b2c2f;
-  --ef-cjk: "WenQuanYi Zen Hei", sans-serif;
-  --ef-num: "EF Num", "Liberation Sans Narrow", "WenQuanYi Zen Hei", sans-serif;
-}
-* { box-sizing: border-box; margin: 0; padding: 0; }
-body.ef { font-family: var(--ef-cjk); color: var(--ef-ink); background-color: var(--ef-bg);
-  background-image: linear-gradient(var(--ef-grid) 1px, transparent 1px), linear-gradient(90deg, var(--ef-grid) 1px, transparent 1px);
-  background-size: 24px 24px; }
-
-/* page header: dark plate, yellow spine, hazard strip */
-.ef-head { position: relative; background: var(--ef-dark); color: #f4f4f0; padding: 20px 26px 22px 34px; overflow: hidden; }
-.ef-head:before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 10px; background: var(--ef-yellow); }
-.ef-head:after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 7px;
-  background: repeating-linear-gradient(-45deg, var(--ef-yellow) 0 12px, var(--ef-dark) 12px 24px); }
-.ef-head .k { font-family: var(--ef-num); font-weight: 600; font-size: 15px; letter-spacing: 4px; color: var(--ef-yellow); text-transform: uppercase; }
-.ef-head h1 { font-size: 40px; font-weight: 900; margin-top: 6px; letter-spacing: 1px; }
-.ef-head h1 em { font-style: normal; color: var(--ef-yellow); }
-
-/* section panel */
-.ef-sec { margin-top: 16px; background: var(--ef-panel); border: 1px solid var(--ef-line); }
-.ef-sec > h3 { display: flex; align-items: center; gap: 10px; padding: 10px 16px; font-size: 21px; font-weight: 900;
-  border-bottom: 2px solid var(--ef-ink); background: var(--ef-panel); }
-.ef-sec > h3:before { content: ""; width: 6px; height: 20px; background: var(--ef-yellow); box-shadow: 0 0 0 1px var(--ef-ink); }
-.ef-sec > h3 small { margin-left: auto; font-family: var(--ef-num); font-weight: 600; font-size: 14px; letter-spacing: 1px; color: var(--ef-sub); }
-.ef-sec > h3 small.cjk { font-family: var(--ef-cjk); font-weight: 400; letter-spacing: 0; }
-
-/* 页脚 */
-.ef-foot { margin-top: 14px; display: flex; justify-content: space-between; align-items: center; gap: 16px; font-size: 13px; color: var(--ef-sub); line-height: 1.6; }
-.ef-foot .mark { font-family: var(--ef-num); font-weight: 600; letter-spacing: 3px; color: var(--ef-ink); white-space: nowrap; }
-.ef-foot .mark:before { content: ""; display: inline-block; width: 18px; height: 8px; margin-right: 8px; vertical-align: 1px;
-  background: repeating-linear-gradient(-45deg, var(--ef-yellow) 0 4px, var(--ef-ink) 4px 8px); }
-
+/*EF_CSS*/
 /* help page */
 body { width: 1080px; padding: 26px; }
 .ef-head h1 { font-size: 46px; }
 .ef-head .chips { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px; }
-.ef-head .chips span { font-size: 18px; padding: 3px 12px; border: 1px solid #55554f; color: #e6e6e0; background: var(--ef-dark-2); }
-.ef-head { padding-bottom: 26px; }
+.ef-head .chips span { font-size: 18px; padding: 3px 12px; background: var(--ef-lit); }
 
 .ef-sec > h3 { font-size: 24px; }
 .ef-sec > h3 small.cjk { font-size: 17px; }
@@ -55,7 +16,7 @@ body { width: 1080px; padding: 26px; }
 .bd .gap { margin-top: 6px; }
 .dim { color: var(--ef-sub); font-size: 17px; }
 .time { display: inline-block; margin-right: 4px; padding: 0 7px; line-height: 1.4; font-family: var(--ef-num); font-weight: 700; font-size: 21px;
-  letter-spacing: .5px; background: var(--ef-ink); color: var(--ef-yellow); }
+  letter-spacing: .5px; background: var(--ef-chip); color: var(--ef-yellow); }
 .cols { display: grid; grid-template-columns: 1fr 1fr; }
 .cols .bd + .bd { border-left: 1px solid var(--ef-line); }
 .cols > .bd:only-child { grid-column: 1 / -1; }
@@ -66,35 +27,33 @@ body { width: 1080px; padding: 26px; }
 .safe > div:last-child { padding-right: 0; }
 .safe > div + div { border-left: 1px solid var(--ef-line); }
 .safe > div:last-child { white-space: nowrap; }
-.warn { position: relative; }
-.warn:before { content: ""; display: block; height: 7px; background: repeating-linear-gradient(-45deg, var(--ef-yellow) 0 12px, var(--ef-ink) 12px 24px); }
-.red { font-weight: 900; color: var(--ef-ink); box-shadow: inset 0 -9px 0 var(--ef-yellow); }
+.ef-sec.warn { border-top-color: var(--ef-yellow); }
+.red { font-weight: 900; color: var(--ef-yellow); }
 
 .alias { margin-top: 16px; padding: 12px 18px 12px 24px; font-size: 19px; line-height: 1.7; position: relative;
   background: var(--ef-panel); border: 1px solid var(--ef-line); }
-.alias:before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; background: var(--ef-yellow); }
-.alias b { font-weight: 700; padding: 0 5px; background: var(--ef-ink); color: #f4f4f0; }
+.alias:before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--ef-yellow); }
+.alias b { font-weight: 700; padding: 0 5px; background: var(--ef-chip); color: #f4f4f0; }
 
-.sec.ark > h3:before { background: var(--ef-ink); box-shadow: none; }
 table { width: 100%; border-collapse: collapse; font-size: 20px; }
 td { padding: 9px 14px; border-top: 1px solid var(--ef-line-2); vertical-align: middle; line-height: 1.45; }
 tr:first-child td { border-top: 0; }
-tr:nth-child(even) td { background: rgba(20, 20, 20, .025); }
+tr:nth-child(even) td { background: rgba(255, 255, 255, .02); }
 td.cmd { width: 300px; }
 td.cmd code { display: inline-block; font-family: "WenQuanYi Zen Hei Mono", monospace; font-size: 20px; color: var(--ef-ink);
-  background: #fff; border: 1px solid var(--ef-ink); border-left-width: 4px; padding: 2px 10px; }
+  background: var(--ef-panel-2); border: 1px solid var(--ef-edge); border-left-width: 4px; padding: 2px 10px; }
 td.fn { width: 330px; }
 td code { font-family: "WenQuanYi Zen Hei Mono", monospace; }
 td.fn code, td.note code { white-space: nowrap; padding: 0 5px; background: var(--ef-panel-2); border: 1px solid var(--ef-line); color: var(--ef-ink); }
 td.at { width: 84px; text-align: center; }
 td.note { color: var(--ef-sub); font-size: 18px; }
-.yes, .no { display: inline-block; min-width: 44px; padding: 1px 8px; font-size: 18px; font-weight: 700; border: 1px solid var(--ef-ink); }
-.yes { background: var(--ef-yellow); color: var(--ef-ink); }
-.no { background: #fff; color: var(--ef-sub); border-color: var(--ef-line); font-weight: 400; }
+.yes, .no { display: inline-block; min-width: 44px; padding: 1px 8px; font-size: 18px; font-weight: 700; border: 1px solid var(--ef-edge); }
+.yes { background: var(--ef-yellow); color: var(--ef-on); }
+.no { background: var(--ef-panel-2); color: var(--ef-sub); border-color: var(--ef-line); font-weight: 400; }
 .na { color: var(--ef-faint); font-size: 18px; }
 
 .ef-foot { margin-top: 18px; font-size: 18px; }
-.ef-foot b { color: var(--ef-ink); box-shadow: inset 0 -8px 0 var(--ef-yellow); }
+.ef-foot b { color: var(--ef-yellow); }
 </style>
 </head>
 <body class="ef">

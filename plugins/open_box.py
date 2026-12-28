@@ -191,10 +191,10 @@ def lacking(items: Iterable[str]) -> str:
     return " · ".join(f"<span>{item}</span>" for item in items)
 
 
-def lacking_title(filtered: bool, priced: bool) -> str:
-    """列着还差什么的那一块的标题。写了筛选词的不叫快练满的；priced 是写着理智，说明怎么算的。"""
+def lacking_title(filtered: bool, priced: bool) -> tuple[str, str]:
+    """列着还差什么的那一块的标题，和标题旁边的说明。写了筛选词的不叫快练满的；priced 是写着理智，说明怎么算的。"""
     title, *said = filter(None, ("" if filtered else NEARLY, LACKING, PRICED if priced else ""))
-    return f'<h3>{title}<small>{"，".join(said)}</small></h3>'
+    return title, "，".join(said)
 
 
 def amount(value: float) -> str:

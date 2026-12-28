@@ -1,10 +1,11 @@
 """所有渲染图片共用的明日方舟：终末地样式（不是插件，只是一个模块）。
 
-工业风配色：带细网格的暖浅灰纸面、黑色文字、标志性黄色作唯一强调色、直角、细线、警示斜纹，
-数字和标签用窄体拉丁字体。中日韩文字仍用 WenQuanYi Zen Hei（唯一装了的中文字体）。
+照终末地官网深色的几栏：近黑底、白字、细线，标题前一块带箭头的浅灰小牌，标签是深灰底、数值是浅灰底。黄、青、品红的
+细条只在页头和干员牌上，用官网的原色；成片的黄（进度条、六边形、满潜的星）用柔一些的 --ef-yellow，原色大片放在深底上刺眼。
+数字和标签用窄体拉丁字体，中日韩文字用 WenQuanYi Zen Hei（唯一装了的中文字体）。
 
 用法：把 `ef_theme.css()` 放在页面 <style> 最前面，后面接页面自己的规则，使用下面的
---ef-* 变量和 .ef-* 组件。
+--ef-* 变量和 .ef-* 组件。放在黄底、浅底上的字用 --ef-on。
 """
 
 from __future__ import annotations
@@ -26,66 +27,61 @@ _FONTS = "".join(
 
 _BASE = """
 :root {
-  --ef-bg: #e3e3df; --ef-grid: rgba(20,20,20,.045);
-  --ef-panel: #f5f5f2; --ef-panel-2: #ebebe6; --ef-line: #cbcbc4; --ef-line-2: #deded8;
-  --ef-ink: #151515; --ef-sub: #66665f; --ef-faint: #96968e;
-  --ef-yellow: #ffe100; --ef-yellow-2: #f2d500; --ef-dark: #1b1c1e; --ef-dark-2: #2b2c2f;
-  --ef-silver: #b7bcc3; --ef-copper: #c2662c;
-  --ef-red: #e0452b;
+  --ef-bg: #121212; --ef-panel: #1c1c1c; --ef-panel-2: #282828; --ef-lit: #2e2e2e; --ef-chip: #3a3a3a; --ef-off: #4a4a4a;
+  --ef-line: #383838; --ef-line-2: #2b2b2b; --ef-edge: #565656;
+  --ef-ink: #f6f6f6; --ef-sub: #a3a3a3; --ef-faint: #7d7d7d;
+  --ef-plate: #e6e6e6; --ef-well: #efefef; --ef-on: #191919;
+  --ef-yellow: #e4dc5c; --ef-silver: #b7bcc3; --ef-copper: #c2662c; --ef-red: #ff6b50; --ef-green: #4fc784;
+  --ef-strip: linear-gradient(90deg, #fffa00 34%, #29e6a5 34% 67%, #f31cf3 67%);
+  --ef-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M1 1 8.5 8.5M8.5 2.5V8.5H2.5' fill='none' stroke='%23191919' stroke-width='1.7'/%3E%3C/svg%3E") right 5px center / 10px 10px no-repeat #d9d9d9;
   --ef-cjk: "WenQuanYi Zen Hei", sans-serif;
   --ef-num: "EF Num", "Liberation Sans Narrow", "WenQuanYi Zen Hei", sans-serif;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
-body.ef { font-family: var(--ef-cjk); color: var(--ef-ink); background-color: var(--ef-bg);
-  background-image: linear-gradient(var(--ef-grid) 1px, transparent 1px), linear-gradient(90deg, var(--ef-grid) 1px, transparent 1px);
-  background-size: 24px 24px; }
+body.ef { font-family: var(--ef-cjk); color: var(--ef-ink); background: var(--ef-bg); }
 .ef-num { font-family: var(--ef-num); font-variant-numeric: tabular-nums; letter-spacing: .2px; }
 
-/* page header: dark plate, yellow spine, hazard strip */
-.ef-head { position: relative; background: var(--ef-dark); color: #f4f4f0; padding: 20px 26px 22px 34px; overflow: hidden; }
-.ef-head:before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 10px; background: var(--ef-yellow); }
-.ef-head:after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 7px;
-  background: repeating-linear-gradient(-45deg, var(--ef-yellow) 0 12px, var(--ef-dark) 12px 24px); }
-.ef-head .k { font-family: var(--ef-num); font-weight: 600; font-size: 15px; letter-spacing: 4px; color: var(--ef-yellow); text-transform: uppercase; }
-.ef-head h1 { font-size: 40px; font-weight: 900; margin-top: 6px; letter-spacing: 1px; }
-.ef-head h1 em { font-style: normal; color: var(--ef-yellow); }
-.ef-head p { margin-top: 6px; font-size: 17px; color: #b9b9b2; }
-.ef-head .code { position: absolute; right: 24px; top: 18px; text-align: right; font-family: var(--ef-num); font-weight: 600;
-  font-size: 14px; letter-spacing: 2px; color: #8d8d86; line-height: 1.5; }
-.ef-head .code b { display: block; font-size: 30px; color: #f4f4f0; letter-spacing: 1px; }
+/* 英文小字，前面一块带箭头的浅灰小牌 */
+.ef-kick, .ef-head .k { font-family: var(--ef-num); font-weight: 600; font-size: 16px; line-height: 20px; letter-spacing: 2px; color: #e9e9e9; text-transform: uppercase; }
+.ef-kick:before, .ef-head .k:before { content: ""; display: inline-block; width: 48px; height: 15px; margin-right: 8px; vertical-align: -2px; background: var(--ef-arrow); }
+
+/* 页头：下面一条细线，开头一截三色 */
+.ef-head { position: relative; padding: 6px 4px 19px; border-bottom: 1px solid #4d4d4d; }
+.ef-head:after { content: ""; position: absolute; left: 0; bottom: -2px; width: 168px; height: 4px; background: var(--ef-strip); }
+.ef-head h1 { font-size: 40px; font-weight: 900; margin-top: 5px; letter-spacing: 1px; }
+.ef-head h1 em { font-style: normal; }
+.ef-head p { margin-top: 6px; font-size: 17px; color: var(--ef-sub); }
+.ef-head .code { position: absolute; right: 4px; top: 6px; text-align: right; font-family: var(--ef-num); font-weight: 600;
+  font-size: 14px; letter-spacing: 2px; color: var(--ef-faint); line-height: 1.5; }
+.ef-head .code b { display: block; font-size: 30px; color: var(--ef-ink); letter-spacing: 1px; }
 
 /* section panel */
-.ef-sec { margin-top: 16px; background: var(--ef-panel); border: 1px solid var(--ef-line); }
+.ef-sec { display: flow-root; margin-top: 14px; background: var(--ef-panel); border-top: 3px solid var(--ef-chip); }
 .ef-sec > h3 { display: flex; align-items: center; gap: 10px; padding: 10px 16px; font-size: 21px; font-weight: 900;
-  border-bottom: 2px solid var(--ef-ink); background: var(--ef-panel); }
-.ef-sec > h3:before { content: ""; width: 6px; height: 20px; background: var(--ef-yellow); box-shadow: 0 0 0 1px var(--ef-ink); }
+  border-bottom: 1px solid var(--ef-line); }
+.ef-sec > h3:before { content: ""; width: 30px; height: 15px; background: var(--ef-arrow); }
 .ef-sec > h3 small { margin-left: auto; font-family: var(--ef-num); font-weight: 600; font-size: 14px; letter-spacing: 1px; color: var(--ef-sub); }
 .ef-sec > h3 small.cjk { font-family: var(--ef-cjk); font-weight: 400; letter-spacing: 0; }
 
 /* small parts */
-.ef-tag { display: inline-block; font-size: 13px; padding: 1px 8px; border: 1px solid var(--ef-ink); background: var(--ef-panel); }
-.ef-tag.y { background: var(--ef-yellow); } .ef-tag.d { background: var(--ef-ink); color: #f4f4f0; }
+.ef-tag { display: inline-block; font-size: 13px; padding: 1px 8px; border: 1px solid var(--ef-edge); background: var(--ef-panel); }
+.ef-tag.y { background: var(--ef-yellow); border-color: var(--ef-yellow); color: var(--ef-on); } .ef-tag.d { background: var(--ef-chip); }
 .ef-rank { display: inline-block; width: 26px; height: 26px; line-height: 26px; text-align: center; font-family: var(--ef-num);
   font-weight: 700; font-size: 17px; background: var(--ef-panel-2); border: 1px solid var(--ef-line); }
-.ef-rank.r1 { background: var(--ef-yellow); border-color: var(--ef-ink); }
-.ef-rank.r2 { background: var(--ef-silver); color: var(--ef-ink); border-color: var(--ef-ink); } .ef-rank.r3 { background: var(--ef-copper); color: #fff; border-color: var(--ef-ink); }
+.ef-rank.r1 { background: var(--ef-yellow); border-color: var(--ef-yellow); color: var(--ef-on); }
+.ef-rank.r2 { background: var(--ef-silver); border-color: var(--ef-silver); color: var(--ef-on); } .ef-rank.r3 { background: var(--ef-copper); border-color: var(--ef-copper); color: #fff; }
 .ef-empty { padding: 14px 16px; color: var(--ef-faint); font-size: 16px; }
-.ef-foot { margin-top: 14px; display: flex; justify-content: space-between; align-items: center; gap: 16px; font-size: 13px; color: var(--ef-sub); line-height: 1.6; }
-.ef-foot .mark { font-family: var(--ef-num); font-weight: 600; letter-spacing: 3px; color: var(--ef-ink); white-space: nowrap; }
-.ef-foot .mark:before { content: ""; display: inline-block; width: 18px; height: 8px; margin-right: 8px; vertical-align: 1px;
-  background: repeating-linear-gradient(-45deg, var(--ef-yellow) 0 4px, var(--ef-ink) 4px 8px); }
-.ef-tail { position: relative; margin-top: 16px; min-height: 250px; padding: 22px 26px 24px 34px; overflow: hidden; background: var(--ef-dark); color: #b9b9b2; }
+.ef-foot { margin-top: 14px; display: flex; justify-content: space-between; align-items: center; gap: 16px; font-size: 13px; color: var(--ef-faint); line-height: 1.6; }
+.ef-foot .mark { font-family: var(--ef-num); font-weight: 600; letter-spacing: 2px; color: #bdbdbd; white-space: nowrap; }
+.ef-foot .mark:before { content: "// "; }
+.ef-tail { position: relative; margin-top: 16px; min-height: 250px; padding: 20px 26px 24px; overflow: hidden; background: var(--ef-panel); border-top: 3px solid var(--ef-chip); color: var(--ef-sub); }
 .ef-tail[hidden] { display: none; }
-.ef-tail:before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 10px; background: var(--ef-yellow); }
-.ef-tail:after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 6px;
-  background: repeating-linear-gradient(-45deg, var(--ef-yellow) 0 12px, var(--ef-dark) 12px 24px); }
-.ef-tail .k { font-family: var(--ef-num); font-weight: 600; font-size: 14px; letter-spacing: 4px; color: var(--ef-yellow); text-transform: uppercase; }
-.ef-tail .t { margin: 4px 0 10px; font-size: 22px; font-weight: 900; color: #f4f4f0; }
+.ef-tail .t { margin: 4px 0 10px; font-size: 22px; font-weight: 900; color: var(--ef-ink); }
 .ef-tail .ln { position: relative; padding-left: 16px; font-size: 15px; line-height: 1.95; }
-.ef-tail .ln:before { content: ""; position: absolute; left: 0; top: 12px; width: 6px; height: 6px; background: var(--ef-yellow); }
-.ef-tail .ln b { font-weight: 700; color: #f4f4f0; }
+.ef-tail .ln:before { content: ""; position: absolute; left: 0; top: 12px; width: 6px; height: 6px; background: var(--ef-edge); }
+.ef-tail .ln b { font-weight: 700; color: var(--ef-ink); }
 .ef-tail .wm { position: absolute; right: 18px; bottom: -26px; font-family: var(--ef-num); font-weight: 700; font-size: 132px; line-height: 1;
-  letter-spacing: 6px; color: rgba(255,255,255,.055); white-space: nowrap; }
+  letter-spacing: 6px; color: rgba(255,255,255,.045); white-space: nowrap; }
 """
 
 
@@ -190,7 +186,7 @@ async def render_page(
 
 
 def fonts_css() -> str:
-    """只有 @font-face 规则（指向本目录的绝对 file:// URL），给静态模板用。"""
+    """只有 @font-face 规则（指向本目录的绝对 file:// URL），给明日方舟的两套样式用。"""
     return _FONTS
 
 
@@ -200,7 +196,7 @@ def css() -> str:
 
 
 def head(kicker: str, title: str, subtitle: str = "", code: str = "") -> str:
-    """深色标题板。`title` 可以用 <em> 标出黄色部分；其他参数都是纯文本。"""
+    """页头。`title`、`subtitle` 和 `code` 可以用 HTML。"""
     code_html = f'<div class="code">{code}</div>' if code else ""
     sub = f"<p>{subtitle}</p>" if subtitle else ""
     return f'<div class="ef-head">{code_html}<div class="k">{kicker}</div><h1>{title}</h1>{sub}</div>'
@@ -228,5 +224,5 @@ def foot(text: str, notes: tuple[str, ...] | list[str] | None = None, tail: bool
     if not tail:
         return line
     lines = "".join(f'<div class="ln">{note}</div>' for note in (notes or TAIL_NOTES))
-    plate = f'<div class="ef-tail" hidden><div class="k">Notes</div><div class="t">{title}</div>{lines}<span class="wm">ENDFIELD</span></div>'
+    plate = f'<div class="ef-tail" hidden><div class="ef-kick">Notes</div><div class="t">{title}</div>{lines}<span class="wm">ENDFIELD</span></div>'
     return plate + line + _TAIL_SWITCH

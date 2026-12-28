@@ -33,9 +33,10 @@ Playwright) is not covered here; each comes with its own license. The acknowledg
     started as restyled versions of the templates of the same names in nonebot-plugin-skland 0.7.1; the
     data they are given and the layout are this project's own. Parts of `gacha.py` are adapted from its
     `ef_gacha_history_handler`.
-  - All pictures in the `icons/` folders of the plugins and in `plugins/skland/templates/` come from its
-    `resources/images/`; those of the roguelike pages were converted to WebP. They show content of
-    Arknights and Arknights: Endfield and belong to Hypergryph; see "Game data and assets" below.
+  - The pictures in the `icons/` folders of the plugins (except `plugins/endfield_roster/icons/profession/`, which
+    comes from AKEData) and in `plugins/skland/templates/` come from its `resources/images/`;
+    those of the roguelike pages were converted to WebP. They show content of Arknights and Arknights: Endfield and
+    belong to Hypergryph; see "Game data and assets" below.
 - License: MIT
 
 ```
@@ -78,6 +79,8 @@ SOFTWARE.
 - Used in: `plugins/endfield_wiki/data.py`. How skill values, potentials and base skills are filled in and
   worded, and how the bonuses of enemies are added up, is ported to Python from its JavaScript
   (`character.js`, `ake-stats.js`, `ake-enemy-renderer.js` and `dungeon-stage.js` in `apps/web/src/runtime/`).
+  The order in which the edges of the potential star light up in `plugins/endfield_roster/page.py` follows its
+  `BusinesscardPreview.vue`.
 - License: GNU Affero General Public License v3.0 according to its README, which is also the license of this
   repository (see `LICENSE`). The `LICENSE` file in its repository holds the GNU General Public License v3.0.
 

@@ -22,10 +22,6 @@ class Label(BaseModel):
     value: str = ""
 
 
-class MainMission(BaseModel):
-    description: str = ""
-
-
 class PlayerBase(BaseModel):
     serverName: str = ""
     roleId: str = ""  # 游戏里看到的 UID
@@ -34,7 +30,6 @@ class PlayerBase(BaseModel):
     level: int = 0
     worldLevel: int = 0
     avatarUrl: str = ""
-    mainMission: MainMission = MainMission()
     charNum: int = 0
     weaponNum: int = 0
 
@@ -48,6 +43,7 @@ class OperatorData(BaseModel):
     id: str = ""
     name: str = ""
     avatarSqUrl: str = ""
+    avatarRtUrl: str = ""  # 半身像，底是透明的
     rarity: Key = Key()
     profession: Label = Label()
     property: Label = Label()
@@ -64,6 +60,7 @@ class Suit(BaseModel):
 
 
 class EquipData(BaseModel):
+    name: str = ""
     iconUrl: str = ""
     rarity: Key = Key()
     suit: Suit | None = None
@@ -111,10 +108,8 @@ class SpaceShip(BaseModel):
 
 
 class Settlement(BaseModel):
-    level: int = 0
     remainMoney: str = "0"
     moneyMax: str = "0"
-    officerCharAvatar: str = ""
     name: str = ""
 
 
