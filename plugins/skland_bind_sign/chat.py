@@ -15,7 +15,7 @@ from priestess.qq.outbox import NotSent, Sent
 from . import reports
 
 SCAN = "请使用森空岛 App 扫描二维码绑定账号\n二维码只能由发指令的本人扫码，有效时间约两分钟"
-QR_IN_PRIVATE = "二维码已私聊发给你，请到和我的私聊里扫码"
+QR_IN_PRIVATE = "二维码已私聊发给你，请在私聊里扫码"
 ADD_ME_FIRST = "为了你的账号安全，二维码只在私聊里发。请点我的头像加我为好友，加上后我马上私聊发给你；没收到的话，私聊我发 {command}"
 ASK_IN_PRIVATE = "二维码私聊发不过去，请直接私聊我发 {command}"  # 已经是好友的
 
@@ -34,8 +34,7 @@ def asked_before(person: str) -> str | None:
 
 
 class Chat:
-    """群里发的指令：二维码私聊发给本人，群里只说一句。/skl绑定 之后的回答也都私聊；/skl添加账号 只有二维码私聊，
-    角色列表和「确认」留在群里。
+    """群里发的指令：二维码私聊发给本人，群里只说一句，之后都在私聊里：过期、绑不了、角色列表和「确认」、绑好了。
 
     二维码绝不发在群里：谁看到了都可能抢先用它拿到成员的登录。不是好友的请他加好友，加上了接着办（asked_before）；
     是好友却私聊发不出去的，请他私聊来发指令。
@@ -66,7 +65,7 @@ class Chat:
             return await answer(parts, reply_to=True)
         if (sent := await self._privately(parts)) is None:
             await self._end(ASK_IN_PRIVATE)
-        self.private = not self.adding
+        self.private = True
         await self._point_to_private()
         return sent
 

@@ -59,6 +59,7 @@ CONFIRM_LATE = "确认超时，未保存账号"
 CONFIRM_USED_UP = "确认次数已用尽，未保存账号"
 ADDING_CANCELLED = "已取消绑定，未保存账号"
 ADDING_NOT_DRAWN = "角色列表渲染失败，未保存账号"
+ADDING_NOT_SENT = "确认消息没有发出去，未保存账号"
 
 BOUND = {
     "first": "绑定成功\n正在为你签到明日方舟和终末地、更新卫戍榜成绩（仅首次绑定，之后每天自动进行）",
@@ -262,8 +263,13 @@ async def _confirmed(chat: Chat, snapshot: BindingAccountSnapshot) -> bool:
     if (image := await drawn(card)) is None:
         await chat.say(ADDING_NOT_DRAWN)
         return False
-    said = await ask(_with_card(chat.asked, image, CONFIRM_ADDING), lambda said: said in ("确认", "取消"),
-                     seconds=60, late=CONFIRM_LATE, again=CONFIRM_ONLY, used_up=CONFIRM_USED_UP)
+    try:
+        said = await ask([image, f"\n{CONFIRM_ADDING}"], lambda said: said in ("确认", "取消"), seconds=60,
+                         late=CONFIRM_LATE, again=CONFIRM_ONLY, used_up=CONFIRM_USED_UP, privately=chat.private)
+    except NotSent as e:
+        logger.info(f"Skland binding: the question about the new account was not delivered ({e})")
+        await chat.say(ADDING_NOT_SENT)
+        return False
     if said == "取消":
         await chat.say(ADDING_CANCELLED)
     return said == "确认"

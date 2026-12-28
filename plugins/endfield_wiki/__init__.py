@@ -38,6 +38,7 @@ IMAGE_DIR = DATA_DIR / "img"
 ALIASES_FILE = Path(__file__).with_name("aliases.json")
 GOAL_RETRY_SECONDS = 6 * 3600
 IMAGE_LIMIT = 60  # 秒：一张小图从头到尾的上限；取不到时资料卡照发，只少这张图
+RENEW_LIMIT = 10  # 秒：手里有旧图、只是去换新的时候，最多等这么久
 SYNC_LIMIT = 30 * 60  # 秒：一次收录的上限，平时几分钟。一直不结束的话，之后每一轮和手动更新都排在它后面
 SYNC_MINUTES = 10  # 只是一个小请求；游戏更新日新数据通常在北京时间 06:00-07:00 左右出现
 NOTICE_HOURS = 24  # 更新通知记下后最多补发这么久；之后还没发成的群不再发
@@ -114,11 +115,13 @@ async def rich_css(index: dict) -> str:
 
 
 async def _cached_image(url: str, name: str) -> str:
+    """存着的一张图的地址，没有就下载。索引重建（游戏更新）以后第一次用到时重新下载：同一个编号的图可能换了样子。"""
+    path = IMAGE_DIR / name
+    kept = path.exists() and path.stat().st_size > 0
     try:
-        path = IMAGE_DIR / name
-        if not path.exists() or not path.stat().st_size:
+        if not kept or (INDEX_FILE.exists() and path.stat().st_mtime < INDEX_FILE.stat().st_mtime):
             IMAGE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-            async with asyncio.timeout(IMAGE_LIMIT), data.http_client() as client:
+            async with asyncio.timeout(RENEW_LIMIT if kept else IMAGE_LIMIT), data.http_client() as client:
                 response = await client.get(url, timeout=20)
                 response.raise_for_status()
             # 存下的图不会再下载：图源出故障时用 200 回的网页或空内容不能存
@@ -129,8 +132,8 @@ async def _cached_image(url: str, name: str) -> str:
             tmp.replace(path)
         return path.as_uri()
     except Exception as e:
-        logger.warning(f"Endfield wiki image unavailable: {type(e).__name__}")
-        return ""
+        logger.warning(f"Endfield wiki image unavailable{', the old one is used' if kept else ''}: {type(e).__name__}")
+        return path.as_uri() if kept else ""
 
 
 # ── 查询 ───────────────────────────────────────────────────────────────
@@ -264,12 +267,15 @@ async def send_result(result: Result) -> None:
             pieces = {n: {"src": src, "attrs": items[n]["attrs"]} for n, src in zip(names, srcs)}
             ship = [slot["icon"] for slot in op.get("logistics", []) if slot.get("icon")]
             ship_srcs = await asyncio.gather(*(_cached_image(data.logistics_icon_url(i), f"ship_{i}.png") for i in ship))
+            used = [skill["icon"] for skill in op["skills"] if skill.get("icon")]
+            used_srcs = await asyncio.gather(*(_cached_image(data.skill_icon_url(i), f"skill_{i}.png") for i in used))
             team = await _partners(op["id"])
             mates = sorted({cid for cid, _ in (team or {}).get("mates", [])} | {cid for ids, _ in (team or {}).get("teams", []) for cid in ids} - {op["id"]})
             mate_srcs = await asyncio.gather(*(_cached_image(data.char_icon_url(c), f"chr_{c}.png") for c in mates))
             names = {cid: o["name"] for cid, o in index["operators"].items()}
             html = render.operator_html(op, icon, version, sig, builds, min_sample, pieces, dict(zip(ship, ship_srcs)),
-                                        team, {c: {"src": s, "name": names.get(c, "")} for c, s in zip(mates, mate_srcs)})
+                                        team, {c: {"src": s, "name": names.get(c, "")} for c, s in zip(mates, mate_srcs)},
+                                        dict(zip(used, used_srcs)))
         image = await _draw(html)
     except Exception as e:
         logger.warning(f"Endfield wiki render failed: {type(e).__name__}")

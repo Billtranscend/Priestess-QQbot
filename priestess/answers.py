@@ -217,39 +217,46 @@ def takes(message: Message) -> bool:
 
 
 async def ask(question: Content, right: Callable[[str], bool], *, seconds: float, late: str, again: str = "",
-              used_up: str = "") -> str | None:
+              used_up: str = "", privately: bool = False) -> str | None:
     """发出问题，返回他接下来说的话。答得不对就说 again，再给他 seconds 秒。
 
     等不到时说 late，RETRIES 次以后还不对时说 used_up（空的就不说），都返回 None。
+    privately：指令是在群里发的，问和答都换到他的私聊里。
     """
-    await answer(question)
+    await _say(question, privately)
     for first in ("", *[again] * RETRIES):
-        if (said := await _next_words(seconds, first)) is None:
-            await _say(late)
+        if (said := await _next_words(seconds, first, privately)) is None:
+            await _say(late, privately)
             return None
         if right(said):
             return said
-    await _say(used_up)
+    await _say(used_up, privately)
     return None
 
 
-async def _say(text: str) -> None:
-    if text:
-        await answer(text)
+async def _say(content: Content, privately: bool) -> None:
+    if not content:
+        return
+    try:
+        await (whisper(current.get().sender.id, content) if privately else answer(content))
+    except NotSent as e:
+        if not e.unclear:  # 没等到平台的回答，多半已经到了：照样等他回话
+            raise
 
 
-async def _next_words(seconds: float, first: str) -> str | None:
+async def _next_words(seconds: float, first: str, privately: bool) -> str | None:
     """他接下来说的话，等不到是 None。first 是先对他说的一句，还没发到就开始听：他可能回得比它快。
 
     同一条指令连点两下就会问他两遍，他答的是后一遍：前一条指令到此为止，什么也不说。
     """
     about = current.get()
-    key = (about.ticket.chat, about.sender.id if isinstance(about, Message) else about.ticket.chat.id)
+    person = about.sender.id if isinstance(about, Message) else about.ticket.chat.id
+    key = (Chat("private", person) if privately else about.ticket.chat, person)
     if (earlier := _waiting.get(key)) is not None and not earlier.done():
         earlier.set_exception(Finished())
     waiting = _waiting[key] = asyncio.get_running_loop().create_future()
     try:
-        await _say(first)
+        await _say(first, privately)
         async with asyncio.timeout(seconds):
             return await waiting
     except TimeoutError:

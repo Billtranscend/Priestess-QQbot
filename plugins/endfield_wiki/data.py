@@ -48,6 +48,7 @@ USER_AGENT = "QQBot-EndfieldWiki/1.0 (non-commercial group bot; data from AKEDat
 ESSENCE_TABLES = ("GemTable", "GemTagKeyToWeaponTable", "WorldEnergyPointGroupTable", "WorldEnergyPointTable")
 COST_TABLES = ("CharLevelUpTable", "ExpItemDataMap", "GameMechanicTable", "GemConst", "GemEnhanceTable", "ShopGoodsTable",
                "WeaponBreakThroughTemplateTable", "WeaponExpItemTable")
+LOOK_TABLES = ("CharTypeTable",)  # 各种伤害属性的颜色
 TABLES = (
     "I18nTextTable_CN",
     "RichTextStyleTable",
@@ -62,6 +63,7 @@ TABLES = (
     "WeaponUpgradeTemplateTable",
     *ESSENCE_TABLES,
     *COST_TABLES,
+    *LOOK_TABLES,
     "ItemTable",
     "EquipTable",
     "EquipSuitTable",
@@ -87,7 +89,7 @@ TABLES = (
     "GachaWeaponPoolContentTable",
     "RewardTable",
 )
-INDEX_SCHEMA = 36  # 索引结构变化时加一以强制重建（36：游戏文字换成配深色页面的颜色；35：基质蚀刻折合的理智；34：养成折合的理智；33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
+INDEX_SCHEMA = 37  # 索引结构变化时加一以强制重建（37：技能图标的底色 colour；36：游戏文字换成配深色页面的颜色；35：基质蚀刻折合的理智；34：养成折合的理智；33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
 ENDMIN = "chr_9000_endmin"  # 管理员的公用条目，游戏现在的文字和数值在这里
 ENDMIN_BY_GENDER = ("chr_0002_endminm", "chr_0003_endminf")
 EXTRA_GOAL_FILES = ("GameplayConfig/SubGameInstanceDataTable.json", "GameplayConfig/ScriptTaskExtraInfoTable.json")
@@ -134,8 +136,8 @@ async def download_tables(client: httpx.AsyncClient, table_path: str, target: Pa
             response.raise_for_status()
             (target / f"{name}.json").write_bytes(response.content)
         except (httpx.HTTPError, OSError):
-            # 缺少这些表只影响基质查询和养成统计里的折合理智，由建索引时统一告警。
-            if name not in (*ESSENCE_TABLES, *COST_TABLES):
+            # 缺少这些表只影响基质查询、养成统计里的折合理智和技能图标的颜色，由建索引时统一告警。
+            if name not in (*ESSENCE_TABLES, *COST_TABLES, *LOOK_TABLES):
                 raise
     response = await client.get(MAPS_URL)
     response.raise_for_status()
@@ -393,6 +395,9 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
     def load(name: str) -> Any:
         return json.loads((table_dir / f"{name}.json").read_text("utf-8"))
 
+    def look(name: str) -> dict:
+        return load(name) if (table_dir / f"{name}.json").exists() else {}
+
     i18n = load("I18nTextTable_CN")
     maps = load("maps")
     RICH_STYLES.clear()
@@ -456,6 +461,14 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
                 values.setdefault("cooldown", top.get("coolDown", 0.0))
                 values.setdefault("costvalue", top.get("costValue", 0.0))
         return values
+
+    colours = {row.get("damageType"): f'#{row["color"]}' for row in look("CharTypeTable").values() if row.get("color")}
+
+    def icon_colour(group: dict) -> str:
+        """游戏给这个技能的图标上什么颜色：技能记着伤害属性的编号，颜色在游戏的属性表里，出了新属性也查得到。
+        组里有几个技能时按第一个，和 AKEData 网站一致。"""
+        first = skills.get(next(iter(group.get("skillIdList", [])), ""), {}).get("SkillPatchDataBundle", [])
+        return colours.get(first[0].get("iconBgType") or 0, "") if first else ""
 
     def level_number(value: float) -> str:
         return f"{value:g}"
@@ -580,6 +593,7 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
                         group, {group[f"conditionId{n}"]: text(group.get(f"conditionName{n}")) for n in (1, 2) if group.get(f"conditionId{n}")}, talent_effects
                     ),
                     "icon": group.get("icon", ""),
+                    "colour": icon_colour(group),
                 }
             )
 
@@ -1507,6 +1521,10 @@ def activity_banner_url(tab: str) -> str:
 
 def equip_icon_url(icon_id: str) -> str:
     return f"{IMAGE_BASE}/itemicon/{icon_id}.png"
+
+
+def skill_icon_url(icon_id: str) -> str:
+    return f"{IMAGE_BASE}/skillicon/{icon_id}.png"
 
 
 def logistics_icon_url(icon_id: str) -> str:

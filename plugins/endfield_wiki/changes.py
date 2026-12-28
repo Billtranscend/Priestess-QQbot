@@ -96,6 +96,8 @@ def problems(index: dict) -> list[str]:
         if not op.get("skills"):
             found.append(f"{who}没有任何技能")
         for skill in op.get("skills", []):
+            if not skill.get("icon") or not skill.get("colour"):
+                found.append(f'{who}的{skill.get("type", "技能")}「{skill.get("name", "?")}」没有图标或图标的颜色')
             texts = [skill.get("desc", "")] + [form.get("desc", "") for form in skill.get("forms", [])]
             if not any(_plain(t) for t in texts):
                 found.append(f'{who}的{skill.get("type", "技能")}「{skill.get("name", "?")}」没有说明')

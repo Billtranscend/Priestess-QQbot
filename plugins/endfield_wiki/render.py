@@ -23,6 +23,17 @@ ESSENCE_COMMON = "能同时刷这 {count} 把的：{names}"
 ESSENCE_SEPARATE = "没有哪个点能同时刷这 {count} 把，下面按能刷的把数排"
 ESSENCE_FOOT = "数据来源 AKEData · 基质<br>数据版本 {version}"
 
+# 技能图标照游戏里的画：四种技能的底图不一样，颜色是技能的伤害属性（data.icon_colour）；读不到颜色时是灰的
+SKILL_GREY = "#888888"
+_FAN = '<path d="M64 64 115.5 86A56 56 0 0 1 12.5 86Z"/>'
+_RING = '<circle cx="64" cy="64" r="{}" fill="none" stroke="#fff" stroke-width="{}" stroke-opacity="{}"/>'
+SKILL_MARKS = {
+    "普通攻击": _FAN,
+    "战技": _RING.format(57.5, 3, .5) + _RING.format(51, 4, 1) + _FAN,
+    "连携技": _RING.format(53, 4, 1) + _FAN,
+    "终结技": '<circle cx="64" cy="64" r="56"/>',
+}
+
 CSS = """
 body { width: %dpx; padding: 20px; }
 .mh { display: flex; align-items: baseline; gap: 12px; margin-top: 16px; padding: 2px 0 6px; border-bottom: 1px solid #4d4d4d; }
@@ -60,6 +71,15 @@ body { width: %dpx; padding: 20px; }
 .art:after { right: -1px; bottom: -1px; border-right-width: 3px; border-bottom-width: 3px; }
 .art img { display: block; width: 100%%; }
 .deco { padding: 10px 14px; font-size: 17px; line-height: 1.6; color: var(--ef-sub); }
+
+/* 一个技能：左边竖栏里是游戏的图标和它是哪一种 */
+.sk { position: relative; padding-left: 104px; }
+.sk:before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 104px; background: #161616; border-right: 1px solid var(--ef-line); }
+.sk > h3 { padding: 9px 14px 7px; font-size: 25px; }
+.sk > h3:before { display: none; }
+.sk > h3 svg { position: absolute; left: 14px; top: 14px; width: 76px; height: 76px; }
+.sk > h3 span { position: absolute; left: 0; top: 96px; width: 104px; text-align: center; font-size: 19px; line-height: 26px; font-weight: 700; }
+.sk .in { min-height: 84px; }  /* 说明再短，竖栏里的字也放得下 */
 
 /* skill / talent panels */
 .ef-sec > h3 .ef-tag { font-weight: 400; }
@@ -547,6 +567,12 @@ def _skill_table(rows: list[dict]) -> str:
     return f'<table class="vals"><thead><tr><th>技能等级</th>{head}</tr></thead><tbody>{body}</tbody></table>{flat}'
 
 
+def _skill_mark(skill: dict, icons: dict[str, str]) -> str:
+    src = icons.get(skill["icon"], "")
+    icon = f'<image href="{escape(src)}" x="1" y="1" width="126" height="126"/>' if src else ""
+    return f'<svg viewBox="0 0 128 128" fill="{escape(skill.get("colour") or SKILL_GREY)}">{SKILL_MARKS.get(skill["type"], _FAN)}{icon}</svg>'
+
+
 def _skill_form(form: dict) -> str:
     """技能在干员两种形态之一下的效果。"""
     when = f'<span class="when">{form["when"]}</span>' if form.get("when") else ""
@@ -556,13 +582,12 @@ def _skill_form(form: dict) -> str:
 def operator_html(
     op: dict, icon_src: str, version: str, signature_name: str, builds: dict | None = None, min_sample: int = 3, pieces: dict | None = None,
     logistics_icons: dict[str, str] | None = None, team: dict | None = None, mates: dict[str, dict] | None = None,
+    skill_icons: dict[str, str] | None = None,
 ) -> str:
     stats = "".join(f'<div class="tile"><small>{escape(k)}</small><b class="n">{v}</b></div>' for k, v in op["stats"])
     skills = "".join(
-        _sec(
-            f'{escape(s["name"])}<span class="ef-tag d">{escape(s["type"])}</span>',
-            f'<div class="body desc">{s["desc"]}{"".join(_skill_form(form) for form in s.get("forms", ()))}</div>{_skill_table(s.get("table") or [])}',
-        )
+        f'<div class="ef-sec sk"><h3>{_skill_mark(s, skill_icons or {})}{escape(s["name"])}<span>{escape(s["type"])}</span></h3><div class="in">'
+        f'<div class="body desc">{s["desc"]}{"".join(_skill_form(form) for form in s.get("forms", ()))}</div>{_skill_table(s.get("table") or [])}</div></div>'
         for s in op["skills"]
     )
     talents = "".join(
