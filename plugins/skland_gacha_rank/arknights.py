@@ -34,7 +34,7 @@ from plugins.skland.services.gacha import ARK_SIX, Pull
 from .pictures import Look
 from .ranking import MIN_UP, Board, Shown
 
-WIDTH = 1000
+WIDTH = 860
 SCALE, QUALITY = 1.5, 80  # 和 /卫戍榜 一样：深色底上的小字，1.25x q65 发虚
 SNAPSHOT_VERSION = 3  # 计算方法或 Stat 的字段变了就加一，这样之前保存的数字都不会再用
 LIMITED_SHARE = 0.7  # 限定寻访：6★ UP 合计占 6★ 的比例
@@ -144,27 +144,33 @@ def head(code: str, title: str, subtitle: str, date: str) -> str:
 
 
 CSS = """
-body { width: %dpx; padding: 24px; }
+body { width: %dpx; padding: 20px; }
+.ak-sec > h3 small, .ak-foot { font-size: 15px; }
 .ak-head { padding-right: 150px; }
+.ak-head p { font-size: 17px; }
+.ak-head p { word-break: keep-all; text-wrap: balance; }
+.mine div { text-wrap: balance; }
+.mine span { white-space: nowrap; }
+.ak-head .code { font-size: 15px; }
 .summary { display: flex; gap: 10px; margin-top: 16px; }
-.summary div { flex: 1; position: relative; background: var(--ak-panel); border: 1px solid var(--ak-line); padding: 9px 14px 10px;
-  font-size: 14px; font-weight: 700; color: var(--ak-sub); }
+.summary div { flex: 1; position: relative; background: var(--ak-panel); border: 1px solid var(--ak-line); padding: 9px 12px 10px;
+  font-size: 17px; white-space: nowrap; font-weight: 700; color: var(--ak-sub); }
 .summary div:before { content: ""; position: absolute; left: -1px; top: -1px; width: 26px; height: 3px; background: var(--ak-blue); }
-.summary b { display: block; margin-top: 2px; font-family: var(--ak-num); font-size: 36px; line-height: 1.1; color: #fff; }
+.summary b { display: block; margin-top: 2px; font-family: var(--ak-num); font-size: 34px; line-height: 1.1; color: #fff; }
 .summary div.hl b { color: var(--ak-yellow); }
-.mine { position: relative; margin-top: 12px; padding: 11px 16px 11px 24px; background: #101012; border: 1px solid var(--ak-line); font-size: 18px; color: var(--ak-ink); }
+.mine { position: relative; margin-top: 12px; padding: 11px 10px 11px 18px; background: #101012; border: 1px solid var(--ak-line); font-size: 17px; line-height: 27px; color: var(--ak-ink); }
 .mine:before { content: ""; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 6px; background: var(--ak-blue); }
 .mine b { font-family: var(--ak-num); font-weight: 700; font-size: 23px; color: var(--ak-yellow); padding: 0 2px; }
 .mine i { font-style: normal; font-family: var(--ak-num); font-weight: 600; font-size: 21px; color: #fff; }
 .mine div + div { margin-top: 5px; }
 .mine em { font-style: normal; color: var(--ak-sub); }
-.pair { display: flex; gap: 14px; align-items: flex-start; }
+.pair { display: flex; gap: 10px; align-items: flex-start; }
 .pair .ak-sec { flex: 1; min-width: 0; }
 .unlucky > h3:before { background: var(--ak-red); }
 table { width: 100%%; border-collapse: collapse; table-layout: fixed; }
-td { padding: 7px 12px; border-top: 1px solid var(--ak-line); font-size: 18px; white-space: nowrap; }
+td { padding: 7px 8px; border-top: 1px solid var(--ak-line); font-size: 18px; white-space: nowrap; }
 tr:first-child td { border-top: 0; }
-td.rk { width: 50px; padding-right: 0; }
+td.rk { width: 44px; padding-right: 0; }
 td.rk span { display: inline-block; width: 30px; height: 28px; line-height: 27px; text-align: center; font-family: var(--ak-num); font-weight: 700;
   font-size: 18px; color: var(--ak-sub); background: var(--ak-panel-2); border: 1px solid var(--ak-line-2); }
 tr:nth-child(1) td.rk span { background: var(--ak-yellow); color: #111; border-color: var(--ak-yellow); }
@@ -173,22 +179,22 @@ tr:nth-child(3) td.rk span { background: #c8794a; color: #fff; border-color: #c8
 td.nm { color: #fff; font-weight: 700; }
 td.nm div { display: flex; align-items: center; min-width: 0; }
 td.nm em { font-style: normal; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-td.nm s { text-decoration: none; flex: none; margin-left: 8px; padding: 0 6px; font-size: 12px; font-weight: 400; line-height: 1.5;
+td.nm s { text-decoration: none; flex: none; margin-left: 5px; padding: 0 3px; font-size: 14px; font-weight: 400; line-height: 19px;
   color: #fff; background: var(--ak-blue-2); border: 1px solid var(--ak-blue); vertical-align: 2px; }
-td.val { width: 104px; text-align: right; font-family: var(--ak-num); font-weight: 700; font-size: 25px; line-height: 1; color: #fff; }
-td.val small { font-family: var(--ak-cjk); font-size: 13px; color: var(--ak-faint); font-weight: 400; margin-left: 3px; }
+td.val { width: 92px; padding-inline: 0; text-align: right; font-family: var(--ak-num); font-weight: 700; font-size: 25px; line-height: 1; color: #fff; }
+td.val small { font-family: var(--ak-cjk); font-size: 15px; color: var(--ak-sub); font-weight: 400; margin-left: 2px; }
 tr:nth-child(1) td.val b { color: var(--ak-yellow); }
-td.cnt { width: 112px; text-align: right; font-size: 13px; color: var(--ak-faint); line-height: 1.25; }
-td.cnt small { display: block; font-size: 12px; color: var(--ak-sub); }
+td.cnt { width: 98px; text-align: right; font-size: 15px; color: var(--ak-sub); line-height: 1.25; }
+td.cnt small { display: block; font-size: 14px; }
 td.cnt b { font-family: var(--ak-num); font-weight: 600; font-size: 18px; color: #fff; margin-right: 2px; }
 tr.me td { background: rgba(28, 167, 230, .16); }
 tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ak-blue); }
 .how { margin-top: 16px; padding-bottom: 14px; }
-.how .eq { padding: 8px 22px 0; font-size: 21px; color: #fff; }
+.how .eq { padding: 8px 14px 0; font-size: 21px; color: #fff; }
 .how math[display="block"] { display: block; text-align: left; margin: 0; }
 .how mtext, .how mo, .how mn { font-family: var(--ak-cjk); }
-.how p { margin: 12px 22px 0; font-size: 15px; line-height: 1.7; color: var(--ak-sub); }
-.how .nums { margin: 10px 22px 0; display: flex; gap: 28px; font-size: 16px; color: var(--ak-sub); }
+.how p { margin: 12px 14px 0; font-size: 17px; line-height: 1.7; color: var(--ak-sub); }
+.how .nums { margin: 10px 14px 0; display: flex; justify-content: space-between; gap: 12px; font-size: 17px; color: var(--ak-sub); }
 .how .nums b { font-family: var(--ak-num); font-size: 20px; color: var(--ak-yellow); }
 """
 

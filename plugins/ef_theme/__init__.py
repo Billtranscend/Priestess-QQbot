@@ -18,6 +18,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 FONT_DIR = Path(__file__).with_name("fonts")
+RARITY_COLOR = {6: "#fe5a00", 5: "#ffbb03", 4: "#9451f9", 3: "#26bafb"}  # 官网、游戏里的星级颜色
 
 
 _FONTS = "".join(

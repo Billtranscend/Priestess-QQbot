@@ -76,46 +76,51 @@ TOPIC_NAMES = {topic_id: name for name, topic_id in TOPICS.items()}
 TOTEM_IMAGES = {"rogue_1": "capsule/{}.webp", "rogue_2": "mutation/pic_{}.webp"}
 
 CSS = PAGE_CSS + TILE_CSS + """
-.ak-head { padding-right: 210px; overflow-wrap: anywhere; }
-.ak-head p { font-size: 19px; }
+/* 短局的招募干员、收藏品和主题道具可以并排，内容多时各自换行。 */
+body.ak { display: flex; flex-wrap: wrap; column-gap: 12px; }
+body > * { width: 100%; }
+body > .ak-sec:has(> .wall, > .items) { width: auto; flex: auto; max-width: 100%; }
+.ak-head h1 { padding-right: 180px; }
+.ak-head p { font-size: 18px; overflow-wrap: anywhere; }
 .ak-head .code { top: 34px; }
 .ak-head .code b { font-size: 36px; }
-.lead { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.lead { display: flex; flex-wrap: wrap; column-gap: 12px; }
 .lead > .ak-sec { max-width: 100%; }
-.lead > .numbers, .lead > .review { flex: 1 0 600px; }
+.lead > .numbers, .lead > .review { flex: 1 0 400px; }
 .lead > .numbers { margin-top: 16px; }
-.numbers { display: flex; gap: 8px; }
+.lead > .numbers:not(:only-child) > div:first-child { flex: 2; }
+.numbers { display: flex; gap: 6px; }
 .numbers > div { flex: 1; display: grid; align-content: center; gap: 4px; text-align: center;
-  background: var(--ak-panel-2); border-top: 2px solid var(--ak-blue); padding: 14px 6px; }
+  background: var(--ak-panel-2); border-top: 2px solid var(--ak-blue); padding: 12px 4px; }
 .numbers small { color: var(--ak-sub); font-size: 17px; }
 .numbers b { font: 700 32px/1.2 var(--ak-num); overflow-wrap: anywhere; }
-.lead .numbers b { font-size: 38px; }
-.wall, .items { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px; }
-.op { width: 116px; }
-.op .nm { font-size: 17px; padding: 5px; white-space: normal; overflow-wrap: anywhere; text-align: center; }
-.flags { position: absolute; top: 85px; left: 3px; display: flex; gap: 3px; }
-.flags span { font-size: 14px; background: var(--ak-blue-2); color: white; padding: 1px 4px; }
+.wall, .items { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; }
+.op { width: 108px; }
+.op .nm { padding: 5px; text-align: center; }
+.flags { position: absolute; top: 81px; left: 3px; display: flex; gap: 3px; }
+.flags span { font-size: 15px; line-height: 21px; background: var(--ak-blue-2); color: white; padding: 0 4px; }
 .win { color: var(--ak-green); }
 .loss { color: var(--ak-red); }
-.run { display: grid; grid-template-columns: 110px 390px minmax(0, 1fr); gap: 18px; padding: 14px 16px;
-  align-items: center; font-size: 19px; overflow-wrap: anywhere; }
+.run { display: grid; grid-template-columns: 76px 294px minmax(0, 1fr); gap: 14px; padding: 12px;
+  align-items: center; font-size: 18px; overflow-wrap: anywhere; }
 .run + .run { border-top: 1px solid var(--ak-line); }
 .run strong { display: grid; justify-items: center; border-right: 1px solid var(--ak-line-2); font-size: 23px; }
 .run strong b { font: 700 32px/1.1 var(--ak-num); }
 .run p { color: var(--ak-sub); margin-top: 8px; }
 .run .score { margin-left: 18px; color: var(--ak-blue); }
 .band { display: inline-block; width: 26px; height: 26px; vertical-align: middle; margin-right: 6px; }
-.line, .squad { display: flex; gap: 6px; }
-.line { flex-wrap: wrap; align-items: center; }
-time { color: var(--ak-sub); margin-left: auto; font: 600 21px var(--ak-num); }
-.squad { margin-top: 8px; }
-.squad > * { width: 48px; min-width: 0; aspect-ratio: 1; background: var(--ak-panel-2); }
-.ak-tag { font-size: 16px; line-height: 26px; overflow-wrap: anywhere; }
-.review p { padding: 16px 20px; font-size: 20px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
-.items { align-items: center; font: 700 26px var(--ak-num); }
+.line, .squad { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+time { color: var(--ak-sub); margin-left: auto; font: 600 20px var(--ak-num); white-space: nowrap; }
+.line { margin-bottom: 6px; }
+.squad > * { width: 44px; aspect-ratio: 1; background: var(--ak-panel-2); }
+.ak-tag { font-size: 17px; line-height: 26px; overflow-wrap: anywhere; }
+.review, .ak-sec:has(> .items) { display: flex; flex-direction: column; }
+.review p { margin: auto 0; padding: 12px 14px; font: 18px/1.65 var(--ak-num); white-space: pre-wrap; overflow-wrap: anywhere; }
+.items { margin: auto 0; align-items: center; font: 700 26px var(--ak-num); }
+.items:has(:only-child), .items:not(:has(*)) { justify-content: center; }
 .items img { width: 54px; height: 54px; }
 .hint { margin-top: 14px; color: var(--ak-sub); font-size: 17px; }
-.none { padding: 16px 20px; color: var(--ak-sub); font-size: 19px; }
+.none { padding: 14px 16px; color: var(--ak-sub); font-size: 18px; }
 """
 
 

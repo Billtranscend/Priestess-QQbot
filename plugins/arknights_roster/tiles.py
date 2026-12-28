@@ -16,7 +16,7 @@ from plugins.skland.config import CACHE_DIR
 from plugins.skland.schemas.ark_card import Character
 from plugins.skland.schemas.rogue import Char as RogueChar
 
-WIDTH = 1320
+WIDTH = 860  # 手机铺满屏宽时，17px 的正文约为 8pt
 LEVEL = "LV"
 SKILL_LEVEL = "技能 {}"
 MASTERY = "M{}"
@@ -30,26 +30,25 @@ PROFESSION_ICON = {"先锋": "pioneer", "近卫": "warrior", "重装": "tank", "
                    "术师": "caster", "医疗": "medic", "辅助": "support", "特种": "special"}
 
 PAGE_CSS = """
-body { width: %dpx; padding: 24px; }
+body { width: %dpx; padding: 16px; }
 img { display: block; object-fit: contain; }
 .ph { background: var(--ak-panel-2); }
+.ak-head h1 { overflow-wrap: anywhere; }
+.ak-foot { font-size: 15px; }
 """ % WIDTH
 
 TILE_CSS = """.op { background: #121214; border: 1px solid var(--ak-line); position: relative; }
-.op .pic { position: relative; height: 112px; overflow: hidden; }
+.op .pic { position: relative; overflow: hidden; }
 .op .pic:after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 46px; background: linear-gradient(transparent, rgba(0,0,0,.85)); }
-.op .pic > img.av, .op .pic > .ph { width: 100%; height: 112px; object-fit: cover; }
+.op .pic > .av { width: 100%; aspect-ratio: 1; object-fit: cover; }
 .op .pf { position: absolute; left: 3px; top: 3px; width: 22px; height: 22px; z-index: 2; background: rgba(0,0,0,.55); padding: 2px; }
 .op .el { position: absolute; right: 3px; top: 3px; width: 24px; height: 24px; z-index: 2; }
 .op .pt { position: absolute; right: 3px; bottom: 4px; width: 22px; height: 22px; z-index: 2; }
 .op .lv { position: absolute; left: 5px; bottom: 2px; z-index: 2; font-family: var(--ak-num); font-weight: 700; font-size: 26px; line-height: 1; color: #fff; }
-.op .lv small { font-size: 11px; color: var(--ak-sub); margin-right: 1px; letter-spacing: 1px; }
+.op .lv small { font-size: 14px; color: var(--ak-sub); margin-right: 1px; letter-spacing: 1px; }
 .op .bar { height: 4px; }
-.op .nm { padding: 4px 6px 0; font-size: 14px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.op .ln { display: flex; gap: 3px; align-items: center; padding: 3px 6px 6px; min-height: 25px; }
-.op .m { font-family: var(--ak-num); font-weight: 700; font-size: 12px; line-height: 16px; padding: 0 4px; border: 1px solid var(--ak-line-2); color: var(--ak-faint); }
-.op .m.on { border-color: var(--ak-blue); color: #fff; background: var(--ak-blue-2); }
-.op .sl { font-family: var(--ak-num); font-size: 13px; color: var(--ak-sub); }
+.op .nm { font-size: 18px; line-height: 21px; font-weight: 700; color: #fff; overflow-wrap: anywhere;
+  text-wrap: balance; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 """
 
 

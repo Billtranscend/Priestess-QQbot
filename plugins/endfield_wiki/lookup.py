@@ -17,10 +17,10 @@ try:  # 同音匹配（"黎诺" -> 梨诺）；没有这个库查询照样能用
 except ImportError:  # pragma: no cover
     pinyin = None
 
-SIGNATURE_SUFFIXES = ("专武", "专属武器", "推荐武器")
+SIGNATURE_SUFFIXES = ("专武", "专属武器")
 SIGNATURE_NOTE = "{name}的专武"
 RECOMMENDED_NOTE = "{name}的推荐武器"
-BUILD_SUFFIXES = ("推荐装备", "配装", "装备", "套装")  # "/庄方宜配装"：给出干员卡，配装统计就在上面
+BUILD_SUFFIXES = ("推荐武器", "推荐装备", "配装", "装备", "套装")  # "/庄方宜配装"：给出干员卡，推荐武器和配装统计就在上面
 SET_SUFFIXES = ("套装效果", "套效果", "套装", "装备", "套")  # "/长息套装"、"/险关装备"：去掉后缀按套装再找一次
 MIN_PREFIX = 2
 MIN_PIECE = 2  # 套装名中间的片段至少几个字

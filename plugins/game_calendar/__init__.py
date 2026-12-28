@@ -48,7 +48,7 @@ from .schemas.arknights import Snapshot as ArkSnapshot
 from .services import ark_merge, ark_sources, merge, sources
 
 CN = timezone(timedelta(hours=8))  # 北京时间
-WIDTH = 1000
+WIDTH = 860
 STATE_FILE = data_dir("game_calendar") / "announced.json"
 ARKNIGHTS_FILE = data_dir("game_calendar") / "arknights.json"
 ARKNIGHTS_NOTICES_FILE = data_dir("game_calendar") / "arknights_notices.json"
@@ -297,11 +297,11 @@ def _upcoming_rows(theme, items: list[dict], art: dict[str, str]) -> str:
     rows = ""
     for a in items:
         if a.get("instant"):
-            rows += _row(theme, a, f'<div class="dl long"><b>{_moment(a["start"])}</b></div>', art)
+            rows += _row(theme, a, f'<div class="dl"><b>{_moment(a["start"])}</b></div>', art)
             continue
-        until = f'{_moment(a["end"])} 截止 · 持续 {_span(a["end"] - a["start"])}' if a["end"] else (
+        until = f'{_moment(a["end"])} 截止</span><span>持续 {_span(a["end"] - a["start"])}' if a["end"] else (
             "" if a.get("limited") else "常驻开放")
-        rows += _row(theme, a, f'<div class="dl long"><b>{_moment(a["start"])} 开启</b><span>{until}</span></div>', art)
+        rows += _row(theme, a, f'<div class="dl"><b>{_moment(a["start"])} 开启</b><span>{until}</span></div>', art)
     return rows
 
 

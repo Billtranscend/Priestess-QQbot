@@ -39,7 +39,6 @@ SLOTS = ("bodyEquip", "armEquip", "firstAccessory", "secondAccessory")
 MASTERY_FROM = 10  # 技能 10-12 级是专精；游戏里显示为三个依次点亮的六边形
 MAX_POTENTIAL = 5
 
-RARITY_COLOR = {6: "#fe5a00", 5: "#ffbb03", 4: "#9451f9", 3: "#26bafb"}  # 官网、游戏里的星级颜色
 PLAIN_COLOR = "#7d7d7d"  # 认不出稀有度时
 ICONS = Path(__file__).with_name("icons")
 ELEMENT_ICON = dict(zip(ELEMENTS, ("fire", "cryst", "pulse", "natural", "physical")))
@@ -270,7 +269,7 @@ def _area(domain: Domain) -> str:
 # ── 干员 ─────────────────────────────────────────────────────────
 
 def _color(stars: int) -> str:
-    return f"--c:{RARITY_COLOR.get(stars, PLAIN_COLOR)}"
+    return f"--c:{ef_theme.RARITY_COLOR.get(stars, PLAIN_COLOR)}"
 
 
 def _potential(level: int) -> str:

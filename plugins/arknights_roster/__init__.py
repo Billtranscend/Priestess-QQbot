@@ -48,50 +48,54 @@ RECRUIT_DONE = "招募已全部完成"
 RECRUIT_LEFT = "{}后全部完成"
 
 CSS = PAGE_CSS + operators.GRID_CSS + """
-/* head: doctor + secretary */
-.ak-head.pl { padding-right: 260px; }
+.ak-head.pl { padding-right: 226px; }
+.ak-head.pl .code { top: 14px; font-size: 15px; line-height: 1.2; }
 .ak-head.pl .code b small { font-family: var(--ak-cjk); font-size: 17px; font-weight: 700; letter-spacing: 0; color: var(--ak-blue); }
-.who { display: flex; gap: 18px; align-items: center; margin-top: 12px; }
+.who { display: flex; gap: 12px; align-items: center; margin-top: 12px; }
 .who .avatar { width: 78px; height: 78px; flex: none; border: 1px solid var(--ak-line-2); background: var(--ak-panel-2); position: relative; }
 .who .avatar:after { content: ""; position: absolute; right: -1px; bottom: -1px; width: 12px; height: 12px; background: var(--ak-blue); clip-path: polygon(100% 0, 100% 100%, 0 100%); }
 .who .avatar img, .who .avatar .ph { width: 76px; height: 76px; }
 .who h1 { margin-top: 0; font-size: 36px; }
-.who p { margin-top: 4px; font-size: 16px; }
+.who p { margin-top: 4px; font: 17px var(--ak-num); }
 .sec { position: absolute; right: 26px; bottom: 26px; display: flex; gap: 10px; align-items: center; }
 .sec img, .sec .ph { width: 52px; height: 52px; border: 1px solid var(--ak-line-2); }
-.sec small { display: block; font-family: var(--ak-num); font-size: 12px; letter-spacing: 3px; color: var(--ak-faint); text-align: right; }
-.sec b { display: block; font-size: 16px; text-align: right; }
+.sec small { display: block; font-family: var(--ak-num); font-size: 14px; letter-spacing: 3px; color: var(--ak-faint); text-align: right; }
+.sec b { display: block; max-width: 128px; font-size: 17px; text-align: right; }
+.sec b, .as .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* status tiles */
-.tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 16px; }
-.tiles div { position: relative; background: var(--ak-panel); border: 1px solid var(--ak-line); padding: 9px 14px 10px; }
+/* 理智、招募和保全的倒计时比其他状态长。 */
+.tiles { display: grid; grid-template-columns: 200px 1fr 1fr 154px 172px; gap: 8px; margin-top: 12px; }
+.tiles div { position: relative; background: var(--ak-panel); border: 1px solid var(--ak-line); padding: 8px 10px; }
 .tiles div:before { content: ""; position: absolute; left: -1px; top: -1px; width: 26px; height: 3px; background: var(--ak-blue); }
-.tiles small { font-size: 14px; font-weight: 700; color: var(--ak-sub); }
+.tiles small { font-size: 17px; font-weight: 700; color: var(--ak-sub); }
 .tiles b { display: block; margin-top: 2px; font-family: var(--ak-num); font-weight: 700; font-size: 32px; line-height: 1.1; letter-spacing: .5px; color: #fff; }
 .tiles b span { font-size: 20px; color: var(--ak-faint); }
-.tiles i { font-style: normal; font-size: 13px; color: var(--ak-faint); }
+.tiles i { font-style: normal; font-size: 15px; color: var(--ak-sub); }
 
-/* assist operators */
-.assist { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; padding: 14px 16px 16px; }
-.as { display: flex; gap: 14px; background: var(--ak-panel-2); border: 1px solid var(--ak-line); padding: 10px; }
-.as .pic { width: 88px; height: 88px; flex: none; position: relative; border-bottom: 4px solid; background: #111; }
-.as .pic img, .as .pic .ph { width: 88px; height: 84px; object-fit: cover; }
+.ak-sec > h3 small { font-size: 16px; }
+.assist { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 8px; padding: 12px; }
+.as { display: flex; align-items: center; gap: 10px; background: var(--ak-panel-2); border: 1px solid var(--ak-line); padding: 8px; }
+.as .pic { width: 78px; flex: none; border-bottom: 4px solid; background: #111; }
+.as .pic img, .as .pic .ph { width: 78px; height: 78px; object-fit: cover; }
+.as > div:last-child { min-width: 0; }
 .as .nm { font-size: 20px; font-weight: 900; color: #fff; }
-.as .meta { margin-top: 4px; display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--ak-sub); }
+.as .meta { margin-top: 4px; display: flex; gap: 5px; align-items: center; font-size: 16px; color: var(--ak-sub); }
 .as .meta img { width: 22px; height: 22px; }
 .as .meta b { font-family: var(--ak-num); font-size: 19px; color: #fff; }
-.as .sk { margin-top: 6px; display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--ak-sub); }
-.as .sk img, .as .sk .ph { width: 34px; height: 34px; border: 1px solid var(--ak-line-2); }
+.as .sk { margin-top: 5px; display: flex; gap: 6px; align-items: center; font-size: 16px; color: var(--ak-sub); }
+.as .sk span { text-wrap: balance; overflow-wrap: anywhere; }
+.as .sk img, .as .sk .ph { flex: none; width: 32px; height: 32px; border: 1px solid var(--ak-line-2); }
 
-/* base */
-.base { display: grid; grid-template-columns: repeat(5, 1fr); gap: 1px; background: var(--ak-line); border-top: 1px solid var(--ak-line); }
-.base div { background: var(--ak-panel); padding: 10px 14px; display: flex; gap: 10px; align-items: center; }
-.base img { width: 30px; height: 30px; opacity: .85; }
-.base small { display: block; font-size: 13px; color: var(--ak-sub); }
-.base b { display: block; font-family: var(--ak-num); font-size: 22px; line-height: 1.15; color: #fff; }
-.base b span { font-family: var(--ak-cjk); font-size: 13px; font-weight: 400; color: var(--ak-faint); }
+.base { display: grid; grid-template-columns: 184px 1fr 176px 1fr 1fr; gap: 1px;
+  background: var(--ak-line); border-top: 1px solid var(--ak-line); }
+.base > div { background: var(--ak-panel); padding: 8px 10px; display: flex; gap: 7px; align-items: center; }
+.base img { width: 26px; height: 26px; opacity: .85; }
+.base small { display: block; font-size: 16px; color: var(--ak-sub); }
+.base b { display: block; font-family: var(--ak-num); font-size: 20px; line-height: 26px; color: #fff; overflow-wrap: anywhere; }
+.base b span { font-family: var(--ak-cjk); font-size: 15px; font-weight: 400; color: var(--ak-sub); }
 
 .stats { display: flex; gap: 8px; padding: 12px 16px 0; }
+.stats .ak-tag { font-size: 17px; line-height: 26px; }
 """
 
 

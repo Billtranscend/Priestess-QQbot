@@ -11,7 +11,6 @@ from html import escape
 from types import ModuleType
 
 from plugins import ark_theme, ef_theme
-from plugins.endfield_roster.page import RARITY_COLOR as EF_RARITY
 
 from .story import YEAR, Cloth, Figure, Moment, Newcomer, Panel, Story
 
@@ -38,7 +37,7 @@ class Look:
 
 
 LOOKS = {
-    "endfield": Look("ef", ef_theme, EF_RARITY, """--ink: var(--ef-ink); --sub: var(--ef-sub); --panel: var(--ef-panel); --line: var(--ef-line);
+    "endfield": Look("ef", ef_theme, ef_theme.RARITY_COLOR, """--ink: var(--ef-ink); --sub: var(--ef-sub); --panel: var(--ef-panel); --line: var(--ef-line);
   --accent: var(--ef-yellow); --digits: var(--ef-yellow); --top: #121212; --glow: #3c3c36; --num: var(--ef-num); --cjk: var(--ef-cjk);
   --seat: linear-gradient(#3d3e45, #232327); --rail: var(--ef-chip); --strip: linear-gradient(90deg, #fffa00 90px, #29e6a5 90px 180px, #f31cf3 180px 270px, #4d4d4d 270px);"""),
     "arknights": Look("ak", ark_theme, ark_theme.RARITY_COLOR, """--ink: #fff; --sub: var(--ak-sub); --panel: var(--ak-panel); --line: var(--ak-line);

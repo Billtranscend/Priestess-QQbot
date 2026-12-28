@@ -167,6 +167,15 @@ table.gems { table-layout: fixed; }
 .use .bar u { display: block; height: 100%%; background: var(--ef-yellow); border-right: 1px solid var(--ef-edge); }
 .use .row span { flex: none; width: 112px; text-align: right; font-family: var(--ef-num); font-weight: 700; font-size: 18px; }
 .use .row span i, .typ .grp span i, .lineup span i { font-style: normal; font-family: var(--ef-cjk); font-weight: 400; font-size: 15px; color: var(--ef-sub); margin-left: 4px; }
+/* 推荐武器：三把并排 */
+.arms { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--ef-line-2); }
+.arm { position: relative; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px 14px; background: var(--ef-panel); }
+.arm img, .arm .ph { flex: none; width: 96px; height: 96px; object-fit: contain; background: var(--ef-well); border: 1px solid var(--ef-line); border-bottom: 4px solid var(--c); }
+.arm > div:last-child { flex: 1; min-width: 0; }
+.arm b { display: block; font-size: 20px; line-height: 27px; }
+.arm .ef-tag { position: absolute; left: 14px; top: 12px; }  /* 武器都是斜着放的，图的左上角空着 */
+.arm p { font-family: var(--ef-num); font-weight: 700; font-size: 25px; line-height: 32px; margin-top: 2px; }
+.arm p i { font-style: normal; font-family: var(--ef-cjk); font-weight: 400; font-size: 15px; color: var(--ef-sub); margin-left: 6px; }
 /* 组队：左边队友，右边完整阵容 */
 .team { display: grid; grid-template-columns: 1fr 1fr; }
 .mate:only-child { grid-column: span 2; columns: 2; column-gap: 30px; }
@@ -398,6 +407,7 @@ def _usage_rows(rows: list[tuple[str, int, int]]) -> str:
 
 
 # 这几节统计的是所有已绑定的用户，不只是发指令的这个群
+WEAPONS_TITLE = "推荐武器"
 BUILDS_TITLE = "配装统计"
 TEAM_TITLE = "组队统计"
 WEARERS_TITLE = "穿戴统计"
@@ -420,6 +430,26 @@ def _piece_rows(build: dict, pieces: dict[str, dict]) -> tuple[str, bool]:
             ) + "</div>"
         html += f'<div class="pc">{icon}<div><b>{escape(piece["name"])}</b><small>{escape(piece["slot"])}</small>{chips}</div></div>'
     return html, refined
+
+
+def _share(count: int, total: int) -> str:
+    return f"{round(count / total * 100)}%" if count * 200 >= total else "&lt;1%"
+
+
+def _weapons_box(weapons: list[dict], carriers: int, min_sample: int) -> str:
+    """推荐武器：群友给这个干员装备最多的几把，weapons 每把是 {"name", "rarity", "count", "own": 是不是专武, "src": 图}。
+    carriers 是一共统计了几个人，0 是人还太少，列的是游戏自己推荐的。"""
+    if not weapons:
+        return ""
+    cells = "".join(
+        f'<div class="arm" style="--c:{ef_theme.RARITY_COLOR.get(w["rarity"], "")}">{_icon(w["src"])}'
+        + ('<span class="ef-tag y">专武</span>' if w["own"] else "") + f'<div><b>{escape(w["name"])}</b>'
+        + (f'<p>{_share(w["count"], carriers)}<i>{w["count"]} 人</i></p>' if carriers else "") + "</div></div>"
+        for w in weapons
+    )
+    how = ("统计自已绑定用户 Lv70 以上的该干员装备着的武器，每天更新；不是官方推荐。" if carriers
+           else f"装备武器的用户不足 {min_sample} 人，暂时列出游戏推荐的武器。")
+    return _sec(WEAPONS_TITLE, f'<div class="arms">{cells}</div><div class="hint">{how}</div>', f"{carriers} 人已装备" if carriers else "")
 
 
 def _builds_box(builds: dict | None, min_sample: int, pieces: dict[str, dict], by_potential: bool = False) -> str:
@@ -580,7 +610,7 @@ def _skill_form(form: dict) -> str:
 
 
 def operator_html(
-    op: dict, icon_src: str, version: str, weapon: str, builds: dict | None = None, min_sample: int = 3, pieces: dict | None = None,
+    op: dict, icon_src: str, version: str, signature_name: str, weapons: tuple[list[dict], int] = ([], 0), builds: dict | None = None, min_sample: int = 3, pieces: dict | None = None,
     logistics_icons: dict[str, str] | None = None, team: dict | None = None, mates: dict[str, dict] | None = None,
     skill_icons: dict[str, str] | None = None,
 ) -> str:
@@ -623,7 +653,7 @@ def operator_html(
           <div class="tile"><small>职业</small><b>{escape(op["profession"])}</b></div>
           <div class="tile"><small>武器类型</small><b>{escape(op["weapon_type"])}</b></div>
           <div class="tile"><small>主 / 副能力</small><b>{escape(op["main_attr"])} / {escape(op["sub_attr"])}</b></div>
-          <div class="tile wide"><small>{"专武" if op.get("signature_weapon") else "推荐武器"}</small><b>{escape(weapon) or "无"}</b></div>
+          {f'<div class="tile wide"><small>专武</small><b>{escape(signature_name)}</b></div>' if signature_name else ""}
         </div>
       </div>
     </div>
@@ -633,6 +663,7 @@ def operator_html(
     <div class="tiles">{stats}</div>
   </div>
 </div>
+{_weapons_box(*weapons, min_sample)}
 {_builds_box(builds, min_sample, pieces or {}, op.get("rarity") == 6)}
 {_partners_box(team, mates or {}, op["id"], icon_src)}
 <div class="mh"><b>干员资料</b><span>Operator Profile</span></div>

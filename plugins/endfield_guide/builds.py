@@ -27,6 +27,7 @@ MIN_LEVEL = 70  # 最高档装备要 Lv70；等级更低的干员还穿着过渡
 SET_PIECES = 3  # 激活套装效果所需件数
 MIN_SAMPLE = 3  # 配装数少于这个就没有参考意义
 TOP_SETS = 3  # 每个干员列出的套装数，最常用的在前
+TOP_WEAPONS = 3  # 每个干员列出的武器数
 REFINE_SLOTS = 3  # 每件装备的词条数；每个词条精锻 0-3 次
 BUILD_SCHEMA = 7  # 2：每件装备的精锻等级，3–5：每个角色的持有名单，6：只留默认角色有哪些干员，7：拿着的武器
 POTENTIAL_GROUPS = (("0-3 潜", 0, 3), ("4 潜以上", 4, 5))  # （标签，最低潜能，最高潜能）
@@ -61,15 +62,16 @@ def held(members: dict, exclude: set[int] = frozenset()) -> set[str]:
     return {name for owner, member in members.items() if owner not in exclude for name in member.get("owned") or []}
 
 
-def weapons(members: dict, exclude: set[int] = frozenset()) -> dict[str, str]:
-    """干员 -> 群友给他装备最多的武器；装着武器的不到 MIN_SAMPLE 人的不算。"""
+def weapons(members: dict, exclude: set[int] = frozenset()) -> dict[str, dict]:
+    """干员 -> {"n": 给他装着武器的人数, "top": [(武器, 人数)，最多的 TOP_WEAPONS 把]}；不到 MIN_SAMPLE 人的不算。"""
     carried: dict[str, Counter] = {}
     for owner, member in members.items():
         if owner not in exclude:
             for name, build in (member.get("chars") or {}).items():
                 if weapon := build.get("weapon"):
                     carried.setdefault(name, Counter())[weapon] += 1
-    return {name: counts.most_common(1)[0][0] for name, counts in carried.items() if counts.total() >= MIN_SAMPLE}
+    return {name: {"n": counts.total(), "top": counts.most_common(TOP_WEAPONS)}
+            for name, counts in carried.items() if counts.total() >= MIN_SAMPLE}
 
 
 def _set_block(rows: list[tuple], suit: str, out_of: int) -> dict:

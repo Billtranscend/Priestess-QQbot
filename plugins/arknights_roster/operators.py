@@ -11,7 +11,7 @@ from plugins.open_box import COUNT, PAGE, TRAINING, UNOWNED, Box
 from .roster import OperatorCard
 from .tiles import PAGE_CSS, TILE_CSS, _avatar, _img, foot, module_label, portrait, skills
 
-OPERATORS_PER_PAGE = 50
+OPERATORS_PER_PAGE = 48  # 一行四位，正好排满
 SCALE = 1.25
 QUALITY = 55
 BOX = Box(
@@ -23,33 +23,29 @@ KICKER = "Rhodes Island · Operator Records"
 MODULES = "模组 X、Y、Δ 是普通的；α、β 是特限的，只在集成战略、生息演算里生效"
 
 HEADER_CSS = """
-.ak-head { padding-right: 250px; }
+.ak-head { padding-right: 210px; }
 .ak-head p { font-size: 18px; overflow-wrap: anywhere; }
 .ak-head .code { top: 25px; font-size: 18px; color: var(--ak-blue); }
 .ak-head .code b { font: 700 23px/1.8 var(--ak-cjk); }
 """
 GRID_CSS = TILE_CSS + """
-.wall { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
-.op { display: grid; grid-template-columns: 122px 1fr; background: var(--ak-panel); }
-.op .pic, .op .pic > img.av, .op .pic > .av.ph { height: 122px; }
+.wall { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.op { display: grid; grid-template-columns: 92px minmax(0, 1fr); background: var(--ak-panel); }
 .op .pic { background: #121214; }
-.op .pic > .pf, .op .pic > .pt { width: 27px; height: 27px; }
-.op .pic > .el { width: 31px; height: 31px; filter: drop-shadow(0 1px 2px #000); }
+.op .pic > .el { filter: drop-shadow(0 1px 2px #000); }
 .op .pic > .ph { background: var(--ak-line); }
-.op .lv { font-size: 30px; }
-.op .lv small { font-size: 13px; }
-.info { display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 6px 8px; min-width: 0; }
-.op .nm { padding: 0; font-size: 19px; line-height: 23px; white-space: normal; overflow-wrap: anywhere; }
-.op .ln { padding: 0; gap: 4px; flex-wrap: wrap; }
-.op .m, .md { min-width: 31px; padding: 0 3px; font: 700 18px/23px var(--ak-num); text-align: center; }
-.op .sl { font-size: 17px; }
-.md { border: 1px solid var(--ak-line-2); background: var(--ak-panel-2); color: var(--ak-sub); }
+.info { display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 2px 6px; }
+.op .ln { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+.op .m, .md { min-width: 29px; padding: 0 2px; border: 1px solid var(--ak-line-2); color: var(--ak-faint);
+  font: 700 17px/20px var(--ak-num); text-align: center; }
+.op .m.on { border-color: var(--ak-blue); color: #fff; background: var(--ak-blue-2); }
+.op .sl { font-family: var(--ak-num); font-size: 17px; color: var(--ak-sub); }
+.md { background: var(--ak-panel-2); color: var(--ak-sub); }
 .md.selected { color: #111; background: var(--ak-yellow); border-color: var(--ak-yellow); }
 .note { margin-top: 12px; font-size: 18px; line-height: 26px; color: var(--ak-sub); }
 .ak-sec .note { margin: 10px 14px; }
-.missing .pic, .missing .pic > img.av, .missing .pic > .av.ph { height: 126px; }
 .missing .pic { filter: grayscale(1); opacity: .55; }
-.missing .ak-tag { align-self: flex-start; font-size: 16px; line-height: 24px; }
+.missing .ak-tag { align-self: flex-start; font-size: 17px; line-height: 24px; }
 """
 CSS = PAGE_CSS + HEADER_CSS + GRID_CSS
 

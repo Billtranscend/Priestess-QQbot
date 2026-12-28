@@ -524,33 +524,39 @@ async def _team_icons(team: list[dict], operators: dict) -> str:
 
 
 BOARD_CSS = """
-body { width: %dpx; padding: 26px; }
-td.rk .ef-rank { line-height: 24px; }
-table { width: 100%%; border-collapse: collapse; }
-td { padding: 8px 10px; border-top: 1px solid var(--ef-line-2); font-size: 18px; vertical-align: middle; }
+body { width: %dpx; padding: 20px; }
+.ef-sec > h3 small { font-size: 16px; white-space: nowrap; }
+.ef-tail .ln { font-size: 17px; }
+.ef-foot { display: flow-root; font-size: 15px; }
+.ef-foot .mark { float: right; }
+td.rk .ef-rank { width: auto; min-width: 30px; padding: 0 4px; height: 30px; line-height: 28px; }
+table { width: 100%%; table-layout: fixed; border-collapse: collapse; }
+td { padding: 6px 10px; border-top: 1px solid var(--ef-line-2); font-size: 19px; vertical-align: middle; }
 tr:first-child td { border-top: 0; }
 tr.me td { background: rgba(255,225,0,.13); }
 tr.me td:first-child { box-shadow: inset 5px 0 0 var(--ef-yellow); }
-td.rk { width: 54px; text-align: center; }
-td.nm { width: 220px; max-width: 220px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-td.tm { width: 130px; font-family: var(--ef-num); font-weight: 700; font-size: 24px; letter-spacing: .3px; white-space: nowrap; line-height: 1.15; }
-td.tm small { display: block; font-size: 13px; color: var(--ef-sub); font-weight: 500; letter-spacing: .5px; }
+td.rk { width: 64px; text-align: center; }
+td.nm { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+td.tm { width: 166px; font: 700 24px/1.2 var(--ef-num); letter-spacing: .3px; white-space: nowrap; }
+td.tm small { display: block; font-size: 16px; color: var(--ef-sub); font-weight: 500; letter-spacing: .5px; }
+td:last-child { width: 316px; white-space: nowrap; text-align: center; }
 .turn { display: flex; margin-top: 14px; border: 1px solid var(--ef-edge); background: var(--ef-panel); }
-.turn div { padding: 10px 24px 12px; border-left: 1px solid var(--ef-line); }
-.turn div:first-child { border-left: 0; background: var(--ef-yellow); color: var(--ef-on); }
-.turn div:nth-child(3) { flex: 1; }
-.turn small { display: block; font-size: 17px; font-weight: 700; color: var(--ef-sub); }
-.turn div:first-child small { color: var(--ef-on); }
-.turn p { font-size: 24px; font-weight: 900; line-height: 48px; white-space: nowrap; }
-.turn b { font-family: var(--ef-num); font-weight: 700; font-size: 46px; line-height: 48px; margin: 0 5px 0 0; vertical-align: -4px; }
+.turn div { display: grid; align-content: center; gap: 4px; padding: 10px 16px; border-left: 1px solid var(--ef-line); }
+.turn div:first-child { border-left: 0; background: var(--ef-lit); color: var(--ef-yellow); }
+.turn div:last-child { flex: 1; }
+.turn small { font-size: 17px; font-weight: 700; color: var(--ef-sub); }
+.turn p { display: flex; align-items: center; min-height: 42px; font-size: 22px; font-weight: 900; white-space: nowrap; }
+.turn b { font: 700 36px/42px var(--ef-num); margin-right: 5px; }
 .turn b ~ b { margin-left: 8px; }
-.turn em { display: block; font-style: normal; font-size: 24px; line-height: 1.35; white-space: normal; padding-top: 7px; }
-.mini { display: inline-block; text-align: center; margin-right: 6px; vertical-align: top; }
-.mini img, .mini .ph { display: block; width: 46px; height: 46px; object-fit: contain; background: var(--ef-well); border: 1px solid var(--ef-line); border-bottom: 2px solid var(--ef-edge); }
-.mini em { font-style: normal; font-family: var(--ef-num); font-weight: 500; font-size: 13px; color: var(--ef-sub); }
+.turn em { font-style: normal; font-size: 21px; line-height: 1.35; white-space: normal; }
+.mini { display: inline-block; vertical-align: top; }
+.mini + .mini { margin-left: 18px; }
+.mini img, .mini .ph { display: block; width: 58px; height: 58px; object-fit: contain; background: var(--ef-well);
+  border: 1px solid var(--ef-line); border-bottom: 2px solid var(--ef-edge); }
+.mini em { display: block; font: 500 17px/22px var(--ef-num); color: var(--ef-sub); }
 """
 
-BOARD_WIDTH = 1000
+BOARD_WIDTH = 860
 ENDMIN_IDS = {"chr_0003_endminf": "chr_0002_endminm", "chr_9000_endmin": "chr_0002_endminm"}
 BOARD_FOOT = "用时与阵容来自森空岛最佳记录，精确到秒；阵容数字为 等级·潜能。数据 00:30–01:30 更新，不常玩的人隔几天<br>不想上榜可发 /攻略统计 退出"
 

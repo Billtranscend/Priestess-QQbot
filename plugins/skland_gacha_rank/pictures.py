@@ -75,8 +75,9 @@ def _mine(board: Board, ranked: list, entries: list, requester: int | None) -> s
     luck = board.luck(ranked)
     mine = luck.of(board.avg(me), board.count(me))
     return (
-        f"<div>{label}第 <b>{pos}</b> / <i>{len(ranked)}</i> 名，欧气 <b>{luck_text(mine)}</b>，"
-        f"平均 <b>{board.avg(me):.1f}</b> 抽出{board.target}（共 <i>{board.count(me)}</i> {board.measure}）{_beats(board, ranked, luck, me, mine)}</div>"
+        f"<div><span>{label}第 <b>{pos}</b> / <i>{len(ranked)}</i> 名，</span><span>欧气 <b>{luck_text(mine)}</b>，</span>"
+        f"<span>平均 <b>{board.avg(me):.1f}</b> 抽出{board.target}（共 <i>{board.count(me)}</i> {board.measure}）</span>"
+        f"<span>{_beats(board, ranked, luck, me, mine)}</span></div>"
     )
 
 
@@ -144,7 +145,7 @@ def render_overview(game: Game, entries: list, requester: int | None) -> str | N
     if len(boards) == 1:
         tiles += f"<div>有抽卡记录<b>{len(entries)}</b></div>"
     mine = "".join(_mine(b, ranked, entries, requester) for b, ranked in boards)
-    subtitle = f"所有绑定用户一起排名，不分群；按欧气排：平均多少抽出一个 UP，同时看出过多少个 UP；每个榜只列前 {TOP} 名和后 {TOP} 名"
+    subtitle = f"所有绑定用户一起排名，不分群；按欧气排：平均多少抽出一个\u00a0UP，同时看出过多少个\u00a0UP；每个榜只列前\u00a0{TOP}\u00a0名和后\u00a0{TOP}\u00a0名"
     today = f"{datetime.now(ZoneInfo('Asia/Shanghai')):%y-%m-%d}"
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{look.css}</style></head><body class="{look.body}">'

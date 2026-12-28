@@ -21,7 +21,7 @@ ICONS = Path(__file__).with_name("icons")
 TIER_ICONS = {tier: (ICONS / f"chess_level_icon_{tier}.png").as_uri() for tier in range(1, 7)}
 UNKNOWN = "未知"
 WIDTH = 860  # 手机上铺满屏宽时正文约 8pt；再宽，小字就看不清了
-BOARD_WIDTH = 900
+BOARD_WIDTH = 860
 SCALE, QUALITY = 1.5, 80  # 全部图：1.25x q65 的小字发虚；2x 只有放大才看得出差别，图却大一倍
 NAMELESS = "未命名"
 SOURCES = "数据来源 森空岛 · 奖杯和场次算到最新一局，其余官方数据每天 10:00 刷新"
@@ -402,29 +402,32 @@ def badges_page(view: View) -> str:
 # ---------------------------------------------------------------- 卫戍榜
 
 BOARD_CSS = """
-body { width: %dpx; padding: 24px; }
+body { width: %dpx; padding: 20px; }
+.ak-head p { font-size: 17px; }
+.ak-head .code, .ak-foot { font-size: 15px; }
+.ak-sec > h3 small { font-size: 16px; }
 table { width: 100%%; border-collapse: collapse; table-layout: fixed; }
 td { padding: 8px 12px; border-top: 1px solid var(--ak-line); font-size: 18px; white-space: nowrap; }
 tr:first-child td { border-top: 0; }
 td.rk { width: 58px; padding-right: 0; }
-td.rk span { display: inline-block; width: 34px; height: 30px; line-height: 29px; text-align: center; font-family: var(--ak-num); font-weight: 700;
+td.rk span { display: inline-block; min-width: 34px; padding: 0 3px; height: 30px; line-height: 29px; text-align: center; font-family: var(--ak-num); font-weight: 700;
   font-size: 19px; color: var(--ak-sub); background: var(--ak-panel-2); border: 1px solid var(--ak-line-2); }
 tr.r1 td.rk span { background: var(--ak-yellow); color: #111; border-color: var(--ak-yellow); }
 tr.r2 td.rk span { background: #c9ced6; color: #111; border-color: #c9ced6; }
 tr.r3 td.rk span { background: #c8794a; color: #fff; border-color: #c8794a; }
 td.nm { overflow: hidden; text-overflow: ellipsis; color: #fff; font-weight: 700; }
-td.nm s { text-decoration: none; margin-left: 8px; padding: 0 6px; font-size: 12px; font-weight: 400; line-height: 1.5; vertical-align: 2px;
+td.nm s { text-decoration: none; margin-left: 6px; padding: 0 5px; font-size: 14px; font-weight: 400; line-height: 20px; vertical-align: 1px;
   color: #fff; background: var(--ak-blue-2); border: 1px solid var(--ak-blue); }
-td.bd { width: 150px; font-size: 15px; color: var(--ak-sub); overflow: hidden; text-overflow: ellipsis; }
-td.gm { width: 150px; text-align: right; font-size: 13px; color: var(--ak-faint); }
-td.gm b { font-family: var(--ak-num); font-size: 18px; color: #fff; margin: 0 2px; }
-td.tp { width: 110px; text-align: right; font-family: var(--ak-num); font-weight: 700; font-size: 26px; color: var(--ak-yellow); }
-td.tp small { font-family: var(--ak-cjk); font-size: 13px; font-weight: 400; color: var(--ak-faint); margin-left: 3px; }
+td.bd { width: 132px; padding-right: 0; font-size: 17px; color: var(--ak-sub); overflow: hidden; text-overflow: ellipsis; }
+td.gm { width: 186px; padding-inline: 0; text-align: right; font-size: 15px; color: var(--ak-sub); }
+td.gm b { font-family: var(--ak-num); font-size: 19px; color: #fff; margin: 0 2px; }
+td.tp { width: 116px; text-align: right; font-family: var(--ak-num); font-weight: 700; font-size: 26px; color: var(--ak-yellow); }
+td.tp small { font-family: var(--ak-cjk); font-size: 15px; font-weight: 400; color: var(--ak-sub); margin-left: 3px; }
 tr.me td { background: rgba(28, 167, 230, .16); }
 tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ak-blue); }
 .gap td { padding: 2px 12px; text-align: center; color: var(--ak-faint); font-size: 14px; letter-spacing: 6px; }
 .summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px; }
-.summary div { position: relative; background: var(--ak-panel); border: 1px solid var(--ak-line); padding: 9px 14px 10px; font-size: 14px; font-weight: 700; color: var(--ak-sub); }
+.summary div { position: relative; background: var(--ak-panel); border: 1px solid var(--ak-line); padding: 9px 14px 10px; font-size: 17px; font-weight: 700; color: var(--ak-sub); }
 .summary div:before { content: ""; position: absolute; left: -1px; top: -1px; width: 26px; height: 3px; background: var(--ak-blue); }
 .summary b { display: block; margin-top: 2px; font-family: var(--ak-num); font-size: 30px; line-height: 1.1; color: #fff; }
 """ % BOARD_WIDTH

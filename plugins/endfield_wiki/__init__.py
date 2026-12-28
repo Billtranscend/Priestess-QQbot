@@ -179,11 +179,13 @@ def _builds() -> tuple[dict, int]:
     return {"operators": {}, "sets": {}, "weapons": {}}, 3
 
 
-def _recommended(index: dict, op: dict, stats: dict) -> list[str]:
-    """没有专武的干员推荐哪几把武器：群友给他装备最多的那一把；统计到的人还太少时，是游戏自己推荐的几把。"""
-    if wid := _resolver()[1].weapon_by_name.get(stats["weapons"].get(op["name"])):
-        return [wid]
-    return [w for w in op.get("recommended", []) if w in index["weapons"]]
+def _recommended(index: dict, op: dict, stats: dict) -> tuple[dict[str, int], int]:
+    """给一位干员推荐的武器（id → 多少人给他装着），和一共统计了几个人：群友装备最多的几把。
+    统计到的人还太少时是游戏自己推荐的几把，人数都是 0。"""
+    counted, ids = stats["weapons"].get(op["name"]), _resolver()[1].weapon_by_name
+    if counted and (top := {ids[name]: count for name, count in counted["top"] if name in ids}):
+        return top, counted["n"]
+    return {w: 0 for w in op.get("recommended", []) if w in index["weapons"]}, 0
 
 
 def _loose_usage(series: dict) -> dict | None:
@@ -210,7 +212,7 @@ async def _lookup_message(index: dict, result: Result) -> str:
         return LOOKUP_CANDIDATES.format(names="、".join(result.candidates))
     if result.kind == "no_signature":
         op = index["operators"][result.id]
-        names = [index["weapons"][w]["name"] for w in _recommended(index, op, (await asyncio.to_thread(_builds))[0])]
+        names = [index["weapons"][w]["name"] for w in _recommended(index, op, (await asyncio.to_thread(_builds))[0])[0]]
         if not names:
             return LOOKUP_NO_WEAPON.format(name=op["name"])
         return ESSENCE_RECOMMENDED.format(name=op["name"], names="、".join(names), first=names[0])
@@ -245,8 +247,8 @@ async def send_result(result: Result) -> None:
 
     if result.kind == "no_signature":
         op = index["operators"][result.id]
-        if weapons := _recommended(index, op, (await asyncio.to_thread(_builds))[0]):
-            result = Result(kind="weapon", id=weapons[0], note=RECOMMENDED_NOTE.format(name=op["name"]))
+        if first := next(iter(_recommended(index, op, (await asyncio.to_thread(_builds))[0])[0]), None):
+            result = Result(kind="weapon", id=first, note=RECOMMENDED_NOTE.format(name=op["name"]))
     if message := await _lookup_message(index, result):
         await answer(message)
         return
@@ -271,9 +273,11 @@ async def send_result(result: Result) -> None:
             op = index["operators"][result.id]
             icon = await _cached_image(data.char_icon_url(op["id"]), f"chr_{op['id']}.png")
             stats, min_sample = await asyncio.to_thread(_builds)
-            signature = op.get("signature_weapon")
-            weapon = next((index["weapons"][w]["name"] for w in ([signature] if signature else _recommended(index, op, stats))
-                           if w in index["weapons"]), "")
+            sig = index["weapons"].get(op.get("signature_weapon") or "", {}).get("name", "")
+            carried, carriers = _recommended(index, op, stats)
+            held = [index["weapons"][w] for w in carried]
+            weapons = [{"name": w["name"], "rarity": w["rarity"], "count": carried[w["id"]], "own": w["id"] == op.get("signature_weapon"), "src": src}
+                       for w, src in zip(held, await asyncio.gather(*map(_weapon_icon, held)))]
             builds = stats["operators"].get(op["name"])
             items = index.get("equip_items", {})
             listed = (builds.get("by_potential") if op.get("rarity") == 6 else builds.get("builds")) or [] if builds else []
@@ -289,7 +293,7 @@ async def send_result(result: Result) -> None:
             mates = sorted({cid for cid, _ in (team or {}).get("mates", [])} | {cid for ids, _ in (team or {}).get("teams", []) for cid in ids} - {op["id"]})
             mate_srcs = await asyncio.gather(*(_cached_image(data.char_icon_url(c), f"chr_{c}.png") for c in mates))
             names = {cid: o["name"] for cid, o in index["operators"].items()}
-            html = render.operator_html(op, icon, version, weapon, builds, min_sample, pieces, dict(zip(ship, ship_srcs)),
+            html = render.operator_html(op, icon, version, sig, (weapons, carriers), builds, min_sample, pieces, dict(zip(ship, ship_srcs)),
                                         team, {c: {"src": s, "name": names.get(c, "")} for c, s in zip(mates, mate_srcs)},
                                         dict(zip(used, used_srcs)))
         image = await _draw(html)

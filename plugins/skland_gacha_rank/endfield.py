@@ -16,7 +16,7 @@ from plugins.skland_pools import ef_gacha_pool_data
 from .pictures import Look
 from .ranking import MIN_UP, Board, Shown
 
-WIDTH = 1000
+WIDTH = 860
 SNAPSHOT_VERSION = 4  # 计算方法或 Stat 的字段变了就加一，这样之前保存的数字都不会再用
 BASIS = f"数据来自已保存的抽卡记录（00:30–01:30 自动更新，不常玩的人隔几天；不含免费十连和当前垫抽），至少出过 {MIN_UP} 个 UP 才参与排名"
 
@@ -75,48 +75,54 @@ def stat_of(pulls: list[Pull]) -> Stat:
 # ---------------------------------------------------------------- 图的样式
 
 CSS = """
-body { width: %dpx; padding: 26px; }
-.summary { display: flex; gap: 12px; margin-top: 16px; }
-.summary div { flex: 1; padding: 10px 16px 12px; background: var(--ef-panel); border: 1px solid var(--ef-line); border-top: 3px solid var(--ef-chip);
-  font-size: 16px; color: var(--ef-sub); }
-.summary b { display: block; margin-top: 2px; font-family: var(--ef-num); font-weight: 700; font-size: 40px; line-height: 1.05; color: var(--ef-ink); }
+body { width: %dpx; padding: 20px; }
+.ef-sec > h3 { padding: 6px 12px; }
+.ef-sec > h3 small, .ef-foot { font-size: 15px; }
+.ef-tail .ln { font-size: 17px; }
+.ef-head p { word-break: keep-all; text-wrap: balance; }
+.mine div { text-wrap: balance; }
+.mine span { white-space: nowrap; }
+.summary { display: flex; gap: 10px; margin-top: 16px; }
+.summary div { flex: 1; padding: 8px 12px 10px; background: var(--ef-panel); border: 1px solid var(--ef-line); border-top: 3px solid var(--ef-chip);
+  font-size: 17px; white-space: nowrap; color: var(--ef-sub); }
+.summary b { display: block; margin-top: 2px; font-family: var(--ef-num); font-weight: 700; font-size: 36px; line-height: 1.05; color: var(--ef-ink); }
 .summary div.hl b { display: inline-block; padding: 0 8px; background: var(--ef-yellow); border: 1px solid var(--ef-edge); color: var(--ef-on); }
-.mine { position: relative; margin-top: 12px; padding: 11px 10px 11px 20px; background: var(--ef-panel); font-size: 17.5px; }
+.mine { position: relative; margin-top: 12px; padding: 11px 10px 11px 18px; background: var(--ef-panel); font-size: 17px; line-height: 27px; }
 .mine:before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--ef-yellow); }
-.mine b { font-family: var(--ef-num); font-weight: 700; font-size: 22px; color: var(--ef-yellow); padding: 0 1px; }
-.mine i { font-style: normal; font-family: var(--ef-num); font-weight: 600; font-size: 20px; }
+.mine b { font-family: var(--ef-num); font-weight: 700; font-size: 21px; color: var(--ef-yellow); }
+.mine i { font-style: normal; font-family: var(--ef-num); font-weight: 600; font-size: 19px; }
 .mine div + div { margin-top: 5px; }
 .mine em { font-style: normal; color: var(--ef-sub); }
-.pair { display: flex; gap: 14px; align-items: flex-start; }
+.pair { display: flex; gap: 10px; align-items: flex-start; }
 .pair .ef-sec { flex: 1; min-width: 0; }
 table { width: 100%%; border-collapse: collapse; table-layout: fixed; }
-td { padding: 7px 12px; border-top: 1px solid var(--ef-line-2); font-size: 19px; white-space: nowrap; }
+td { padding: 7px 8px; border-top: 1px solid var(--ef-line-2); font-size: 18px; white-space: nowrap; }
 tr:first-child td { border-top: 0; }
-td.rk { width: 48px; padding-right: 0; }
+td.rk { width: 42px; padding-right: 0; }
 td.rk span { display: inline-block; width: 28px; height: 28px; line-height: 27px; text-align: center; font-family: var(--ef-num); font-weight: 700;
   font-size: 18px; background: var(--ef-panel-2); border: 1px solid var(--ef-line); }
 tr:nth-child(1) td.rk span { background: var(--ef-yellow); border-color: var(--ef-edge); color: var(--ef-on); }
 tr:nth-child(2) td.rk span { background: var(--ef-silver); color: var(--ef-on); border-color: var(--ef-edge); } tr:nth-child(3) td.rk span { background: var(--ef-copper); color: #fff; border-color: var(--ef-edge); }
 td.nm div { display: flex; align-items: center; min-width: 0; }
 td.nm em { font-style: normal; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-td.nm s { text-decoration: none; flex: none; margin-left: 7px; padding: 0 5px; font-size: 12px; font-weight: 400; line-height: 1.5;
+td.nm s { text-decoration: none; flex: none; margin-left: 5px; padding: 0 3px; font-size: 14px; font-weight: 400; line-height: 19px;
   color: var(--ef-ink); background: var(--ef-panel); border: 1px solid var(--ef-edge); vertical-align: 2px; }
-td.val { width: 104px; text-align: right; font-family: var(--ef-num); font-weight: 700; font-size: 24px; line-height: 1; }
-td.val small { font-family: var(--ef-cjk); font-size: 14px; color: var(--ef-sub); font-weight: 400; margin-left: 3px; }
+td.val { width: 98px; padding-inline: 0; text-align: right; font-family: var(--ef-num); font-weight: 700; font-size: 24px; line-height: 1; }
+td.val small { font-family: var(--ef-cjk); font-size: 15px; color: var(--ef-sub); font-weight: 400; margin-left: 2px; }
 tr:nth-child(1) td.val b { font-weight: 700; background: var(--ef-yellow); padding: 0 4px; color: var(--ef-on); }
 td.val b { font-weight: 700; }
-td.cnt { width: 112px; text-align: right; font-size: 14px; color: var(--ef-sub); line-height: 1.25; }
-td.cnt small { display: block; font-size: 12px; }
+td.cnt { width: 98px; text-align: right; font-size: 15px; color: var(--ef-sub); line-height: 1.25; }
+td.cnt small { display: block; font-size: 14px; }
 td.cnt b { font-family: var(--ef-num); font-weight: 600; font-size: 18px; color: var(--ef-ink); margin-right: 2px; }
 tr.me td { background: rgba(255, 225, 0, .13); }
 tr.me td.nm { font-weight: 700; }
 tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ef-edge); }
 .how { margin-top: 16px; padding-bottom: 14px; }
-.how .eq { padding: 8px 22px 0; font-size: 21px; }
+.how .eq { padding: 8px 14px 0; font-size: 21px; }
 .how math[display="block"] { display: block; text-align: left; margin: 0; }
 .how mtext, .how mo, .how mn { font-family: var(--ef-cjk); }
-.how p { margin: 12px 22px 0; font-size: 15px; line-height: 1.7; color: var(--ef-sub); }
-.how .nums { margin: 10px 22px 0; display: flex; gap: 28px; font-size: 16px; }
+.how p { margin: 12px 14px 0; font-size: 17px; line-height: 1.7; color: var(--ef-sub); }
+.how .nums { margin: 10px 14px 0; display: flex; justify-content: space-between; gap: 12px; font-size: 17px; }
 .how .nums b { font-family: var(--ef-num); font-size: 20px; }
 """
 
