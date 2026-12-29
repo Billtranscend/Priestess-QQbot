@@ -1,4 +1,4 @@
-"""/zmd开盒 养成统计 的图：一位干员一枚六角徽章，六条边是六样，练到多少亮多少，满了的更粗更亮。
+"""/zmd开盒 养成统计 的图：一位干员一枚六角徽章，六条边是六样，练到多少亮多少，满了的更粗更亮；六样全满的换成一圈白刃。
 
 最上面的大徽章是整个账号，旁边是几个总数，底下的理智条是材料折合多少理智；再下面是全部干员按属性拼成的蜂巢，和最接近练满的几位还差什么。
 """
@@ -14,7 +14,7 @@ from plugins.open_box import NOTHING, SANITY, TRAINING, amount, average, lacking
 from plugins.skland.schemas.ef_card import EndfieldCard
 
 from .page import PLAIN_COLOR, _img, element_icon, hero, page_html, taken_at, title
-from .query import ELEMENTS, rarity_of
+from .query import ELEMENTS
 from .sanity import KINDS
 from .training import ATTRIBUTES, Parts, Training, digits, mean_parts, tally
 
@@ -23,7 +23,7 @@ KIND_COLOR = dict(zip(KINDS, ("#e4dc5c", "#f0a92e", "#d9702c", "#f4f4f4", "#b5b5
 CLOSEST = 12
 WORTH = 0.6  # 练到这么多才列出还差什么：刚开始练的样样都差，说不出重点
 ALL_DONE = "全部练满了"
-LEGEND = "练满的边又粗又亮，没满的又细又暗；六条全满就有镀层，六星银、其余金"
+LEGEND = "练满的边又粗又亮，没满的又细又暗；六条全满就扣成一圈白边"
 # 空着的几处写游戏现在的上限和叫法
 RULES = (
     "天赋不算基建的；基质最高 {etching}，潜能加的不算",
@@ -39,23 +39,39 @@ HEX = 0.94  # 徽章占格子多宽：小一圈，边才分得清是谁的
 RING = 0.081  # 边的粗细占徽章多宽
 THIN = 0.55  # 没满的边只有这么粗
 
-# 练满的镀层照游戏里镀过的蚀刻章，颜色和位置是从章上量的，画在宽 100 的六角形里；上面还要再叠一层，所以比章上暗一点。
-# 每种三样：板边的亮线；底色从上到下；一团团化开的颜色（横、竖的半径，在哪，什么颜色），后面的盖住前面的
-PLATES = {
-    "gold": (
-        "#fff3bd",
-        ((0, "#ecdf86"), (14, "#dcc650"), (36, "#d9b53a"), (47, "#d48a22"), (57, "#dd6e16"), (66, "#e09212"), (76, "#dcb818"),
-         (88, "#aecb1c"), (100, "#62a408")),
-        ((46, 18, 60, 102, "#7cc80c"), (34, 17, 92, 98, "#2f8000"), (44, 15, 12, 86, "#eaae0a"), (48, 17, 98, 66, "#d83c04"),
-         (48, 23, 0, 61, "#e04c04"), (28, 11, 2, 43, "#a85406"), (26, 12, 80, 49, "#a55c08"), (28, 15, 2, 31, "#8c6e14"), (30, 10, 90, 27, "#f6e8b4")),
-    ),
-    "silver": (
-        "#ffffff",
-        ((0, "#e5e8c5"), (14, "#dbd6b6"), (30, "#e9e4c5"), (41, "#e4ebed"), (53, "#b6cee4"), (68, "#e7e2e1"), (84, "#f8f9f5"), (100, "#66e3ef")),
-        ((28, 12, 84, 99, "#00bfdf"), (34, 14, 4, 87, "#f39ea9"), (36, 15, 4, 58, "#ffffff"), (46, 17, 94, 73, "#6269e2"),
-         (36, 21, 102, 43, "#00c9ea"), (26, 21, 70, 16, "#8bda7a"), (24, 15, 34, 20, "#e5bc79"), (32, 17, 2, 30, "#ce8fa9")),
-    ),
-}
+# 练满的：六条边变成六片白刃，每片的头压住下一片的尾，扣成一圈，像游戏里潜能满了的那颗星；外面白，里面嵌一条属性色。
+# 照游戏里平涂，不发光也不反光。数都画在宽 100、高 115.47 的格子里，正中是 (50, 57.74)
+EDGE, BLADE, INLAY = 99.2, 7.8, 2.6  # 右边那片的外沿在哪；刀刃多粗，其中靠里的多粗是属性色
+TAIL, HEAD, SLANT = -30, 34.6, 8.4  # 尾和头离这条边正中多远（边的一半是 28.9），头上斜切多长
+TILT = 0.02  # 头比尾往外撇一点，才压在下一片外面
+WHITES = ("#eceff3", "#dde1e7", "#e4e8ed", "#f3f5f8", "#fff", "#fafbfc")  # 每片一个颜色，从右边那片起顺时针；光从左上来
+PALE = "#b9c8dc"  # 灰的属性（物理）嵌在白刃里像没亮，换成这个
+
+
+def _blade(start: float, lead: float, thick: float = BLADE) -> str:
+    """右边那片从 start 到头的四个角，从内沿往外画 thick 这么粗；lead 是尾上外沿比内沿晚起多少。"""
+    inner, share = EDGE - BLADE, thick / BLADE
+    ends = ((start, 0), (start + lead * share, thick), (HEAD - SLANT * (1 - share), thick), (HEAD - SLANT, 0))
+    return " ".join(f"{inner + out + along * TILT:.2f},{57.74 + along:.2f}" for along, out in ends)
+
+
+def _blades() -> str:
+    """一整圈刀刃，一页里只写一次，练满的徽章都引用它；嵌的那条跟着徽章的 color。"""
+    turns = [f'transform="rotate({60 * n} 50 57.74)"' for n in range(6)]
+    seam = "".join(f'<polygon points="{_blade(TAIL, 3)}" {turn}/>' for turn in turns)
+    blades = "".join(
+        f'<g {turn}><polygon points="{_blade(start, lead)}" fill="{white}"/><polygon points="{_blade(start, lead, INLAY)}" fill="currentColor"/>'
+        f'<polygon points="{_blade(start, lead)}" fill="url(#under)"/></g>'
+        for start, lead in ((TAIL, 3), (6, 0))  # 前半段再盖一遍，才能首尾相压
+        for turn, white in zip(turns, WHITES, strict=True))
+    return (
+        '<svg width="0" height="0"><linearGradient id="under" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="32.7" y2="41">'  # 尾上压着的影子
+        '<stop stop-color="#10131c" stop-opacity=".62"/><stop offset=".4" stop-color="#10131c" stop-opacity=".32"/>'
+        '<stop offset="1" stop-color="#10131c" stop-opacity="0"/></linearGradient>'
+        '<g id="blades"><g fill="none" stroke="#0b0c0e" stroke-linejoin="round" transform="translate(.3 .7)">'  # 一圈深色的缝，和旁边的隔开
+        f'<g stroke-width="3.4" stroke-opacity=".55">{seam}</g><g stroke-width="1.6" stroke-opacity=".9">{seam}</g></g>{blades}</g></svg>'
+    )
+
 
 CSS = """
 .top { position: relative; display: grid; grid-template-columns: 470px minmax(0, 1fr); gap: 9px; margin-top: 10px; }
@@ -93,14 +109,12 @@ CSS = """
   clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
 .hx > .ph { background: var(--ef-chip); }
 .hx svg { position: absolute; inset: 0; }
-/* 练满的镀层：人印在底板上，同一张彩膜再盖住整枚，脸上那块轻一点，认得出是谁；最上面两道反光 */
-.hx.full { isolation: isolate; }
-.hx.full > svg, .hx.full > s { position: absolute; inset: -2px; width: calc(100% + 4px); height: calc(100% + 4px); }
-.hx.full > img { mask: radial-gradient(61% 54% at 50% 47%, #000 84%, transparent); }
-.hx.full > .ph { background: none; }
-.hx.full > .film { mix-blend-mode: overlay; opacity: .7; mask: radial-gradient(circle at 50% 50%, #0003 16%, #000 58%); }
-.hx.full > s { background: linear-gradient(208deg, #fff0 16%, #fff8 21%, #fff3 25%, #fff0 26% 28%, #fff4 29%, #fff0 30.5% 66%, #fff5 71%, #fff0 76%);
-  clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
+/* 练满的：人像大一圈，脚下亮起属性色，刀刃扣在上面 */
+.hx.full { color: var(--k); }
+.hx.full > i { inset: 0; clip-path: polygon(50% 6.5%, 93.5% 28.25%, 93.5% 71.75%, 50% 93.5%, 6.5% 71.75%, 6.5% 28.25%);
+  background: radial-gradient(78% 50% at 50% 103%, color-mix(in srgb, var(--k), #fff 25%), var(--k) 34%, color-mix(in srgb, var(--k), #15161a 55%) 62%, #26282d 92%); }
+.hx.full > i > * { position: absolute; left: 1%; top: 7%; width: 98%; mask: radial-gradient(60% 50% at 50% 42%, #000 76%, transparent); }
+.hx.full > svg { left: -10%; top: -8.66%; width: 120%; height: 117.32%; }
 .hx.kind > i { background: var(--k); }
 .hx.kind img { inset: 19% 29% auto; width: 42%; clip-path: none; }
 .hx.kind b { position: absolute; left: 0; right: 0; bottom: 21%; text-align: center; font-size: 23px; line-height: 27px; color: #151515; white-space: nowrap; }
@@ -150,36 +164,19 @@ def _ring(parts: Parts, width: float, thick: float, *, even: bool = False) -> st
     return "".join(lines)
 
 
-def _plate(metal: str) -> str:
-    """一种彩膜，一页里只画一次，徽章都引用它：底色、几团颜色和细纹叠起来，板边一圈亮线。
-
-    膜上的颜色和细纹都照章上的方向往右下斜：横走 1，往下 0.325。
-    """
-    edge, base, clouds = PLATES[metal]
-    colors = "".join(f'<stop offset="{at}%" stop-color="{color}"/>' for at, color in base)
-    films = [f'<linearGradient id="{metal}0" gradientUnits="userSpaceOnUse" x1="50" y1="0" x2="16" y2="104.4">{colors}</linearGradient>']
-    films += [
-        f'<radialGradient id="{metal}{n}" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" '
-        f'gradientTransform="matrix({wide} {wide * 0.325:.1f} 0 {high} {x} {y})">'
-        f'<stop stop-color="{color}"/><stop offset="1" stop-color="{color}00"/></radialGradient>'
-        for n, (wide, high, x, y, color) in enumerate(clouds, 1)]
-    films.append(
-        f'<linearGradient id="{metal}{len(films)}" gradientUnits="userSpaceOnUse" x1="50" y1="0" x2="49.6" y2="1.3" spreadMethod="reflect">'
-        '<stop stop-color="#ffffff30"/><stop offset="1" stop-color="#ffffff00"/></linearGradient>')
-    painted = "".join(f'<path d="M50 0 100 28.9V86.6L50 115.5 0 86.6V28.9z" fill="url(#{metal}{n})"/>' for n in range(len(films)))
-    return (
-        f'{"".join(films)}<symbol id="{metal}" viewBox="0 0 100 115.5">{painted}'
-        f'<path d="M50 .6 99.5 28.9V86.6L50 114.9.5 86.6V28.9z" fill="none" stroke="{edge}" stroke-width="1.1"/></symbol>'
-    )
+def _color(element: str) -> str:
+    """属性的颜色，和图标自带的底色一样。"""
+    return (((wiki._index() or {}).get("elements") or {}).get(element) or {}).get("color") or PLAIN_COLOR
 
 
 def _badge(one: Training, width: float, thick: float, place: str = "") -> str:
-    """一位干员的徽章，只有头像，不写名字；六条边都亮了的是镀层的，边不再分段：六星的是银章，银底上彩光最显眼；其余的是金章。"""
+    """一位干员的徽章，只有头像，不写名字；六条边都亮了的，边合成一圈刀刃。"""
     picture = _img(one.avatar)
     if one.full:
-        metal = "silver" if rarity_of(one.char.charData.rarity.key) == 6 else "gold"
-        plate = f'<use href="#{metal}"/></svg>'
-        return f'<div class="hx full" style="{place}"><svg>{plate}{picture}<svg class="film">{plate}<s></s></div>'
+        color = _color(one.char.charData.property.value)
+        inlay = PALE if color[1:3] == color[3:5] == color[5:7] else color
+        return (f'<div class="hx full" style="{place};--k:{inlay}"><i>{picture}</i>'
+                '<svg viewBox="-10 -10 120 135.47"><use href="#blades"/></svg></div>')
     size = f'<svg width="{width:.1f}" height="{width * 2 / math.sqrt(3):.1f}">'
     return f'<div class="hx" style="{place}">{picture}{size}{_ring(one.parts, width, thick)}</svg></div>'
 
@@ -234,11 +231,9 @@ def _sanity(trained: list[Training]) -> str:
 
 
 def _kind(element: str, count: int, place: str) -> str:
-    """一枚属性的徽章，写着有几位。颜色和图标自带的底色一样。"""
-    index = wiki._index() or {}
-    icon, color = element_icon(element, index), ((index.get("elements") or {}).get(element) or {}).get("color") or PLAIN_COLOR
-    said = f"<b>{escape(element)}<i>{count}</i></b>"
-    return f'<div class="hx kind" style="{place};--k:{color}"><i></i>{icon}{said}</div>'
+    """一枚属性的徽章，写着有几位。"""
+    icon, said = element_icon(element, wiki._index() or {}), f"<b>{escape(element)}<i>{count}</i></b>"
+    return f'<div class="hx kind" style="{place};--k:{_color(element)}"><i></i>{icon}{said}</div>'
 
 
 def _hive(trained: list[Training]) -> str:
@@ -262,8 +257,7 @@ def _hive(trained: list[Training]) -> str:
         left = 6 + (column + row % 2 / 2) * width + (width - hexagon) / 2
         drawn.append(cell(f"left:{left:.1f}px;top:{14 + row * pitch:.1f}px"))
     height = 28 + hexagon * 2 / math.sqrt(3) + pitch * (math.ceil(len(cells) / per_row) - 1)
-    plates = f'<svg width="0" height="0">{"".join(map(_plate, PLATES))}</svg>'
-    return f'<div class="hive{" dense" if dense else ""}" style="--hex:{hexagon:.1f}px;height:{height:.0f}px">{plates}{"".join(drawn)}</div>'
+    return f'<div class="hive{" dense" if dense else ""}" style="--hex:{hexagon:.1f}px;height:{height:.0f}px">{_blades()}{"".join(drawn)}</div>'
 
 
 def _lacks(one: Training) -> str:
