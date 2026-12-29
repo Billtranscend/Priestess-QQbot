@@ -1,6 +1,6 @@
 """/zmd开盒 的图：给手机看的窄页，按屏幕宽度显示时不放大也读得清。
 
-首页是账号概况和练度最高的一页干员；翻页、筛选时只有干员。
+首页是账号概况和练度最高的一页干员；翻页、筛选时只有干员；未拥有的下面还有武器。
 """
 
 from __future__ import annotations
@@ -19,12 +19,13 @@ from plugins.endfield_wiki.facts import Limits, limits, words
 from plugins.open_box import COUNT, PAGE, UNOWNED
 from plugins.skland.schemas.ef_card import Domain, EndfieldCard, Equip, Operator, PlayerBase, Weapon
 
-from .missing import MissingOperator
-from .query import ELEMENTS, PROFESSIONS, rarity_of, skill_levels
+from .missing import Missing, MissingOperator, MissingWeapon
+from .query import ELEMENTS, PROFESSIONS, OperatorQuery, rarity_of, skill_levels
 
 WIDTH = 1000
 QUALITY = 55  # 晚上往 QQ 上传慢，等待时间取决于大小
 PER_PAGE = 20  # 按屏幕宽度看，首页约一屏多一点，后面的页不到一屏
+WEAPONS_PER_PAGE = 32  # 未拥有的武器，八排：大多数人缺的一页放得下
 SUITS = 2  # 装备旁边只有两行的位置
 LONG_NAME = 5  # 名字比这么多个字还长就小一号，不碰到右边的潜能
 LONG_SUIT = 4  # 套装名比这么多个汉字还长就小一号，不伸出格子
@@ -33,6 +34,10 @@ NO_WEAPON = "未装备武器"
 NO_GEAR = "未穿装备"
 NO_SUIT = "未成套"
 ORDER = "练度高的在前"
+LACK_OPERATORS = "还差 {} 位"
+LACK_WEAPONS = "{}还差 {} 把"
+LACK_BOTH = "差 {} 位干员、{} 把武器"
+WEAPONS_UNREAD = "这次没读到，请稍后再试"
 FULL = "已回满"
 FULL_IN = "{}小时{}分后回满"
 CONTROL_CENTER = 0  # 总控中枢在 spaceShip 里的房间类型
@@ -166,6 +171,15 @@ i, s, u, em { font-style: normal; text-decoration: none; }
 .kd { display: flex; align-items: center; margin-top: 8px; font-size: 18px; color: var(--ef-sub); }
 .kd img { width: 27px; height: 27px; background: #2a2a2a; }
 .kd .ef-tag { margin-left: 9px; font-size: 18px; line-height: 23px; color: var(--ef-sub); }
+/* 未拥有的武器：一排四把，图是彩色的，好认 */
+.arms { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.arm { display: flex; align-items: center; gap: 12px; height: 100px; padding: 0 8px 0 12px; background: var(--ef-panel); border-left: 5px solid var(--c); }
+.arm > img, .arm > .ph { flex: none; width: 84px; height: 84px; }
+.arm > div:last-child { min-width: 0; white-space: nowrap; }
+.arm em { display: block; font-size: 28px; line-height: 34px; font-weight: 700; }
+.arm em.long { font-size: 22px; }
+.arm em.longer { font-size: 18px; overflow: hidden; text-overflow: ellipsis; }
+.arm small { display: block; margin-top: 5px; font-size: 19px; line-height: 23px; color: var(--ef-sub); }
 
 .ef-foot { margin-top: 14px; font-size: 18px; }
 .ef-foot .mark { font-size: 19px; }
@@ -394,6 +408,36 @@ def missing_wall(operators: list[MissingOperator], pictures: list[str]) -> str:
     return f'<div class="wall rest">{"".join(map(_missing_tile, operators, pictures))}</div>'
 
 
+def _weapon(weapon: MissingWeapon, picture: str) -> str:
+    wide = sum(1 if letter > "⺀" else 0.6 for letter in weapon.name)  # 有几个汉字宽
+    size = "longer" if wide > 5 else "long" if wide > 4 else ""
+    return (
+        f'<div class="arm" style="{_color(weapon.stars)}">{_img(picture)}'
+        f'<div><em class="{size}">{escape(weapon.name)}</em><small>{escape(weapon.type)}</small></div></div>'
+    )
+
+
+def missing_html(
+    card: EndfieldCard, query: OperatorQuery, lacking: Missing, faces: list[str], icons: list[str], *, number: int, total: int,
+) -> str:
+    """未拥有的一页；faces、icons 是这一页的头像和武器图。只看干员时没有分节的标题。"""
+    operators, weapons = lacking.pages(PER_PAGE, WEAPONS_PER_PAGE)[number - 1]
+    count = COUNT.format(len(lacking.operators))
+    if not lacking.with_weapons:
+        return list_html(card, query.summary, missing_wall(operators, faces), count=count, number=number, total=total)
+    tiles = ""
+    if operators:
+        tiles += title("Operators", "干员", LACK_OPERATORS.format(len(lacking.operators))) + missing_wall(operators, faces)
+    if weapons:
+        note = LACK_WEAPONS.format(f"{lacking.usual}，" if lacking.usual else "", len(lacking.weapons))
+        tiles += title("Weapons", "武器", note) + f'<div class="arms">{"".join(map(_weapon, weapons, icons))}</div>'
+    if lacking.unread:
+        tiles += title("Weapons", "武器", WEAPONS_UNREAD) if number == total else ""
+    else:
+        count = LACK_BOTH.format(len(lacking.operators), len(lacking.weapons))
+    return list_html(card, query.summary, tiles, count=count, number=number, total=total)
+
+
 # ── 整页 ─────────────────────────────────────────────────────────
 
 def page_html(top: str, tiles: str, now: float) -> str:
@@ -422,7 +466,7 @@ def home_html(card: EndfieldCard, chars: list[Operator], total: int) -> str:
     return page_html(f'{_home_head(card, now, said)}{_saved(card, said)}{areas}{title("Operators", "干员", ORDER + place)}', wall(chars), now)
 
 
-def list_html(card: EndfieldCard, summary: str, tiles: str, *, count: int, number: int, total: int) -> str:
-    """只有干员的一页：tiles 是 wall 或 missing_wall，count 是一共几位，这是 total 页里的第 number 页。"""
-    place = f'<strong>{PAGE.format(number, total)}</strong>{COUNT.format(count)}'
+def list_html(card: EndfieldCard, summary: str, tiles: str, *, count: str, number: int, total: int) -> str:
+    """不带账号概况的一页：count 写着一共多少，这是 total 页里的第 number 页。"""
+    place = f'<strong>{PAGE.format(number, total)}</strong>{count}'
     return page_html(hero(card.base, place, summary), tiles, taken_at(card))

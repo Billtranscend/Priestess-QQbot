@@ -19,6 +19,7 @@ from ..schemas.ark_card import ArkCard
 from ..schemas.ark_gacha import GachaCate, GachaResponse
 from ..schemas.ef_card import EndfieldCard
 from ..schemas.ef_gacha import EfCharGachaResponse, EfGachaContentResponse, EfWeaponGachaResponse
+from ..schemas.ef_weapons import Arsenal
 from ..schemas.garrison import GarrisonData, GarrisonResources
 from ..schemas.rogue import RogueData
 from ..schemas.sign import ArkSignResponse, EndfieldSignResponse
@@ -116,6 +117,15 @@ class SklandAPI:
         failed = "获取终末地角色卡片失败"
         url = f"{ENDFIELD}/card/detail?roleId={role_id}&serverId={server_id}&userId={user_id}"
         return parsed(model, _data(await _signed_get(cred, url), failed).get("detail"), failed)
+
+    @staticmethod
+    @retried()
+    async def endfield_weapons(cred: CRED, *, role_id: str, server_id: str) -> set[str]:
+        """账号里有的武器，都是森空岛自己的编号。"""
+        failed = "获取终末地武器失败"
+        url = f"{ENDFIELD}/team/user-game-data?roleId={role_id}&serverId={server_id}"
+        arsenal = parsed(Arsenal, _data(await _signed_get(cred, url), failed).get("userGameData"), failed)
+        return {number for number, weapon in arsenal.userWeapons.items() if weapon.owned}
 
     @staticmethod
     async def ark_garrison(cred: CRED, *, uid: str, activity_id: str) -> GarrisonData:

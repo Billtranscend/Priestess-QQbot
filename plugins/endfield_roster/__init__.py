@@ -6,7 +6,7 @@
     training.py       养成统计的数字
     training_page.py  画养成统计
     query.py          筛选词和先后
-    missing.py        未拥有的干员
+    missing.py        未拥有的干员和武器
 指令后面写了什么、翻页和按钮用 plugins/open_box.py，和 /mrfz开盒 相同。
 """
 
@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from functools import partial
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -23,21 +25,23 @@ from plugins import ef_theme
 from plugins.command_words import CODE_EXPIRED, MENTION_NOT_SEEN, glues, typed_mention
 from plugins.endfield_wiki import ZMD_NOT_READY
 from plugins.members import MemberId, member_id
-from plugins.open_box import NO_OPERATORS, TRAINING, UNOWNED, Box, CardRequest, page_of
+from plugins.open_box import COUNT, NO_OPERATORS, TRAINING, UNOWNED, Box, CardRequest, page_of
 from plugins.skland.api import SklandAPI
 from plugins.skland.db_handler import keep_tokens
 from plugins.skland.model import Character, SkUser
 from plugins.skland.replies import check_user_character, refused
 from plugins.skland.schemas.account import CRED
-from plugins.skland.schemas.ef_card import EndfieldCard, Operator
+from plugins.skland.schemas.ef_card import EndfieldCard
 from plugins.skland.schemas.ef_training import TrainingCard
-from plugins.skland.services.auth import refresh_credentials
+from plugins.skland.services.auth import CredentialState, refresh_credentials
 from priestess import Asked, AsyncSession, answer, command, finish, logger
 from priestess.qq.outbox import NotSent
 
 from . import missing, page, training_page
 from .query import OperatorQuery, filter_words, list_operators, read_query, skill_levels
 from .training import rank
+
+ReadWeapons = Callable[[], Awaitable[set[str] | None]]  # 要列未拥有的武器时才去读
 
 BOX = Box(
     code="endfield_operators", command="/zmd开盒", filters=(),  # 有哪些照资料库，发的时候填（_with_filters）
@@ -49,6 +53,9 @@ EVERYONE = {"all", "全部"}  # 不筛选，和没写一样
 GAME_UID = re.compile(r"\d{6,12}")
 UID_NOT_FOUND = "没找到这个游戏 UID：只能查绑定了我的终末地角色"
 CARD_FAILED = "角色卡生成失败，请稍后再试"
+NOTHING_MISSING = "没有匹配的干员和武器（持有 {} 位干员） · {}"
+ALL_OWNED = "干员都齐了，{}的武器也都齐了"
+WEAPONS_FAILED = "\n武器这次没读到，请稍后再试"
 
 
 @refresh_credentials
@@ -57,6 +64,11 @@ async def _fetch_card(user: SkUser, char: Character, model: type[EndfieldCard]) 
         CRED(cred=user.cred, token=user.cred_token),
         user_id=user.skland_user_id, role_id=char.role_id, server_id=char.channel_master_id, model=model,
     )
+
+
+@refresh_credentials
+async def _fetch_weapons(user: CredentialState, role_id: str, server_id: str) -> set[str]:
+    return await SklandAPI.endfield_weapons(CRED(cred=user.cred, token=user.cred_token), role_id=role_id, server_id=server_id)
 
 
 async def _by_game_uid(session: AsyncSession, uid: str) -> tuple[SkUser, Character] | None:
@@ -107,20 +119,52 @@ async def load_card(
         await keep_tokens(session, "Endfield roster")
 
 
-async def _find(card: EndfieldCard, query: OperatorQuery) -> list[Operator] | list[missing.MissingOperator]:
-    if not query.unowned:
-        return list_operators(card.chars, query)
+async def _owned_weapons(session: AsyncSession, user: SkUser, character: Character) -> set[str] | None:
+    """账号里全部武器的编号；没读到是 None，干员照样列。"""
+    try:
+        await session.refresh(user)  # 读完角色卡存过一次，要重新读出来
+        login = CredentialState(user.access_token, user.cred, user.cred_token)  # 角色卡刚用过，不会过期，续了也不用存
+        await session.rollback()  # 问森空岛的时候不占着数据库连接
+        return await _fetch_weapons(login, character.role_id, character.channel_master_id)
+    except Exception as e:
+        logger.warning(f"Endfield roster: weapons not read ({type(e).__name__})")
+        return None
+
+
+async def _find_missing(card: EndfieldCard, query: OperatorQuery, weapons: ReadWeapons) -> missing.Missing:
     if not card.chars:  # 隐藏了名片的人一位都读不到，不能说成全都没有
-        return []
+        return missing.Missing([])
     # 群友持有的名单要读一个大文件，不占着事件循环
-    return await asyncio.to_thread(missing.list_missing, {char.charData.name for char in card.chars}, query)
+    operators = await asyncio.to_thread(missing.list_missing, {char.charData.name for char in card.chars}, query)
+    if query.about_operators:
+        return missing.Missing(operators)
+    owned = await weapons()
+    lacking = await asyncio.to_thread(missing.list_weapons, owned, query) if owned else None
+    usual = "" if query.stars else missing.star_names(missing.usual_stars())
+    return missing.Missing(operators, lacking or [], with_weapons=True, usual=usual, unread=lacking is None)
 
 
-async def _list_html(
-    card: EndfieldCard, query: OperatorQuery, shown: list, *, count: int, number: int, total: int,
-) -> str:
-    tiles = page.missing_wall(shown, await missing.pictures(shown)) if query.unowned else page.wall(shown)
-    return page.list_html(card, query.summary, tiles, count=count, number=number, total=total)
+def _nothing_missing(card: EndfieldCard, query: OperatorQuery, lacking: missing.Missing) -> str:
+    """一样也列不出来时该回的话。"""
+    if lacking.unread or not lacking.with_weapons:
+        return NO_OPERATORS.format(len(card.chars), query.summary) + (WEAPONS_FAILED if lacking.unread else "")
+    if query == OperatorQuery(unowned=True):
+        return ALL_OWNED.format(lacking.usual)
+    return NOTHING_MISSING.format(len(card.chars), query.summary)
+
+
+async def _send_missing(
+    box: Box, card: EndfieldCard, query: OperatorQuery, request: CardRequest, own: bool, weapons: ReadWeapons,
+) -> None:
+    lacking = await _find_missing(card, query, weapons)
+    if not lacking.operators and not lacking.weapons:
+        await finish(_nothing_missing(card, query, lacking), at_sender=own, reply_to=not own)
+    pages = lacking.pages(page.PER_PAGE, page.WEAPONS_PER_PAGE)
+    (shown,), number, total = page_of(pages, request.page, 1)
+    faces, icons = await missing.pictures(*shown)
+    logger.info(f"Endfield roster: {len(lacking.operators)} operators and {len(lacking.weapons)} weapons missing")
+    await _send(partial(page.missing_html, card, query, lacking, faces, icons, number=number, total=total), own)
+    await _with_filters(box).offer(request, number, total, own)
 
 
 def _with_filters(box: Box) -> Box:
@@ -128,31 +172,9 @@ def _with_filters(box: Box) -> Box:
     return replace(box, filters=(*filter_words(), *([UNOWNED] if missing.ready() else []), TRAINING))
 
 
-async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bool) -> None:
+async def _send(draw: Callable[[], str], own: bool) -> None:
     try:
-        query = read_query(request.filters, card.chars)
-    except ValueError as e:
-        await finish(str(e), at_sender=True)
-    if query.unowned and not missing.ready():
-        await finish(ZMD_NOT_READY, at_sender=True)
-    if query.unowned:
-        request = replace(request, words=request.filters)  # 没有的干员没有养成统计，只列出来
-    found = await _find(card, query)
-    if not found and request.words:
-        message = NO_OPERATORS.format(len(card.chars), query.summary).rstrip(" ·")  # 只写了养成统计时没有筛选词
-        await finish(message, at_sender=own, reply_to=not own)
-    shown, number, total = (found, 1, 1) if request.training else page_of(found, request.page, page.PER_PAGE)
-    levels = [level for char in card.chars for _, level in skill_levels(char)]
-    logger.info(f"Endfield roster: {len(card.chars)} operators, "
-                f"skill levels matched {sum(level is not None for level in levels)}/{len(levels)}")
-    try:
-        if request.training:
-            html = training_page.training_html(card, rank(found), query.summary)
-        elif request.home:
-            html = page.home_html(card, shown, total)
-        else:
-            html = await _list_html(card, query, shown, count=len(found), number=number, total=total)
-        image = await ef_theme.render_page(html, page.WIDTH, height=1, quality=page.QUALITY)
+        image = await ef_theme.render_page(draw(), page.WIDTH, height=1, quality=page.QUALITY)
         # 标明是谁的卡：查自己的就 @ 本人；查别人的就引用指令，能看出是谁查了谁。
         await answer(image, at_sender=own, reply_to=not own)
     except Exception as e:
@@ -160,6 +182,36 @@ async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bo
             raise
         logger.warning(f"Endfield roster: page failed ({type(e).__name__})")
         await finish(CARD_FAILED)
+
+
+async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bool, weapons: ReadWeapons) -> None:
+    try:
+        query = read_query(request.filters, card.chars)
+    except ValueError as e:
+        await finish(str(e), at_sender=True)
+    if query.unowned and not missing.ready():
+        await finish(ZMD_NOT_READY, at_sender=True)
+    if query.unowned:  # 没有的干员没有养成统计，只列出来
+        await _send_missing(box, card, query, replace(request, words=request.filters), own, weapons)
+        return
+    found = list_operators(card.chars, query)
+    if not found and request.words:
+        message = NO_OPERATORS.format(len(card.chars), query.summary).rstrip(" ·")  # 只写了养成统计时没有筛选词
+        await finish(message, at_sender=own, reply_to=not own)
+    shown, number, total = (found, 1, 1) if request.training else page_of(found, request.page, page.PER_PAGE)
+    levels = [level for char in card.chars for _, level in skill_levels(char)]
+    logger.info(f"Endfield roster: {len(card.chars)} operators, "
+                f"skill levels matched {sum(level is not None for level in levels)}/{len(levels)}")
+
+    def draw() -> str:
+        if request.training:
+            return training_page.training_html(card, rank(found), query.summary)
+        if request.home:
+            return page.home_html(card, shown, total)
+        count = COUNT.format(len(found))
+        return page.list_html(card, query.summary, page.wall(shown), count=count, number=number, total=total)
+
+    await _send(draw, own)
     if found:
         await _with_filters(box).offer(request, number, total, own)
 
@@ -189,4 +241,4 @@ async def show_card(asked: Asked, owner: MemberId, session: AsyncSession) -> Non
         user, character = selected
     request = replace(request, words=tuple(word for word in request.words if word.casefold() not in EVERYONE))
     card = await load_card(session, user, character, own, TrainingCard if request.training else EndfieldCard)
-    await _send_page(box, card, request, own)
+    await _send_page(box, card, request, own, partial(_owned_weapons, session, user, character))

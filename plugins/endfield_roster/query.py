@@ -64,6 +64,11 @@ class OperatorQuery:
             not (chosen := getattr(self, condition)) or value in chosen for condition, value in kinds.items())
 
     @property
+    def about_operators(self) -> bool:
+        """写了只有干员才有的条件：职业、属性或名字。"""
+        return bool(self.professions or self.elements or self.name)
+
+    @property
     def summary(self) -> str:
         """写在页头的查询条件。"""
         parts = [UNOWNED] if self.unowned else []

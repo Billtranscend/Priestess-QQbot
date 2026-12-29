@@ -74,7 +74,7 @@ plugins/
   endfield_wiki/               终末地资料库（AKEData 同步、检索、资料卡）
   arknights_wiki/              明日方舟干员资料卡（数据和图来自 PRTS）和练度统计；/干员 两款游戏一起查也在这里
   endfield_guide/              高难关卡资料、竞速榜
-  endfield_roster/             终末地角色卡、分页干员列表和未拥有的干员（/zmd开盒）
+  endfield_roster/             终末地角色卡、分页干员列表、未拥有的干员和武器（/zmd开盒）
   open_box.py                  两款游戏的开盒共用：读筛选词和页码，翻页和筛选按钮
   arknights_roster/            明日方舟角色卡和分页干员列表（/mrfz开盒，query.py 认筛选词，roster.py 选出干员）、
                                肉鸽战绩（rogue.py）

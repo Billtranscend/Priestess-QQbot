@@ -8,7 +8,7 @@
 6 星干员按潜能分组展示（POTENTIAL_GROUPS：低潜能的群友常把一个套装凑满四件，
 高潜能的会换掉一件来换更好的主属性），每组取最常用的套装；其他干员潜能大多本来就满了，按最常用的
 TOP_SETS 个套装展示。两种都在这里算好，由图鉴卡片按稀有度挑选。
-同一张名片还列出角色拥有的所有干员，记下名字：/zmd开盒 未拥有 靠它认出活动送的干员已经实装。
+同一张名片还列出角色拥有的所有干员，记下名字：/zmd开盒 未拥有 靠它认出活动送的干员已经实装，不进卡池的武器看有没有人拿着。
 """
 
 from __future__ import annotations
@@ -76,6 +76,12 @@ def owned(detail: dict) -> list[str]:
 def held(members: dict, exclude: set[int] = frozenset()) -> set[str]:
     """至少有一个人拥有的干员。"""
     return {name for owner, member in members.items() if owner not in exclude for name in member.get("owned") or []}
+
+
+def wielded(members: dict, exclude: set[int] = frozenset()) -> set[str]:
+    """至少有一个人给干员装着的武器。"""
+    return {weapon for owner, member in members.items() if owner not in exclude
+            for build in (member.get("chars") or {}).values() if (weapon := build.get("weapon"))}
 
 
 def weapons(members: dict, exclude: set[int] = frozenset()) -> dict[str, dict]:
@@ -211,6 +217,9 @@ class BuildStore:
 
     def held(self, exclude: set[int] = frozenset()) -> set[str]:
         return self._sum(held, exclude)
+
+    def wielded(self, exclude: set[int] = frozenset()) -> set[str]:
+        return self._sum(wielded, exclude)
 
     def stats(self, exclude: set[int] = frozenset()) -> dict:
         return self._sum(aggregate, exclude)
