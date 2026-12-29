@@ -1,6 +1,6 @@
 """下个版本的干员和武器：游戏在「培养总览」里提前放出来的，标着「前瞻」。
 
-每次收录都从头算：正式的资料齐了，这里就没有他了，之后只有正式的卡。正式的表里只有个名字、技能说明还空着的，先不换，
+每次收录都从头算：正式的资料来了，这里就没有他了，之后只有正式的卡。正式的表里只有个名字、技能说明全空着的，先不换，
 不然原来能查到的材料没了，换来一张空卡。游戏的前瞻表在实装以后还会留好几周，所以不能看他还在不在那张表里。
 """
 
@@ -25,9 +25,8 @@ Text = Callable[[Any], str]
 
 
 def described(one: Mapping[str, Any]) -> bool:
-    """正式的资料齐了没有：干员的技能、武器的词条都有说明。"""
-    skills = one.get("skills") or []
-    return bool(skills) and all(skill.get("desc") or skill.get("forms") or any(skill.get("levels") or ()) for skill in skills)
+    """正式的资料来了没有：干员的技能、武器的词条有说明了。缺一两条的也算来了，缺哪条由 changes.problems 说。"""
+    return any(skill.get("desc") or skill.get("forms") or any(skill.get("levels") or ()) for skill in one.get("skills") or [])
 
 
 def _needs(stage: Mapping[str, Any], items: Mapping[str, dict], text: Text) -> list[dict[str, Any]]:

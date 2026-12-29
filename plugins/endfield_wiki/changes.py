@@ -228,7 +228,9 @@ def essence_gaps(index: dict) -> list[str]:
         return ["基质的表读不懂了，/基质 查不了"]
     lost = [weapon.get("name", "?") for wid, weapon in (index.get("weapons") or {}).items()
             if weapon.get("rarity", 0) >= 4 and wid not in essence.get("weapons", {})]
-    return [f"{len(lost)} 把武器认不出要哪几个基质词条：{_joined(lost)}"] if lost else []
+    found = [f"{len(lost)} 把武器认不出要哪几个基质词条：{_joined(lost)}"] if lost else []
+    unread = essence.get("unread") or []
+    return found + ([f"{len(unread)} 个淤积点读不懂，/基质 没有列出来：{_joined(unread)}"] if unread else [])
 
 
 def calendar_gaps(index: dict) -> list[str]:

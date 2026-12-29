@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from typing import Any
+
+from pydantic import BaseModel, field_validator
 
 
 class Key(BaseModel):
@@ -134,6 +136,12 @@ class Domain(BaseModel):
     moneyMgr: MoneyMgr | None = None
     collections: list[Collection] = []
     name: str = ""
+
+    @field_validator("settlements", "collections", mode="before")
+    @classmethod
+    def _none_yet(cls, listed: Any) -> Any:
+        """新开的地区可能还没有据点、没有可收集的，给的是 null。"""
+        return [] if listed is None else listed
 
 
 class Dungeon(BaseModel):

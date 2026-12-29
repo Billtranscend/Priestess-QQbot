@@ -57,14 +57,13 @@ LOOK_TABLES = ("CharTypeTable", "CharProfessionTable", "SpaceshipRoomTypeTable",
 QUOTA_TABLES = ("CharGachaConst",)  # 角色池抽到各星级送多少武库配额
 ORDER_TABLES = ("HighDifficultyGameTable", "HighDifficultyBossGameTable")  # 影拓丰碑各关在游戏里的先后
 KIND_TABLES = ("DisplayEnemyTypeTable",)  # 敌人的分类叫什么
-# 缺了这些表只影响基质查询、养成统计里的折合理智、名字颜色和上限、武库配额、丰碑各关的先后、敌人的分类、下个版本的干员和武器、活动的标签和理智恢复速度，
-# 别的照样能收录，由建索引时统一告警
+# 缺了这些表只影响基质查询、养成统计里的折合理智、名字颜色和上限、武库配额、丰碑各关的先后、敌人的分类和招式、下个版本的干员和武器、
+# 活动的标签、理智恢复速度、文字的颜色和后勤技能，别的照样能收录，由建索引时统一告警
 OPTIONAL_TABLES = (*ESSENCE_TABLES, *COST_TABLES, *LOOK_TABLES, *QUOTA_TABLES, *ORDER_TABLES, *KIND_TABLES,
-                   *upcoming.TABLES, "ActivityTagTable", "DungeonConst")
+                   *upcoming.TABLES, "ActivityTagTable", "DungeonConst", "RichTextStyleTable", "HyperlinkTextTable", "SpaceshipCharSkillTable",
+                   "SpaceshipSkillTable", "EnemyAbilityDescTable", "SeasonTowerDungeonTable")
 TABLES = (
     "I18nTextTable_CN",
-    "RichTextStyleTable",
-    "HyperlinkTextTable",
     "CharacterTable",
     "CharGrowthTable",
     "CharacterPotentialTable",
@@ -83,14 +82,10 @@ TABLES = (
     "DungeonSeriesTable",
     "SeasonTowerTable",
     "SeasonTowerGameGroupTable",
-    "SeasonTowerDungeonTable",
     "TimeRangeTable",
     "EnemyTemplateDisplayInfoTable",
     "EnemyTable",
     "EnemyAttributeTemplateTable",
-    "EnemyAbilityDescTable",
-    "SpaceshipCharSkillTable",
-    "SpaceshipSkillTable",
     "ActivityTable",
     "GachaCharPoolTable",
     "GachaWeaponPoolTable",
@@ -151,13 +146,11 @@ async def download_tables(client: httpx.AsyncClient, table_path: str, target: Pa
     """下载一个版本的数据表，和不跟着版本号、另外发布的文件；返回后一种现在的样子，之后交给 changed 看换过没有。"""
     target.mkdir(parents=True, exist_ok=True)
     for name in TABLES:
-        try:
-            response = await client.get(f"{DATA_BASE}/{table_path}/{name}.json")
-            response.raise_for_status()
-            (target / f"{name}.json").write_bytes(response.content)
-        except (httpx.HTTPError, OSError):
-            if name not in OPTIONAL_TABLES:  # 可缺的由建索引时统一告警
-                raise
+        response = await client.get(f"{DATA_BASE}/{table_path}/{name}.json")
+        if response.status_code == 404 and name in OPTIONAL_TABLES:  # 真的没有这张表；由建索引时统一告警
+            continue
+        response.raise_for_status()  # 只是一时没下到：这次不算，下一轮整个重来，不能当成没有这张表收录下去
+        (target / f"{name}.json").write_bytes(response.content)
     response = await client.get(MAPS_URL, params={"t": int(time.time())})  # 不带 t 的回答写着能存七天，请求头里写 no-cache 不管用
     response.raise_for_status()
     (target / "maps.json").write_bytes(response.content)
@@ -462,9 +455,9 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
 
     i18n = load("I18nTextTable_CN")
     RICH_STYLES.clear()
-    RICH_STYLES.update(parse_rich_styles(load("RichTextStyleTable")))
+    RICH_STYLES.update(parse_rich_styles(look("RichTextStyleTable")))
     TERM_STYLES.clear()
-    TERM_STYLES.update(parse_term_styles(load("HyperlinkTextTable"), RICH_STYLES))
+    TERM_STYLES.update(parse_term_styles(look("HyperlinkTextTable"), RICH_STYLES))
 
     def text(obj: Any) -> str:
         if isinstance(obj, dict):
@@ -475,7 +468,7 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
     most, words = facts.limits(game), facts.words(game)
     maps = facts.with_game_names(load("maps"), look, text) | {"words": words}
     chars, growth = look("CharacterTable"), look("CharGrowthTable")
-    ship_chars, ship_skills = load("SpaceshipCharSkillTable"), load("SpaceshipSkillTable")
+    ship_chars, ship_skills = look("SpaceshipCharSkillTable"), look("SpaceshipSkillTable")
 
     def logistics(cid: str) -> list[dict]:
         """后勤技能，与 AKEData 角色页一致：每个槽位一项，含各等级（α/β/γ）及解锁提示。"""
@@ -1395,19 +1388,18 @@ class _EssenceTables(BaseModel):
     points: dict[str, _EnergyPoint] = Field(min_length=1)
 
 
-def _build_essence_points(tables: _EssenceTables, items: dict, text: Callable[[Any], str]) -> list[dict]:
+def _build_essence_points(tables: _EssenceTables, items: dict, text: Callable[[Any], str], unread: list[str]) -> list[dict]:
+    """读不懂的那一个记进 unread、不列，别的照样能查。"""
     points = []
     for gid, group in tables.groups.items():
-        point = tables.points[group.levels[max(group.levels, key=int)]]
-        name = text(point.name).split("·", 1)[-1].strip()
-        if not name:
-            raise ValueError("Missing energy point name")
-        ids = []
+        point = tables.points.get(group.levels[max(group.levels, key=int)])
+        name = text(point.name).split("·", 1)[-1].strip() if point else ""
+        columns = [[tid for tid in column if tid in tables.gems] for column in (group.primary, group.secondary, group.skills)]
         # 合并三栏前校验类型，避免词条落在错误的栏里也算命中。
-        for kind, column in enumerate((group.primary, group.secondary, group.skills)):
-            if any(tables.gems[tid].kind != kind for tid in column):
-                raise ValueError("Unexpected energy point term type")
-            ids.extend(sorted(column, key=lambda tid: tables.gems[tid].sort))
+        if not name or any(tables.gems[tid].kind != kind for kind, column in enumerate(columns) for tid in column):
+            unread.append(name or gid)
+            continue
+        ids = [tid for column in columns for tid in sorted(column, key=lambda tid: tables.gems[tid].sort)]
         item = items.get(group.ticket) or {}
         ticket = text(item["name"]) if item.get("name") else ""
         points.append({
@@ -1422,25 +1414,14 @@ def whole(terms: list[str], known: dict[str, dict]) -> bool:
     return [known[term]["type"] for term in terms] == [0, 1, 2]
 
 
-def _build_essence_weapons(tables: _EssenceTables, weapons: dict | None) -> dict[str, list[str]]:
+def _build_essence_weapons(tables: _EssenceTables, terms: dict[str, dict], weapons: dict | None) -> dict[str, list[str]]:
+    """词条认不全的武器不收，由 changes.essence_gaps 说出来。"""
     tags = {gem.tag_id: tid for tid, gem in tables.gems.items()}
     result = {}
-    skipped = 0
     for key, group in tables.combinations.items():
-        parts = key.split("+")
-        if len(parts) != 3 or not all(parts):
-            raise ValueError("Invalid weapon tag key")
-        ids = [wid for wid in group.ids if weapons is None or wid in weapons]
-        if any(tag not in tags for tag in parts):
-            skipped += len(ids)
-            continue
-        terms = [tags[tag] for tag in parts]
-        if [tables.gems[tid].kind for tid in terms] != [0, 1, 2]:
-            raise ValueError("Invalid weapon term order")
-        for wid in ids:
-            result[wid] = terms
-    if skipped:
-        logger.warning(f"Endfield wiki essence weapons with unknown tags: {skipped}")
+        own = [tags[tag] for tag in key.split("+") if tag in tags]
+        if whole(own, terms):
+            result |= {wid: own for wid in group.ids if weapons is None or wid in weapons}
     return result
 
 
@@ -1451,14 +1432,13 @@ def build_essence(load: Callable[[str], Any], text: Callable[[Any], str], *, wea
             "gems": load("GemTable"), "combinations": load("GemTagKeyToWeaponTable"),
             "groups": load("WorldEnergyPointGroupTable"), "points": load("WorldEnergyPointTable"),
         }, strict=True)
-        terms = {
-            tid: {"name": text(gem.name), "type": gem.kind, "sort": gem.sort}
-            for tid, gem in tables.gems.items()
-        }
-        if any(not isinstance(term["name"], str) or not term["name"] for term in terms.values()):
-            raise ValueError("Missing gem term name")
-        points = _build_essence_points(tables, load("ItemTable"), text)
-        return {"terms": terms, "points": points, "weapons": _build_essence_weapons(tables, weapons)}
+        tables.gems = {tid: gem for tid, gem in tables.gems.items() if text(gem.name)}  # 还没有名字的当作还没出
+        terms = {tid: {"name": text(gem.name), "type": gem.kind, "sort": gem.sort} for tid, gem in tables.gems.items()}
+        unread: list[str] = []
+        points = _build_essence_points(tables, load("ItemTable"), text, unread)
+        if not terms or not points:
+            raise ValueError("no essence terms or points")
+        return {"terms": terms, "points": points, "weapons": _build_essence_weapons(tables, terms, weapons), "unread": unread}
     except Exception as e:
         logger.warning(f"Endfield wiki essence unavailable: {type(e).__name__}")
         return {}

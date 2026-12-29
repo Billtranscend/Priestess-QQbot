@@ -41,6 +41,7 @@ STATE_FILE = DATA_DIR / "state.json"
 IMAGE_DIR = DATA_DIR / "img"
 COMING_IMAGES = IMAGE_DIR / "coming"  # 前瞻卡自己的图，每次收录都清空：实装以后用不到了
 ALIASES_FILE = Path(__file__).with_name("aliases.json")
+SHARED_ALIASES = Path(__file__).parents[1] / "arknights_wiki" / "aliases.json"  # 两款游戏同名的干员，外号也通用
 LATE_FILES_SECONDS = 3600  # 收录之后隔这么久才看另外发布的文件换过没有：对方是一批批传的，每来一批就重建一次太费
 IMAGE_LIMIT = 60  # 秒：一张小图从头到尾的上限；取不到时资料卡照发，只少这张图
 RENEW_LIMIT = 10  # 秒：手里有旧图、只是去换新的时候，最多等这么久
@@ -55,8 +56,8 @@ ESSENCE_NONE = "{name} 没有基质词条"
 ESSENCE_STARS = "（{stars} 星武器装不了基质）"
 ESSENCE_TOO_MANY = "一次最多查 3 把武器"
 ESSENCE_USAGE = "发 /基质 武器名，看这把武器的基质去哪个重度能量淤积点刷。一次最多写 3 把，比如 /基质 寒夜幽影 宏愿；也可以写干员名查他的专武。"
-ESSENCE_COMING = "前瞻：下个版本才有的武器"
-ESSENCE_UNKNOWN = "{name} 是下个版本的武器，词条还没公布全，暂时算不出去哪刷"
+ESSENCE_COMING = "前瞻：还没实装的武器"
+ESSENCE_UNKNOWN = "{name} 还没实装，词条也没公布全，暂时算不出去哪刷"
 ESSENCE_NO_DATA = "基质数据还没准备好，请稍后再试"
 ZMD_USAGE = "发 /zmd干员 名字 查终末地的资料，外号也行，比如 /zmd干员 提丰。"
 ZMD_NOT_READY = "终末地的资料还没准备好，请稍后再试"
@@ -99,7 +100,8 @@ def _resolver() -> tuple[dict, Resolver] | None:
         return None
     key = (_cache["mtime"], ALIASES_FILE.stat().st_mtime_ns)
     if _cache["key"] != key:
-        _cache.update(key=key, resolver=Resolver(index, _read_json(ALIASES_FILE, {})))
+        shared = _read_json(SHARED_ALIASES, {}).get("operators", {})
+        _cache.update(key=key, resolver=Resolver(index, _read_json(ALIASES_FILE, {}), shared))
     return index, _cache["resolver"]
 
 

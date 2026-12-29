@@ -159,6 +159,8 @@ table.gems { table-layout: fixed; }
 .gems thead tr:first-child th { background: var(--ef-chip); color: var(--ef-yellow); }
 .gems tbody th { padding: 8px 14px; text-align: left; background: var(--ef-panel-2); }
 .gems th small { float: right; font-size: 15px; font-weight: 400; color: var(--ef-sub); line-height: 29px; }
+.dot { display: inline-block; width: 18px; height: 18px; border-radius: 50%%; vertical-align: -2px; background: var(--ef-yellow); }
+.ef-sec > h3 small .dot { width: 14px; height: 14px; margin-right: 7px; vertical-align: -1px; }
 .gems tr.hit > * { background: rgba(255,225,0,.13); }
 
 /* equipment sets and build statistics */
@@ -364,11 +366,11 @@ def essence_multi_html(
         if not any(row["hits"]):
             continue
         cells = "".join(
-            f'<td><span class="up">{ESSENCE_HIT}</span></td>' if hit else "<td></td>" for hit in row["hits"]
+            '<td><i class="dot"></i></td>' if hit else "<td></td>" for hit in row["hits"]
         )
         start = '<tr class="hit">' if all(row["hits"]) else "<tr>"
         lines += f'{start}{_point_heading(row["point"])}{cells}</tr>'
-    body = f'<div class="essence-cards">{cards}</div>' + _sec(summary, _essence_table(header, lines))
+    body = f'<div class="essence-cards">{cards}</div>' + _sec(summary, _essence_table(header, lines), f'<i class="dot"></i>{ESSENCE_HIT}')
     return _page(head, body, _essence_foot(version))
 
 

@@ -11,6 +11,7 @@
 所有时间均为 Asia/Shanghai。夜间开放的活动等免打扰时段结束后再通知。
 
 两款游戏都读游戏内的官方公告，再加上解包的游戏数据：终末地用图鉴索引里的日历，明日方舟用 arknights.py 读的数据表。
+终末地还会在最下面列出下个版本开什么：来自官方的新版本导览页（services/guide.py），那一版的解包到了就撤下。
 每个游戏的图片都仿照该游戏自己的风格（themes.py），每一行活动都显示该活动自己的横幅
 （终末地：来自 AKEData 的游戏页签图；明日方舟：官方公告里的），
 下载后存着；图鉴站的网址里没有版本，游戏更新后重新下载。
@@ -26,6 +27,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from html import escape
+from pathlib import Path
 from typing import Callable
 
 import httpx
@@ -45,7 +47,8 @@ from priestess.paths import data_dir
 
 from . import arknights, themes
 from .schemas.arknights import Snapshot as ArkSnapshot
-from .services import ark_merge, ark_sources, merge, sources
+from .schemas.endfield import Coming
+from .services import ark_merge, ark_sources, guide, merge, sources
 
 CN = timezone(timedelta(hours=8))  # 北京时间
 WIDTH = 860
@@ -58,6 +61,9 @@ ENDFIELD_REFRESH_MINUTES = 30
 NOT_READY = "活动数据还没有同步好，请稍后再试"
 NOT_DRAWN = "活动日历生成失败，请稍后再试"
 IN_PROGRESS = "进行中"
+COMING = "下个版本"
+COMING_NOTE = "{version}{title} · {day:%m/%d} 更新后开启"
+AT_UPDATE, THROUGH_VERSION, PERMANENT = "更新后开启", "至版本结束", "常驻开放"
 THROUGH = "至 {end:%m/%d %H:%M}"
 NO_UPCOMING_THROUGH = "{end:%m/%d %H:%M} 前暂无已公布的新活动"
 UPCOMING_WINDOW = "未来 {days} 天"
@@ -68,6 +74,7 @@ RENDER = "#render"  # 武器自身图片的 art 键
 POOL_ART_FILE = data_dir("game_calendar") / "endfield_pools.json"  # 卡池 id -> 官方卡池页返回的横幅 URL
 POOL_ART_AGE, NO_ART_AGE = 6 * 3600, 3600  # 卡池页的一次结果保留多久；没有图的短一些：卡池可能刚开放，页面才认识它
 ART_DIR = data_dir("game_calendar") / "img"  # 已下载的活动和卡池横幅
+COMING_ART = ART_DIR / "coming"  # 下个版本的横幅，那一版的解包到了就整个删掉
 ART_ATTEMPTS = 3
 ART_SECONDS = 60  # 一次横幅请求从头到尾的上限：对方一点一点地发时 httpx 不算超时，出图和开放通知会一直等下去
 ART_LIMIT = 4 * 1024 * 1024  # 字节；比这更大的不会是横幅
@@ -127,6 +134,11 @@ def _unique(rows: list[dict]) -> list[dict]:
     return result
 
 
+def _kind(activity_id: str, tag: str) -> str:
+    lowered = activity_id.lower()
+    return next((label for prefix, label in ENDFIELD_KINDS if lowered.startswith(prefix)), tag)
+
+
 def _raw_endfield() -> dict:
     """从图鉴索引得到 {"activities", "pools", "source"}。"""
     loaded = wiki._resolver()
@@ -136,12 +148,10 @@ def _raw_endfield() -> dict:
     for row in calendar.get("activities") or []:
         start = wiki_data.opens_at(row)
         if start and row.get("name"):
-            lowered = row.get("id", "").lower()
-            kind = next((label for prefix, label in ENDFIELD_KINDS if lowered.startswith(prefix)), row.get("tag") or "")
             tab, color = row.get("tab") or "", row.get("color") or ""
             rows.append(
                 {
-                    "name": row["name"], "id": row.get("id", ""), "kind": kind, "start": start, "end": _parse(row.get("close", "")), "shop_end": _parse(row.get("shop_close", "")),
+                    "name": row["name"], "id": row.get("id", ""), "kind": _kind(row.get("id", ""), row.get("tag") or ""), "start": start, "end": _parse(row.get("close", "")), "shop_end": _parse(row.get("shop_close", "")),
                     "art": wiki_data.activity_banner_url(tab) if SPRITE_NAME.fullmatch(tab) else "",
                     "color": color if COLOR.fullmatch(color) else "",
                 }
@@ -156,13 +166,16 @@ def _raw_endfield() -> dict:
             )
     _mark_originals(pool_rows)
     versions = [(_parse(row.get("open", "")), _parse(row.get("close", ""))) for row in calendar.get("versions") or []]
-    return {"activities": _unique(rows), "pools": pool_rows, "versions": versions,
+    return {"activities": _unique(rows), "pools": pool_rows, "versions": versions, "version": index.get("version", ""),
             "source": merge.AKE_SOURCE.format(version=index.get("version", ""))}
 
 
 def _endfield() -> dict:
-    data = merge.merge(_raw_endfield(), sources.load(ENDFIELD_FILE))
+    raw, snapshot = _raw_endfield(), sources.load(ENDFIELD_FILE)
+    data = merge.merge(raw, snapshot)
     data["pools"] = _pair_reruns(data["pools"])
+    if guide.is_next(snapshot.guide, raw["version"], datetime.now(CN)):
+        data["coming"] = snapshot.guide
     return data
 
 
@@ -358,6 +371,24 @@ def _pool_rows(theme, items: list[dict], now: datetime, art: dict[str, str]) -> 
     return rows
 
 
+def _coming_key(row: Coming) -> str:
+    return f"coming:{row.id}"
+
+
+def _coming_rows(theme, rows: list[Coming], art: dict[str, str]) -> str:
+    """下个版本的：卡池在前，活动按开放先后，一更新就开的最前。"""
+    lines = ""
+    for row in sorted(rows, key=lambda one: (not one.pool, not one.at_update, one.start or guide.EARLY)):
+        begin = AT_UPDATE if row.at_update else f"{_moment(row.start)} 开启"
+        until = f"{_moment(row.end)} 截止" if row.end else THROUGH_VERSION if row.through else "" if row.pool else PERMANENT
+        note = f'<small>UP：{escape("、".join(row.up))}</small>' if row.up else ""
+        kind = theme.tag(merge.POOL_KINDS[row.category], True) if row.pool else theme.tag(_kind(row.id, row.kind))
+        src = art.get(_coming_key(row), "")
+        lines += (f'<div class="row{" pic" if src else ""}"><div class="nm">{kind}<b>{escape(row.title)}</b>{note}</div>{_art_box(src, "pool" if row.pool else "cut")}'
+                  f'<div class="dl"><b>{begin}</b><span>{until}</span></div></div>')
+    return lines
+
+
 # ── 页面 ────────────────────────────────────────────────────────────────
 
 def _page(game: Game, source: str, head: str, body: str) -> str:
@@ -388,6 +419,10 @@ def calendar_html(game: Game, now: datetime, art: dict[str, str] | None = None) 
     body += theme.card("即将开启", coming, window)
     if pool_rows:
         body += theme.card("卡池", _pool_rows(theme, pool_rows, now, art), "寻访")
+    if coming_up := data.get("coming"):
+        title = f"「{coming_up.title}」" if coming_up.title else ""
+        note = COMING_NOTE.format(version=".".join(map(str, coming_up.version)), title=escape(title), day=coming_up.opens)
+        body += theme.card(COMING, _coming_rows(theme, coming_up.rows, art), note)
     return _page(game, data["source"], head, body)
 
 
@@ -438,12 +473,12 @@ async def _sprite(url: str) -> str:
     return ""
 
 
-async def _banner(url: str) -> str:
+async def _banner(url: str, folder: Path = ART_DIR) -> str:
     """横幅的 file:// URI，第一次用时下载；拿不到时为 ""（那一行就不显示横幅）。"""
     if url.startswith(wiki_data.IMAGE_BASE):
         return await _sprite(url)
     suffix = ".png" if url.lower().split("?")[0].endswith(".png") else ".jpg"
-    path = ART_DIR / (hashlib.sha1(url.encode()).hexdigest()[:20] + suffix)
+    path = folder / (hashlib.sha1(url.encode()).hexdigest()[:20] + suffix)
     if not path.exists() or not path.stat().st_size:
         for _ in range(ART_ATTEMPTS):  # 每次都新建连接：图鉴站有一个 CDN 节点有时不响应
             try:
@@ -455,7 +490,7 @@ async def _banner(url: str) -> str:
                 kind = response.headers.get("content-type", "")
                 if not kind.startswith("image/") or not 0 < len(response.content) <= ART_LIMIT:
                     return ""
-                ART_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
                 tmp = path.with_suffix(".part")
                 tmp.write_bytes(response.content)
                 tmp.replace(path)
@@ -469,6 +504,12 @@ async def _banner(url: str) -> str:
             logger.info("Activity banner unavailable; the row is drawn without it")
             return ""
     return path.as_uri()
+
+
+async def _coming_banners(rows: list[Coming]) -> dict[str, str]:
+    wanted = [row for row in rows if row.art]
+    found = await asyncio.gather(*(_banner(row.art, COMING_ART) for row in wanted))
+    return {_coming_key(row): src for row, src in zip(wanted, found) if src}
 
 
 async def _banners(items: list[dict]) -> dict[str, str]:
@@ -553,6 +594,8 @@ async def calendar_picture(game: Game, now: datetime) -> bytes:
     until = merge.horizon(data, now, UPCOMING_DAYS)
     art = await _banners(open_now(data["activities"], now) + upcoming(data["activities"], now, until=until))
     art.update(await _pool_banners(game, current_pools(data["pools"], now, until)))
+    if coming_up := data.get("coming"):
+        art.update(await _coming_banners(coming_up.rows))
     return await _picture(calendar_html(game, now, art))
 
 
@@ -714,6 +757,8 @@ async def _refresh_arknights_notices() -> None:
 async def _refresh_endfield() -> None:
     try:
         await sources.refresh(ENDFIELD_FILE, _raw_endfield, datetime.now(CN))
+        if not sources.load(ENDFIELD_FILE).guide:
+            wiki_data.remove_tree(COMING_ART)
     except Exception as e:
         logger.warning(f"Endfield calendar refresh: {type(e).__name__}")
 

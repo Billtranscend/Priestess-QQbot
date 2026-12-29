@@ -73,7 +73,8 @@ class Result:
 
 
 class Resolver:
-    def __init__(self, index: dict, aliases: dict) -> None:
+    def __init__(self, index: dict, aliases: dict, shared: dict[str, list[str]] | None = None) -> None:
+        """shared 是明日方舟那边的外号：两款游戏都有的干员（同名），外号也一样叫。"""
         self.index = index
         self.keys: dict[str, tuple[str, str]] = {}  # 规范化后的键 -> (类型, id)
         self.pinyin: dict[str, set[tuple[str, str]]] = {}  # 中文键的拼音 -> 目标
@@ -115,6 +116,10 @@ class Resolver:
                 for key in (name, *known):
                     self._add(key, (kind, one_id))
         self.armoury = {**(soon.get("weapons") or {}), **index["weapons"]}
+        for (kind, one_id), name in list(self.labels.items()):
+            if kind in OPERATORS:
+                for key in (shared or {}).get(name, []):  # 最后才加：这边自己的名字和外号先占
+                    self._add(key, (kind, one_id))
 
     def _add(self, key: str, target: tuple[str, str]) -> None:
         key = normalize(key)

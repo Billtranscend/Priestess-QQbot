@@ -19,12 +19,13 @@ from plugins.shared import tell_superusers, write_json
 
 from ..api import endfield as api
 from ..schemas.endfield import Article, Failure, Snapshot, Version
-from . import official
+from . import guide, official
 from .merge import normalize
 
 FAILED = "终末地日历：官方公告 已连续 24 小时刷新失败，我会继续使用已有数据。"
 UNREAD = "终末地日历：这一版的更新说明可能换了写法，我没有全读懂，/zmd活动 上会缺东西。{}"
 UNREAD_SECTION = "「{}」这一节一条都没读出来（这一版本来就没有的话不用管）。"
+GUIDE_UNREAD = "终末地日历：官方的新版本导览页换了写法，我读不懂，/zmd活动 上先不写下个版本开什么。"
 UNREAD_NAMES = "解包里这一版开的 {} 个活动，有 {} 个在公告里对不上：{}。"
 WHO = "Endfield calendar"
 SOURCE_LIMIT = 300  # 秒：读一次公告的上限，平时几秒。httpx 的超时管不住一点一点发数据的服务器
@@ -157,6 +158,34 @@ async def _read(snapshot: Snapshot, data: dict) -> None:
         raise Incomplete
 
 
+async def _look_ahead(snapshot: Snapshot, version: str, now: datetime) -> None:
+    """下个版本开什么。读不到不算这次刷新失败：下一次再看；换了写法的只说一次。"""
+    if not version:  # 索引正在重建，不知道现在是哪一版
+        return
+    if snapshot.guide and not guide.is_next(snapshot.guide, version, now):
+        snapshot.guide = None
+    page = ""
+    try:
+        async with asyncio.timeout(SOURCE_LIMIT), httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+            page = await api.guide_script(client)
+            if page == snapshot.guide_page:
+                return
+            script = await api.text(client, page)
+        found = await asyncio.to_thread(guide.read, script, page)
+    except (httpx.HTTPError, TimeoutError) as e:
+        logger.info(f"{WHO} guide: {type(e).__name__}")
+        return
+    except Exception as e:
+        logger.warning(f"{WHO} guide not understood: {type(e).__name__}")
+        found = None
+    if not page:
+        return
+    snapshot.guide_page = page
+    snapshot.guide = found if guide.is_next(found, version, now) else None
+    if found is None:
+        await _tell(GUIDE_UNREAD, WHO)
+
+
 def _save(path: Path, snapshot: BaseModel) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_json(path, snapshot.model_dump(mode="json"))
@@ -189,6 +218,7 @@ async def refresh(path: Path, raw: Callable[[], dict], now: datetime) -> None:
             await _read(snapshot, data)
         except Exception as e:
             error = e
+        await _look_ahead(snapshot, data["version"], now)
         await settle(path, snapshot, error, now, WHO, FAILED)
         if error is None:
             await _check(path, snapshot, data)

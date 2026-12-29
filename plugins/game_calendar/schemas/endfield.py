@@ -69,6 +69,32 @@ class Event(BaseModel):
         return self.category in ("operator", "arsenal")
 
 
+class Coming(BaseModel):
+    """下个版本的一个卡池或活动，照官方导览页写的。"""
+
+    id: str
+    category: Literal["limited", "operator", "arsenal"]
+    title: str = Field(min_length=1)
+    kind: str = ""
+    start: Moment | None = None
+    at_update: bool = False  # 那一版一更新就开
+    end: Moment | None = None
+    through: bool = False  # 开到那一版结束，哪天还不知道；不是、又没有 end 的是常驻
+    up: list[str] = Field(default_factory=list)
+    art: str = ""
+
+    @property
+    def pool(self) -> bool:
+        return self.category in ("operator", "arsenal")
+
+
+class Guide(BaseModel):
+    version: tuple[int, int]
+    title: str = ""
+    opens: Moment
+    rows: list[Coming]
+
+
 class Failure(BaseModel):
     since: Moment
     notified: bool = False
@@ -82,3 +108,5 @@ class Snapshot(BaseModel):
     release: str | None = None  # 上一次用的版本说明 cid
     release_events: int = 0  # 它解析出的条数
     checked: str | None = None  # 看过读得全不全的最后一篇版本说明 cid
+    guide: Guide | None = None  # 下个版本开什么；那一版的解包到了就删
+    guide_page: str = ""  # 上一次读的导览页脚本：没换就不用再下载

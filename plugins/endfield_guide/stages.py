@@ -160,7 +160,7 @@ def res_html(foe: dict) -> str:
     if not res:
         return '<span class="dim">没有抗性</span>'
     said = []
-    if len({res.get(element) for element in ELEMENTS}) == 1:
+    if ELEMENTS[0] in res and len({res.get(element) for element in ELEMENTS}) == 1:
         said.append(f'<span class="all">{"".join(map(_element, ELEMENTS))}<b>{res[ELEMENTS[0]]}</b></span>')
         res = {label: value for label, value in res.items() if label not in ELEMENTS}
     said += [f"<span>{_element(label)}<b>{value}</b></span>" for label, value in res.items()]
