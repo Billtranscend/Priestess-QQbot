@@ -34,7 +34,7 @@ WIDTH = 860
 SCALE, QUALITY = 1.5, 80  # 和 /卫戍榜 一样：深色底上的小字，1.25x q65 发虚
 SNAPSHOT_VERSION = 4  # 计算方法或 Stat 的字段变了就加一，这样之前保存的数字都不会再用
 BASIS = (
-    f"数据来自已保存的抽卡记录（00:05–00:40 自动更新，不常玩的人隔几天）；平均抽数 = 抽数 ÷ UP 数，没出 UP 就结束的卡池抽数照算，"
+    f"数据来自已保存的抽卡记录（00:05–00:40 自动更新，不常玩的人隔几天）；实际平均 = 抽数 ÷ UP 数，没出 UP 就结束的卡池抽数照算，"
     f"最后一个 UP 之后的当前垫抽不算；至少出过 {MIN_UP} 个 UP 才参与排名<br>"
     "大多数人的记录是官方接口给的最近几个月，加上绑定后我保存的；导入过小黑盒的人才有更早的记录"
 )
@@ -175,12 +175,12 @@ td.nm em { font-style: normal; min-width: 0; overflow: hidden; text-overflow: el
 td.nm s { text-decoration: none; flex: none; margin-left: 5px; padding: 0 3px; font-size: 14px; font-weight: 400; line-height: 19px;
   color: #fff; background: var(--ak-blue-2); border: 1px solid var(--ak-blue); vertical-align: 2px; }
 td.val, td.avg, td.cnt { padding-inline: 0; text-align: right; font-family: var(--ak-num); }
-td.val { width: 62px; color: #fff; }
+td.val { width: 78px; color: #fff; }
 .plain td.val { width: 128px; }
 td.val b { font-weight: 700; font-size: 24px; line-height: 1; }
 tr.p1 td.val b { color: var(--ak-yellow); }
-td.avg { width: 72px; font-weight: 600; font-size: 19px; color: var(--ak-ink); }
 td.cnt { width: 62px; padding-right: 12px; font-weight: 600; font-size: 19px; color: var(--ak-ink); }
+td.avg { width: 72px; font-size: 18px; color: var(--ak-sub); }
 tr.heads td { padding-block: 7px 5px; border-top: 0; font-family: var(--ak-cjk); font-size: 15px; font-weight: 400; line-height: 1.2; color: var(--ak-sub); }
 tr.me td { background: rgba(28, 167, 230, .16); }
 tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ak-blue); }
@@ -189,7 +189,7 @@ tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ak-blue); }
 .how math[display="block"] { display: block; text-align: left; margin: 0; }
 .how mtext, .how mo, .how mn { font-family: var(--ak-cjk); }
 .how p { margin: 12px 14px 0; font-size: 17px; line-height: 1.7; color: var(--ak-sub); }
-.how .nums { margin: 10px 14px 0; display: flex; justify-content: space-between; gap: 12px; font-size: 17px; color: var(--ak-sub); }
+.how .nums { margin: 10px 14px 0; font-size: 17px; line-height: 1.6; color: var(--ak-sub); }
 .how .nums b { font-family: var(--ak-num); font-size: 20px; color: var(--ak-yellow); }
 """
 

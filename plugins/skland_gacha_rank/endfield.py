@@ -205,12 +205,12 @@ td.nm em { font-style: normal; min-width: 0; overflow: hidden; text-overflow: el
 td.nm s { text-decoration: none; flex: none; margin-left: 5px; padding: 0 3px; font-size: 14px; font-weight: 400; line-height: 19px;
   color: var(--ef-ink); background: var(--ef-panel); border: 1px solid var(--ef-edge); vertical-align: 2px; }
 td.val, td.avg, td.cnt { padding-inline: 0; text-align: right; font-family: var(--ef-num); }
-td.val { width: 62px; }
+td.val { width: 78px; }
 .plain td.val { width: 128px; }
 td.val b { font-weight: 700; font-size: 24px; line-height: 1; }
 tr.p1 td.val b { background: var(--ef-yellow); padding: 0 4px; color: var(--ef-on); }
-td.avg { width: 72px; font-weight: 600; font-size: 19px; }
 td.cnt { width: 62px; padding-right: 12px; font-weight: 600; font-size: 19px; }
+td.avg { width: 72px; font-size: 18px; color: var(--ef-sub); }
 tr.heads td { padding-block: 7px 5px; border-top: 0; font-family: var(--ef-cjk); font-size: 15px; font-weight: 400; line-height: 1.2; color: var(--ef-sub); }
 tr.me td { background: rgba(255, 225, 0, .13); }
 tr.me td.nm { font-weight: 700; }
@@ -220,7 +220,7 @@ tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ef-edge); }
 .how math[display="block"] { display: block; text-align: left; margin: 0; }
 .how mtext, .how mo, .how mn { font-family: var(--ef-cjk); }
 .how p { margin: 12px 14px 0; font-size: 17px; line-height: 1.7; color: var(--ef-sub); }
-.how .nums { margin: 10px 14px 0; display: flex; justify-content: space-between; gap: 12px; font-size: 17px; }
+.how .nums { margin: 10px 14px 0; font-size: 17px; line-height: 1.6; }
 .how .nums b { font-family: var(--ef-num); font-size: 20px; }
 """
 

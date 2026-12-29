@@ -1,6 +1,6 @@
 """两款游戏共用的欧非榜部分：怎么排名、谁上榜，以及在指令之间保存的数字。
 
-排名：总榜按欧气排（Luck），近期榜每人只有几个 UP，直接按平均几抽一个 UP 排；UP 少于 Board.least 个的人不参与排名。
+排名：总榜按折合抽数排（Board.pulls），近期榜每人只有几个 UP，直接按平均几抽一个 UP 排；UP 少于 Board.least 个的人不参与排名。
 谁上榜、用什么名字：entries_of。
 
 近期榜只看最近开的 UP 池（每款游戏的 recent_pools），每个池从头数起：之前垫的不算，成员能和自己的抽卡记录对上。
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from .pictures import Look
 
 MIN_UP = 4  # 总榜：UP 少于这个数，样本太小，不参与排名（设成 2 时会让一对特别欧或特别非的人登顶）
+EVEN = 10  # 总榜：当成每个人都出了这么多个 UP 来比（上榜的人 UP 数的中位数是 7、8 个）
 NAMELESS = "未命名"  # 不知道名字的游戏角色
 REFRESH_AFTER = 600  # 保存的数字用多少秒后，再去核对一次保存的记录
 LATE_ROWS = 20_000  # 先领了编号的事务可能后提交：找新记录时往回多看这么多行
@@ -81,49 +82,29 @@ class Board:
     count: Callable[[Any], int]
     least: int = MIN_UP  # UP 不少于这么多个才参与排名
     unranked: str = ""  # 有记录、没上榜的人看到的原因
-    by_average: bool = False  # 不算欧气，按平均抽数排
+    by_average: bool = False  # 不折合，按平均抽数排
 
-    def luck(self, entries: list) -> Luck:
-        """上榜所有人的平均和波动，欧气的两个基准。"""
-        eligible = [e for e in entries if self.count(e) >= self.least]
-        ups = sum(self.count(e) for e in eligible)
-        if not ups:
-            return Luck(0.0, 1.0)
-        mean = sum(self.avg(e) * self.count(e) for e in eligible) / ups
-        spread = (sum(self.count(e) * (self.avg(e) - mean) ** 2 for e in eligible) / len(eligible)) ** 0.5
-        return Luck(mean, spread or 1.0)
+    def mean(self, ranked: list) -> float:
+        """全服平均：上榜所有人合起来，多少抽出一个 UP。"""
+        ups = sum(map(self.count, ranked))
+        return sum(self.avg(e) * self.count(e) for e in ranked) / ups if ups else 0.0
 
     def ranked(self, entries: list) -> list:
         """最欧的在前，一样时 UP 多的在前；UP 少于 least 的不参与排名。"""
-        luck = self.luck(entries)
-        return sorted((e for e in entries if self.count(e) >= self.least), key=lambda e: (-self.score(e, luck), -self.count(e)))
+        eligible = [e for e in entries if self.count(e) >= self.least]
+        mean = self.mean(eligible)
+        return sorted(eligible, key=lambda e: (self.pulls(e, mean), -self.count(e)))
 
-    def score(self, entry: Any, luck: Luck) -> float:
-        """排名的依据，越大越欧。"""
-        return -self.avg(entry) if self.by_average else luck.of(self.avg(entry), self.count(entry))
+    def pulls(self, entry: Any, mean: float) -> float:
+        """排名的依据，也是图上的大字：几抽一个 UP，越少越欧。
 
-
-@dataclass(frozen=True)
-class Luck:
-    """欧气 =（全服平均 − 他的平均）× √UP 数 ÷ 正常波动。
-
-    只按平均数排，两端全是 UP 刚够 MIN_UP 的人：UP 少，平均数本来就忽高忽低。乘上 √UP 数，二十个 UP
-    一直比平均少用二十多抽，和四个 UP 平均少用六十抽一样难得；再除以正常波动，0 是平均水平，
-    +2 以上已经很少见，+3 以上极少见，负数同理是非（抽卡有保底，两头并不对称，所以只说“很少见”，
-    不说几里挑一）。同一个 UP 数时，顺序和按平均数排一样。
-    """
-
-    mean: float  # 上榜所有人合起来，平均多少抽出一个 UP
-    spread: float  # 出一个 UP 要多少抽，平时上下差多少（由上榜所有人的数字估出）
-
-    def of(self, avg: float, count: int) -> float:
-        return (self.mean - avg) * count**0.5 / self.spread
-
-
-def luck_text(value: float) -> str:
-    """欧气写出来的样子：+2.4、−1.3（用真正的减号，和加号一样宽）；四舍五入后是零的写 0.0，不带正负号。"""
-    text = f"{value:+.1f}"
-    return "0.0" if text in ("+0.0", "-0.0") else text.replace("-", "−")
+        总榜上是折合抽数。只按平均数排，两端多是没几个 UP 的人：UP 少，平均数本来就忽高忽低。平均数靠不靠得住，
+        跟 √UP 数 成正比，所以和全服平均的差距乘上 √(UP 数 ÷ EVEN)：每个人都像是出了 EVEN 个 UP，就能放在一起比。
+        特别欧、UP 又特别多的人会算到零以下，最少算 1 抽。
+        """
+        if self.by_average:
+            return self.avg(entry)
+        return max(1.0, mean - (mean - self.avg(entry)) * (self.count(entry) / EVEN) ** 0.5)
 
 
 def entries_of(stats: dict[int, Any], here: dict[int, str], roles: dict[int, str], left: Collection[int], entry: type) -> list:
