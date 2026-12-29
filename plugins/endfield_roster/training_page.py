@@ -23,7 +23,7 @@ KIND_COLOR = dict(zip(KINDS, ("#e4dc5c", "#f0a92e", "#d9702c", "#f4f4f4", "#b5b5
 CLOSEST = 12
 WORTH = 0.6  # 练到这么多才列出还差什么：刚开始练的样样都差，说不出重点
 ALL_DONE = "全部练满了"
-LEGEND = "练满的边又粗又亮，没满的又细又暗；六条全满就有镀层，六星金、其余银"
+LEGEND = "练满的边又粗又亮，没满的又细又暗；六条全满就有镀层，六星银、其余金"
 # 空着的几处写游戏现在的上限和叫法
 RULES = (
     "天赋不算基建的；基质最高 {etching}，潜能加的不算",
@@ -174,10 +174,10 @@ def _plate(metal: str) -> str:
 
 
 def _badge(one: Training, width: float, thick: float, place: str = "") -> str:
-    """一位干员的徽章，只有头像，不写名字；六条边都亮了的是镀层的，边不再分段：六星的是金章，其余的是银章。"""
+    """一位干员的徽章，只有头像，不写名字；六条边都亮了的是镀层的，边不再分段：六星的是银章，银底上彩光最显眼；其余的是金章。"""
     picture = _img(one.avatar)
     if one.full:
-        metal = "gold" if rarity_of(one.char.charData.rarity.key) == 6 else "silver"
+        metal = "silver" if rarity_of(one.char.charData.rarity.key) == 6 else "gold"
         plate = f'<use href="#{metal}"/></svg>'
         return f'<div class="hx full" style="{place}"><svg>{plate}{picture}<svg class="film">{plate}<s></s></div>'
     size = f'<svg width="{width:.1f}" height="{width * 2 / math.sqrt(3):.1f}">'
