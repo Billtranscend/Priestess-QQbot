@@ -1,4 +1,4 @@
-"""/树海肉鸽 等主题的总览和 /战绩详情、/收藏战绩详情，用明日方舟终端样式画。
+"""/肉鸽 选主题，/树海肉鸽 等主题的总览和 /战绩详情、/收藏战绩详情，用明日方舟终端样式画。
 
 看过自己的总览之后，详情不写主题和角色就沿用那次的（_recent）。"""
 
@@ -8,6 +8,7 @@ import asyncio
 import re
 import time
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from html import escape
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -75,6 +76,10 @@ RECENT_SHOWN = 10  # 总览只列最近这么多局，再早的仍可用编号�
 THEMES = {"树海肉鸽": "黑流树海", "界园肉鸽": "界园", "萨卡兹肉鸽": "萨卡兹", "萨米肉鸽": "萨米", "水月肉鸽": "水月", "傀影肉鸽": "傀影"}
 TOPIC_COMMAND = "{}肉鸽"
 BUTTONS_TITLE = "**肉鸽战绩** 换个主题"
+MENU = "肉鸽"
+MENU_TITLE = "**肉鸽战绩** 看哪个主题？"
+MENU_WORDS = "看哪个主题的肉鸽战绩？"  # 按钮发不出时，下面一行一条指令
+THEME_FIRST = "看群友的要写上主题，比如 /萨米肉鸽 @群友"
 DETAIL_BUTTONS = 3  # 总览下面给最近这么多局的详情按钮
 
 ROGUE_REMEMBER = 3600
@@ -320,6 +325,10 @@ def _match_name(word: str) -> str:
     return found[0] if len(found) == 1 else ""
 
 
+def _topics_old() -> bool:
+    return not _topics or time.monotonic() - _checked_at >= ROGUE_REMEMBER
+
+
 def _resolve_topic(word: str) -> str:
     return TOPICS.get(word) or (word if word in _topics else _match_name(word))
 
@@ -396,16 +405,24 @@ async def _send_page(draw: Callable[[], str], char_ids: set[str], own: bool) -> 
         await finish(ROGUE_FAILED, at_sender=own, reply_to=not own)
 
 
-def rogue_buttons(shown: str, records: int, role: int | None) -> tuple[str, Rows]:
-    """总览下面的按钮：最近几局的详情，和其他主题；带上这张图的主题和角色。"""
-    suffix = f" 角色{role}" if role is not None else ""
-    details = [(f"详情 {i}", f"/战绩详情 {i} {shown}".rstrip() + suffix) for i in range(1, min(records, DETAIL_BUTTONS) + 1)]
-    current = _resolve_topic(shown)
+def _suffix(role: int | None) -> str:
+    return f" 角色{role}" if role is not None else ""
+
+
+def theme_rows(current: str, suffix: str) -> Rows:
+    """除 current 外的每个主题一个按钮。新出的主题用它的全名，写在 /肉鸽 后面：重启以后名单是空的，单独一条的指令认不出来。"""
     themes = [(word, f"/{word}{suffix}") for word, theme in THEMES.items()
               if TOPICS[theme] != current and (not _topics or TOPICS[theme] in _topics)]
-    extra = [TOPIC_COMMAND.format(name) for key, name in _topics.items()
+    extra = [name for key, name in _topics.items()
              if key != current and key not in TOPIC_NAMES and _match_name(name) == key]
-    return BUTTONS_TITLE, rows_of(details) + rows_of(themes) + rows_fit([(word, f"/{word}{suffix}") for word in extra])
+    return rows_fit([(TOPIC_COMMAND.format(name), f"/{MENU} {name}{suffix}") for name in extra]) + rows_of(themes)
+
+
+def rogue_buttons(shown: str, records: int, role: int | None) -> tuple[str, Rows]:
+    """总览下面的按钮：最近几局的详情，和其他主题；带上这张图的主题和角色。"""
+    suffix = _suffix(role)
+    details = [(f"详情 {i}", f"/战绩详情 {i} {shown}".rstrip() + suffix) for i in range(1, min(records, DETAIL_BUTTONS) + 1)]
+    return BUTTONS_TITLE, rows_of(details) + theme_rows(_resolve_topic(shown), suffix)
 
 
 async def show_overview(
@@ -437,7 +454,7 @@ async def show_detail(
     if theme:
         topic_id = _resolve_topic(theme)
         # 冷启动或主题表过期时先问默认主题；若正好选中它，就不用再取一遍战绩。
-        if not topic_id and (not _topics or time.monotonic() - _checked_at >= ROGUE_REMEMBER):
+        if not topic_id and _topics_old():
             data = await _load(owner, owner, session, role, "")
             topic_id = _resolve_topic(theme)
         if not topic_id:
@@ -477,6 +494,30 @@ async def _matched_overview(asked: Asked, topic_id: str) -> None:
     owner = await member_id(asked.sender.id)
     async with get_session() as session:
         await _overview(asked, owner, session, topic_id)
+
+
+@command(MENU, rule=glues(mention=True))
+async def choose_theme(asked: Asked, owner: MemberId, session: AsyncSession) -> None:
+    """后面写了主题就直接看，没写就给按钮。主题的名单以森空岛的回答为准，出了新主题就多一个按钮。"""
+    own = ROLE_OPTION.fullmatch(asked.text)
+    word = "" if own else asked.text.split()[0]
+    if typed_mention(asked):
+        await finish(MENTION_NOT_SEEN, reply_to=True)
+    if asked.mentions and not word:
+        await finish(THEME_FIRST, reply_to=True)
+    role = int(own[1]) if own and own[1] else None
+    topic_id = word and _resolve_topic(word)
+    if not topic_id and _topics_old():
+        await _load(owner, owner, session, role, "")
+        topic_id = word and _resolve_topic(word)
+    if topic_id:
+        parts = [part.replace(word, "", 1) if isinstance(part, str) else part for part in asked.parts]
+        await _overview(replace(asked, parts=parts), owner, session, topic_id)
+        return
+    if word:
+        await finish(NOT_UNDERSTOOD.format(word[:20]), reply_to=True)
+    rows = theme_rows("", _suffix(role))
+    await send_buttons(MENU_TITLE, rows, fallback="\n".join([MENU_WORDS, *(line for row in rows for _, line in row)]))
 
 
 @command("树海肉鸽", "界园肉鸽", "萨卡兹肉鸽", "萨米肉鸽", "水月肉鸽", "傀影肉鸽", rule=glues(mention=True))

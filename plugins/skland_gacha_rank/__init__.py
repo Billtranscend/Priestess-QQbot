@@ -1,7 +1,8 @@
 """终末地和明日方舟的抽卡欧非榜，覆盖所有通过本机器人绑定了森空岛的人。
 
 /zmd欧非榜 列出终末地限定角色池和武器池各自最欧的十人和最非的十人，/mrfz欧非榜 列出明日方舟限定寻访的。
-只发 /欧非榜 时先问看哪一款（用按钮问；按钮发不出时写出两个指令）。
+只发 /欧非榜 时先问看哪一款（用按钮问；按钮发不出时写出两个指令）。指令后面写 近期，只看最近开的 UP 池
+（每款游戏的 recent_pools）；总榜和近期榜的图下面各有一个按钮，换到另一个。
 
 榜不分群（小群单独一个榜意义不大）。凡是绑定了、没有选择退出、UP 不少于 MIN_UP 个的人都会上榜，
 在任何群和私聊里都一样；每款游戏用成员的默认角色。在显示榜单的这个群里的成员，用他在本群的名字显示，
@@ -22,7 +23,7 @@ from sqlalchemy import select
 from plugins import ef_theme
 from plugins.members import lists, member_id, members_by_openid, names_here, owner_id_of
 from plugins.skland.model import Character, CharacterDefault
-from priestess import Asked, command, finish, logger, send_buttons
+from priestess import Asked, answer, command, finish, logger, send_buttons
 from priestess.app import in_background, on_start, scheduler
 from priestess.database import get_session
 from priestess.paths import data_dir
@@ -34,6 +35,9 @@ from .ranking import Game, NotReady, entries_of
 COLD_START_DELAY = 90  # 启动后多少秒做第一次计算（此时还没有保存的数字）
 CHOICE = "你要看哪个游戏的榜？"
 LEAVE, COME_BACK = "退出", "加入"
+RECENT = "近期"
+RECENT_BOARD, WHOLE_BOARD = "近期欧非榜", "总榜"
+RECENT_EMPTY = "最近的卡池刚开，还没有可统计的抽卡记录，明天再来看"
 LEFT = "已退出{}欧非榜，不会再出现在榜单上"
 BACK = "已重新加入{}欧非榜"
 NOT_LOADED = "卡池数据还在加载，请过一会儿再试"
@@ -45,15 +49,19 @@ ENDFIELD = Game(
     code="Endfield",
     command="/zmd欧非榜",
     boards=(endfield.CHARACTERS, endfield.WEAPONS),
+    recent_boards=(endfield.RECENT_CHARACTERS, endfield.RECENT_WEAPONS),
     stat=endfield.Stat,
     entry=endfield.Entry,
     count=endfield.stat_of,
     pools_key=endfield.pools_key,
+    recent_pools=endfield.recent_pools,
     snapshot=data_dir("skland_gacha_rank") / "snapshot.json",
     version=endfield.SNAPSHOT_VERSION,
     optout=data_dir("skland_gacha_rank") / "optout.json",
     look=endfield.LOOK,
     basis=endfield.BASIS,
+    recent_basis=endfield.RECENT_BASIS,
+    scope=endfield.SCOPE,
     empty="还没有可统计的终末地限定池抽卡记录",
     log="Endfield gacha leaderboard",
     role_name=str.strip,
@@ -64,15 +72,19 @@ ARKNIGHTS = Game(
     code="Arknights",
     command="/mrfz欧非榜",
     boards=(arknights.LIMITED,),
+    recent_boards=(arknights.RECENT_LIMITED,),
     stat=arknights.Stat,
     entry=arknights.Entry,
     count=arknights.stat_of,
     pools_key=arknights.pools_key,
+    recent_pools=arknights.recent_pools,
     snapshot=data_dir("skland_gacha_rank") / "arknights_snapshot.json",
     version=arknights.SNAPSHOT_VERSION,
     optout=data_dir("skland_gacha_rank") / "arknights_optout.json",
     look=arknights.LOOK,
     basis=arknights.BASIS,
+    recent_basis=arknights.RECENT_BASIS,
+    scope=arknights.SCOPE,
     empty="还没有可统计的明日方舟限定寻访抽卡记录",
     log="Arknights gacha leaderboard",
     role_name=arknights.role_name,
@@ -136,10 +148,10 @@ async def _collect(game: Game, asked: Asked) -> tuple[list, int | None]:
 
 
 async def _show(game: Game, asked: Asked) -> None:
-    image = None
+    image, recent = None, asked.text == RECENT
     try:
         entries, asker = await _collect(game, asked)
-        html = render_overview(game, entries, asker)
+        html = render_overview(game, entries, asker, recent)
         if html is not None:
             look = game.look
             image = await ef_theme.render_page(html, look.width, height=600, scale=look.scale, quality=look.quality)
@@ -148,7 +160,12 @@ async def _show(game: Game, asked: Asked) -> None:
     except Exception as e:  # 至少告诉他没成功，不能一声不响
         logger.warning(f"{game.log} failed: {type(e).__name__}")
         await finish(NOT_DRAWN)
-    await finish(image or game.empty)
+    if image is None:
+        await finish(RECENT_EMPTY if recent else game.empty)
+    await answer(image)
+    other = (WHOLE_BOARD, game.command) if recent else (RECENT_BOARD, f"{game.command} {RECENT}")
+    # 无文字兜底：图后附带的另一个榜，按钮发不出就算了
+    await send_buttons(f"**{game.name}欧非榜**", [[other]])
 
 
 async def _opt(asked: Asked, *games: Game) -> None:
@@ -162,15 +179,21 @@ async def _opt(asked: Asked, *games: Game) -> None:
     await finish((LEFT if asked.text == LEAVE else BACK).format(which))
 
 
-def games_in_words() -> str:
+def _commands(recent: bool) -> list[tuple[str, str]]:
+    """每款游戏的名字，和看它的榜的指令。"""
+    return [(game.name, f"{game.command} {RECENT}" if recent else game.command) for game in GAMES]
+
+
+def games_in_words(recent: bool = False) -> str:
     """按钮发不出时的问法。"""
-    return CHOICE + "\n" + "\n".join(f"{game.name}：{game.command}" for game in GAMES)
+    return "\n".join([CHOICE, *(f"{name}：{line}" for name, line in _commands(recent))])
 
 
 @command("欧非榜")
 async def ask_game(asked: Asked) -> None:
     await _opt(asked, *GAMES)
-    await send_buttons(CHOICE, [[(game.name, game.command) for game in GAMES]], fallback=games_in_words())
+    recent = asked.text == RECENT
+    await send_buttons(CHOICE, [_commands(recent)], fallback=games_in_words(recent))
 
 
 @command("zmd欧非榜", "ef欧非榜", "终末地欧非榜")

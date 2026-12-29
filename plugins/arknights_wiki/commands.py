@@ -5,13 +5,16 @@ from __future__ import annotations
 import re
 
 from plugins import ef_theme
+from plugins.command_words import MENTION_NOT_SEEN, glues, typed_mention
+from plugins.members import member_id
 from priestess import Asked, Message, Work, answer, command, escaped, finish, logger, on_message, send_buttons
-from priestess.buttons import rows_of
+from priestess.buttons import rows_fit, rows_of
+from priestess.database import get_session
 
 from . import lookup, members, render, services
 
 USAGE = "发 /干员 名字 查干员资料，明日方舟和终末地都能查，外号也行，比如 /干员 能天使。"
-ARK_USAGE = "发 /mrfz干员 名字 查明日方舟的干员资料，外号也行，比如 /mrfz干员 能天使。"
+ARK_USAGE = "发 /mrfz干员 名字 查明日方舟的干员资料，外号也行，比如 /mrfz干员 能天使。写分支会列出里面的干员，点名字看资料，比如 /mrfz干员 陷阱师。"
 NOT_FOUND = "没找到叫「{name}」的干员，换个名字或外号试试。"
 ARK_NOT_FOUND = "没找到叫「{name}」的明日方舟干员，换个名字或外号试试。"
 NOT_READY = "明日方舟的干员资料还没准备好，请稍后再试"
@@ -19,6 +22,8 @@ RENDER_FAILED = "资料图生成失败，请稍后再试"
 BOTH = "**{name}** 两款游戏里都有，要看哪一个？"
 MULTIPLE = "**{name}** 有 {n} 个结果，要看哪一个？"
 CANDIDATES = "**{name}** 可能是下面几位，点一个："
+BRANCH = "**{name}**（{profession}）有 {n} 位，点名字看资料"
+BRANCH_WORDS = "{name}（{profession}）有 {n} 位：{names}\n看资料发 /mrfz干员 名字"  # 按钮发不出时
 FALLBACK = "「{name}」有多个结果：{names}\n请输入更完整的名字，或在前面写明游戏：/mrfz干员 名字、/zmd干员 名字"
 ARK, EF = "明日方舟", "终末地"
 ARK_COMMAND, EF_COMMAND = "/mrfz干员 ", "/zmd干员 "
@@ -76,6 +81,13 @@ async def _menu(name: str, decision: lookup.Matches) -> None:
     await send_buttons(title, rows_of(buttons, 2), fallback=fallback, recall_text=True)
 
 
+async def _branch_menu(branch: lookup.Branch) -> None:
+    told = {"name": branch.name, "profession": branch.profession, "n": len(branch.operators)}
+    buttons = [(choice.name, ARK_COMMAND + choice.written) for choice in branch.operators]
+    words = BRANCH_WORDS.format(**told, names="、".join(choice.written for choice in branch.operators))
+    await send_buttons(BRANCH.format(**told), rows_fit(buttons), fallback=words, recall_text=True)
+
+
 async def _draw(cid: str) -> bytes:
     index = services.index()
     op = index["operators"][cid]
@@ -124,9 +136,27 @@ async def operator(asked: Asked) -> None:
     await _named(asked.text, False)
 
 
-@command("mrfz干员")
+@command("mrfz干员", rule=glues(mention=True))
 async def ark_operator(asked: Asked) -> None:
-    await _named(asked.text, True)
+    """写的是一个分支时列出里面的干员。写了职业，或者分支加上别的筛选词时，和写在 /mrfz开盒 后面一样。"""
+    if typed_mention(asked):
+        await finish(MENTION_NOT_SEEN, at_sender=True)
+    known = _query(asked.text, True, ark_only=True)
+    if len(asked.text) > lookup.MAX_NAME or known and known.exact:
+        await _named(asked.text, True)
+        return
+    # 用到时再取：不依赖插件的加载顺序
+    from plugins import arknights_roster
+
+    resolver = services.resolver()
+    if resolver and not asked.mentions and (branch := resolver.branch(asked.text)):
+        await _branch_menu(branch)
+    elif arknights_roster.by_class(asked):
+        owner = await member_id(asked.sender.id)
+        async with get_session() as session:
+            await arknights_roster.show_card(asked, owner, session)
+    else:
+        await _named(asked.text, True)
 
 
 @command("mrfz资料库更新", owners_only=True)

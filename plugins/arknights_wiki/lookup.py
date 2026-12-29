@@ -36,6 +36,13 @@ class Matches:
     candidates: bool = False
 
 
+@dataclass(frozen=True)
+class Branch:
+    name: str
+    profession: str
+    operators: tuple[Choice, ...]  # 星级高的在前，同星级名字短的在前：一排按钮能多放几个
+
+
 class Resolver:
     """同一个键可能对应多名干员，按干员去重。"""
 
@@ -65,10 +72,19 @@ class Resolver:
                 self._add(key, names[name])
             if first[name] in shared:  # 只写共用的名字时几位都算，让成员选；读音还是只认本人
                 self.keys.setdefault(self.normalize(first[name]), set()).add(names[name])
+        self.operators = [(op, names[op["name"]]) for op in index["operators"].values()]
         for key, targets in aliases.get("ambiguous", {}).items():
             for name in targets:
                 if name in names:
                     self._add(key, names[name])
+
+    def branch(self, word: str) -> Branch | None:
+        """这个名字的分支，不是分支时没有。"""
+        found = [(op, choice) for op, choice in self.operators if op.get("branch") == word]
+        if not word or not found:
+            return None
+        found.sort(key=lambda one: (-one[0]["rarity"], len(one[1].name)))
+        return Branch(word, found[0][0]["profession"], tuple(choice for _, choice in found))
 
     def _add(self, key: str, choice: Choice) -> None:
         word = self.normalize(key)

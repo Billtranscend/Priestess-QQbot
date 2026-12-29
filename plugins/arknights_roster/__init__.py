@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from dataclasses import replace
 from datetime import timedelta
@@ -338,6 +339,15 @@ async def _send_page(
         logger.warning(f"Arknights operator page failed: {type(e).__name__}")
         await finish(CARD_FAILED if request.home or request.training else operators.OPERATORS_FAILED, at_sender=own, reply_to=not own)
     await operators.box(catalog).offer(request, number, total, own)
+
+
+def by_class(asked: Asked) -> bool:
+    """指令后面写的是分支或职业（可以再加星级、页码这些），没有干员的名字。"""
+    request, read = operators.BOX.request(asked), []
+    for word in request.filters if request else ():
+        with contextlib.suppress(ValueError):  # 别的词读不懂、互相矛盾，由 show_card 说
+            read.append(read_query(gacha_table_data.operator_catalog, (word,)))
+    return any(query.branches or query.professions for query in read) and not any(query.name for query in read)
 
 
 @command(

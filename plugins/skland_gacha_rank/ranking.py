@@ -1,12 +1,14 @@
 """两款游戏共用的欧非榜部分：怎么排名、谁上榜，以及在指令之间保存的数字。
 
-排名：每个榜按欧气排（Luck），UP 少于 MIN_UP 个的人不参与排名。谁上榜、用什么名字：entries_of。
+排名：每个榜按欧气排（Luck），UP 少于 Board.least 个的人不参与排名。谁上榜、用什么名字：entries_of。
+
+近期榜只看最近开的 UP 池（每款游戏的 recent_pools），每个池从头数起：之前垫的不算，成员能和自己的抽卡记录对上。
 
 统计所有人意味着要读每一条保存的记录（成员多时有上百万行），一条指令根本吃不消。所以每个成员的
 数字会保存下来（插件数据目录里每款游戏一个文件，以及内存里），连同算出它们所依据的东西：角色、
 记录条数、最新一条记录。一条指令只向数据库要每个成员的这三项，只重算有变化的人。什么算 UP 取决于
 卡池表，而卡池表随游戏更新变化：保存的数字带着卡池表的指纹，指纹不同时所有人都重算（而且每晚
-无论如何重算一次）；卡池表没加载时什么都不算。
+无论如何重算一次）；卡池表没加载时什么都不算。近期榜算哪几个池也在指纹里，新池一开就换。
 """
 
 from __future__ import annotations
@@ -14,10 +16,10 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loguru import logger
 from sqlalchemy import exists, func, select
@@ -30,7 +32,7 @@ from priestess.database import get_session
 if TYPE_CHECKING:
     from .pictures import Look
 
-MIN_UP = 4  # UP 少于这个数，样本太小，不参与排名（设成 2 时会让一对特别欧或特别非的人登顶）
+MIN_UP = 4  # 总榜：UP 少于这个数，样本太小，不参与排名（设成 2 时会让一对特别欧或特别非的人登顶）
 NAMELESS = "未命名"  # 不知道名字的游戏角色
 REFRESH_AFTER = 600  # 保存的数字用多少秒后，再去核对一次保存的记录
 LATE_ROWS = 20_000  # 先领了编号的事务可能后提交：找新记录时往回多看这么多行
@@ -38,6 +40,26 @@ CHUNK = 4  # 一次读取并计算记录的成员数；中间机器人可以回�
 
 Signature = tuple[int, int, int]  # 成员的数字是依据什么算的：默认角色、记录条数、最新一条记录
 Kept = dict[int, tuple[Signature, Any]]  # 成员（机器人自己的用户 id）-> 数字所依据的东西，以及数字
+
+
+class RecentPool(NamedTuple):
+    """近期榜算的一个卡池。"""
+
+    id: str
+    label: str  # 图上写的：卡池名和 UP
+    since: int  # 从这一秒起的抽才算：同一个编号可能再开一期
+
+
+Recent = dict[str, list[RecentPool]]  # Board.pool -> 近期榜算的卡池，最新的在前
+
+
+def average_of(pools: Iterable[list[bool]]) -> tuple[float, int]:
+    """（平均多少抽出一个 UP，UP 几个）。pools：每个池里按先后的付费抽，是不是 UP；各池最后一个 UP 之后的抽不算。"""
+    spent = ups = 0
+    for pulls in pools:
+        if hits := [n for n, up in enumerate(pulls, 1) if up]:
+            spent, ups = spent + hits[-1], ups + len(hits)
+    return (spent / ups if ups else 0.0), ups
 
 
 @dataclass
@@ -56,10 +78,12 @@ class Board:
     measure: str
     avg: Callable[[Any], float]
     count: Callable[[Any], int]
+    least: int = MIN_UP  # UP 不少于这么多个才参与排名
+    unranked: str = ""  # 有记录、没上榜的人看到的原因
 
     def luck(self, entries: list) -> Luck:
-        """欧气的两个基准，取自上榜（UP 不少于 MIN_UP）的所有人。"""
-        eligible = [e for e in entries if self.count(e) >= MIN_UP]
+        """欧气的两个基准，取自上榜的所有人。"""
+        eligible = [e for e in entries if self.count(e) >= self.least]
         ups = sum(self.count(e) for e in eligible)
         if not ups:
             return Luck(0.0, 1.0)
@@ -68,9 +92,9 @@ class Board:
         return Luck(mean, spread or 1.0)
 
     def ranked(self, entries: list) -> list:
-        """最欧的在前，按欧气排（Luck）；UP 少于 MIN_UP 的不参与排名。"""
+        """最欧的在前，按欧气排（Luck）；UP 少于 least 的不参与排名。"""
         luck = self.luck(entries)
-        return sorted((e for e in entries if self.count(e) >= MIN_UP), key=lambda e: (-luck.of(self.avg(e), self.count(e)), -self.count(e)))
+        return sorted((e for e in entries if self.count(e) >= self.least), key=lambda e: (-luck.of(self.avg(e), self.count(e)), -self.count(e)))
 
 
 @dataclass(frozen=True)
@@ -149,20 +173,25 @@ class Game:
     code: str  # 图上的英文名
     command: str  # 也用来退出和加入
     boards: tuple[Board, ...]  # 第一个是主榜：上面一个人都没有时不出图
+    recent_boards: tuple[Board, ...]  # 近期榜，同上
     stat: type  # 一个成员的数字
     entry: type  # 数字加上显示用的部分（Shown）
-    count: Callable[[list[Pull]], Any]  # 一个成员保存的记录 -> 他的数字
+    count: Callable[[list[Pull], Recent], Any]  # 一个成员保存的记录，和近期榜算的卡池 -> 他的数字
     pools_key: Callable[[], str]  # 卡池表所认定的 UP 的指纹；还没加载时为空
+    recent_pools: Callable[[], Recent]  # 现在近期榜算哪几个池
     snapshot: Path
     version: int  # 计算方法或 Stat 的字段变了就加一，这样之前保存的数字都不会再用
     optout: Path  # 退出了这款游戏欧非榜的成员
     look: Look
     basis: str  # 图的页脚第一段：数据从哪来、怎么算
+    recent_basis: str  # 近期榜的
+    scope: str  # 近期榜的副标题：算的是哪些抽
     empty: str  # 主榜上还没有人时说的话
     log: str  # 日志里的名字
     role_name: Callable[[str], str]  # 游戏角色名在榜上显示的样子
     kept_pools: str = field(default="", init=False)  # 数字计算时所依据的卡池表指纹
     kept: Kept = field(default_factory=dict, init=False)
+    recent: Recent = field(default_factory=dict, init=False)  # 保存的数字里，近期榜算的是哪几个池；核对过一次才有
     checked_at: float | None = field(default=None, init=False)  # 上次拿保存的数字核对记录时的 time.monotonic()
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
 
@@ -182,6 +211,8 @@ class Game:
         pools = self.pools_key()
         if not pools:
             raise NotReady
+        recent = self.recent_pools()
+        pools = " ".join([pools, *(f"{pool.id}@{pool.since}" for chosen in recent.values() for pool in chosen)])
         everyone = everyone or pools != self.kept_pools
         async with get_session() as session:
             roles = dict((await session.execute(
@@ -196,7 +227,7 @@ class Game:
         gone = [owner for owner in self.kept if owner not in roles]
         for owner in gone:
             del self.kept[owner]
-        started = time.monotonic()
+        started, self.checked_at = time.monotonic(), None  # 数到一半出错的话，下一条指令得重新核对
         for at in range(0, len(todo), CHUNK):
             chunk = todo[at : at + CHUNK]
             query = self._of_default_roles(CharacterDefault.owner_id, GachaRecord.id, *PULL_COLUMNS)
@@ -208,9 +239,9 @@ class Game:
                 pulls.setdefault(owner, []).append(Pull(*pull))
                 newest[owner] = max(number, newest.get(owner, 0))
             for owner, theirs in pulls.items():
-                self.kept[owner] = ((roles[owner], len(theirs), newest[owner]), self.count(theirs))
+                self.kept[owner] = ((roles[owner], len(theirs), newest[owner]), self.count(theirs, recent))
             await asyncio.sleep(0)  # 长时间的计算不能让机器人没法回应
-        self.checked_at = time.monotonic()
+        self.checked_at, self.recent = time.monotonic(), recent
         if todo or gone or pools != self.kept_pools:
             save_snapshot(self.kept, pools, self.snapshot, self.version)
         self.kept_pools = pools

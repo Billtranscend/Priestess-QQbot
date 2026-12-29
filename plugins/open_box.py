@@ -113,6 +113,7 @@ class Box:
     log_name: str
     per_row: int = PER_ROW
     pages_in_words: bool = False  # 按钮发不出时，把翻页的指令写成文字补一条
+    hint: str = ""  # 按钮上面多写的一行：按钮里没有的筛选词
 
     def request(self, asked: Asked) -> CardRequest | None:
         """@ 了几个人时看第一个，只有没有 @ 时才解析按钮编号；编号无效返回 None。"""
@@ -144,6 +145,8 @@ class Box:
             command = " ".join((self.command, *request.words))
             rows = page_row(number, total, lambda i: f"{command} {PAGE_LABEL.format(i)}{suffix}")
             title += PAGE_POSITION.format(number, total)
+        if self.hint:
+            title += f"\n{self.hint}"
         rows += rows_of([
             (word, f"{self.command} {word}{suffix}") for word in self.filters
             if word not in request.words and not (word == TRAINING and request.training)

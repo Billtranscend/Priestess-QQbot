@@ -9,7 +9,7 @@ from html import escape
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from .ranking import MIN_UP, Board, Luck, luck_text
+from .ranking import Board, Luck, luck_text
 
 if TYPE_CHECKING:
     from .ranking import Game
@@ -70,7 +70,7 @@ def _mine(board: Board, ranked: list, entries: list, requester: int | None) -> s
     label = f"你的{board.pool}排名："
     pos = next((i for i, e in enumerate(ranked, 1) if e.owner == requester), None)
     if pos is None:
-        return f"<div>{label}<em>UP 不足 {MIN_UP} {board.measure}，暂未上榜</em></div>"
+        return f"<div>{label}<em>{board.unranked}</em></div>"
     me = ranked[pos - 1]
     luck = board.luck(ranked)
     mine = luck.of(board.avg(me), board.count(me))
@@ -132,10 +132,16 @@ def _how(look: Look, boards: list[tuple[Board, Luck]]) -> str:
 <div class="nums">{numbers}</div></div>"""
 
 
-def render_overview(game: Game, entries: list, requester: int | None) -> str | None:
-    """这款游戏的每个榜，各列前十和后十；主榜上一个能排名的人都没有时为 None。"""
-    boards = [(b, ranked) for b in game.boards if (ranked := b.ranked(entries))]
-    if not boards or boards[0][0] is not game.boards[0]:
+def _scope(game: Game) -> str:
+    """近期榜算的是哪几个池。"""
+    return "".join(f"<div>{pool}：{' 和 '.join(f'<em>{escape(each.label)}</em>' for each in chosen)}</div>" for pool, chosen in game.recent.items() if chosen)
+
+
+def render_overview(game: Game, entries: list, requester: int | None, recent: bool = False) -> str | None:
+    """这款游戏的每个榜（recent：近期榜），各列前十和后十；主榜上一个能排名的人都没有时为 None。"""
+    listed = game.recent_boards if recent else game.boards
+    boards = [(b, ranked) for b in listed if (ranked := b.ranked(entries))]
+    if not boards or boards[0][0] is not listed[0]:
         return None
     look = game.look
     tiles = "".join(
@@ -145,17 +151,19 @@ def render_overview(game: Game, entries: list, requester: int | None) -> str | N
     if len(boards) == 1:
         tiles += f"<div>有抽卡记录<b>{len(entries)}</b></div>"
     mine = "".join(_mine(b, ranked, entries, requester) for b, ranked in boards)
-    subtitle = f"所有绑定用户一起排名，不分群；按欧气排：平均多少抽出一个\u00a0UP，同时看出过多少个\u00a0UP；每个榜只列前\u00a0{TOP}\u00a0名和后\u00a0{TOP}\u00a0名"
+    scope = f"{game.scope}；" if recent else ""
+    subtitle = f"{scope}所有绑定用户一起排名，不分群；按欧气排：平均多少抽出一个\u00a0UP，同时看出过多少个\u00a0UP；每个榜只列前\u00a0{TOP}\u00a0名和后\u00a0{TOP}\u00a0名"
     today = f"{datetime.now(ZoneInfo('Asia/Shanghai')):%y-%m-%d}"
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{look.css}</style></head><body class="{look.body}">'
-        + look.head(f"{game.code} · Headhunting Luck Board", f"{game.name} · <em>欧非榜</em>", subtitle, today)
+        + look.head(f"{game.code} · Headhunting Luck Board", f"{game.name} · <em>{'近期' if recent else ''}欧非榜</em>", subtitle, today)
+        + (f'<div class="scope">{_scope(game)}</div>' if recent else "")
         + f'<div class="summary">{tiles}</div>'
         + (f'<div class="mine">{mine}</div>' if mine else "")
         + "".join(_tables(look, b, ranked, requester) for b, ranked in boards)
         + _how(look, [(b, b.luck(ranked)) for b, ranked in boards])
         + look.foot(
-            f"{game.basis}<br>"
+            f"{game.recent_basis if recent else game.basis}<br>"
             "榜单不分群：本群成员显示群名片并标有「本群」，其他人显示游戏内的角色名<br>"
             f"不想上榜可发送 {game.command} 退出，重新加入发送 {game.command} 加入"
         )

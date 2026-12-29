@@ -19,6 +19,7 @@ QUALITY = 55
 BOX = Box(
     code="arknights_operators", command="/mrfz开盒", log_name="Arknights operator",
     filters=(*PROFESSION_NAMES.values(), "6星", UNOWNED, TRAINING),  # 图鉴读进来以后用 box 的
+    hint="想看某个分支，把它写在指令后面，比如 /mrfz开盒 陷阱师",
 )
 OPERATORS_FAILED = "干员列表生成失败，请稍后再试"
 KICKER = "Rhodes Island · Operator Records"

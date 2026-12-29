@@ -1,4 +1,4 @@
-"""明日方舟欧非榜：只有限定寻访一个榜，明日方舟的图样式（ark_theme，和 /卫戍榜 一样）。
+"""明日方舟欧非榜：只有限定寻访一个榜，近期榜是最近开的那一期限定寻访，明日方舟的图样式（ark_theme，和 /卫戍榜 一样）。
 
 计入哪些卡池：只算说明里写明是限定寻访的卡池，UP 名单取自卡池详情。
 其余卡池都不算：标准寻访（存下来的记录太少，凑够 4 个 UP 的没几个人）、中坚寻访、联动寻访、联合行动、常驻、
@@ -20,23 +20,29 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 
 from plugins import ark_theme
 from plugins.ark_tables import LIMITED as LIMITED_GROUP, gacha_table_data
 from plugins.skland.services.gacha import ARK_SIX, Pull, ark_ups
 
 from .pictures import Look
-from .ranking import MIN_UP, Board, Shown
+from .ranking import MIN_UP, Board, Recent, RecentPool, Shown, average_of
 
 WIDTH = 860
 SCALE, QUALITY = 1.5, 80  # 和 /卫戍榜 一样：深色底上的小字，1.25x q65 发虚
-SNAPSHOT_VERSION = 3  # 计算方法或 Stat 的字段变了就加一，这样之前保存的数字都不会再用
+SNAPSHOT_VERSION = 4  # 计算方法或 Stat 的字段变了就加一，这样之前保存的数字都不会再用
 BASIS = (
     f"数据来自已保存的抽卡记录（00:05–00:40 自动更新，不常玩的人隔几天）；平均抽数 = 抽数 ÷ UP 数，没出 UP 就结束的卡池抽数照算，"
     f"最后一个 UP 之后的当前垫抽不算；至少出过 {MIN_UP} 个 UP 才参与排名<br>"
     "大多数人的记录是官方接口给的最近几个月，加上绑定后我保存的；导入过小黑盒的人才有更早的记录"
 )
+RECENT_BASIS = (
+    "数据来自已保存的抽卡记录（00:05–00:40 自动更新，不常玩的人隔几天）；平均抽数 = 抽数 ÷ UP 数，最后一个 UP 之后的抽不算；"
+    "在这一期里出过 UP 就参与排名"
+)
+SCOPE = "只算最近一期限定寻访里的抽数"
 
 
 @dataclass
@@ -45,6 +51,8 @@ class Stat:
 
     limited_avg: float
     limited_up: int
+    recent_avg: float = 0.0
+    recent_up: int = 0
 
 
 @dataclass
@@ -58,7 +66,9 @@ LIMITED = Board(
     measure="个",
     avg=lambda e: e.limited_avg,
     count=lambda e: e.limited_up,
+    unranked=f"UP 不足 {MIN_UP} 个，暂未上榜",
 )
+RECENT_LIMITED = replace(LIMITED, avg=lambda e: e.recent_avg, count=lambda e: e.recent_up, least=1, unranked="最近一期里没有出 UP，暂未上榜")
 
 
 def role_name(nickname: str) -> str:
@@ -90,15 +100,28 @@ def pools_key() -> str:
     return hashlib.sha256(json.dumps(said).encode()).hexdigest()[:16]
 
 
+def recent_pools() -> Recent:
+    """最近开的那一期：限定寻访三个月左右才有一期，再往前的算不上近期。"""
+    pools, now = counted(), time.time()
+    opened = [pool for pool in gacha_table_data.rules.pools if pool.gachaPoolId in pools and pool.openTime <= now]
+    newest = max(opened, key=lambda pool: pool.openTime, default=None)
+    if newest is None:
+        return {}
+    known = gacha_table_data.operator_catalog.by_id
+    names = "、".join(known[char_id].name for char_id in pools[newest.gachaPoolId] if char_id in known)
+    return {LIMITED.pool: [RecentPool(newest.gachaPoolId, newest.gachaPoolName + (f"（{names}）" if names else ""), newest.openTime)]}
+
+
 # ---------------------------------------------------------------- 一个成员的数字
 
 
-def stat_of(pulls: list[Pull]) -> Stat:
-    """最后一个 UP 是所有限定寻访里的第几抽，除以 UP 个数，就是平均；没有 UP 时为 0。"""
+def stat_of(pulls: list[Pull], recent: Recent) -> Stat:
+    """所有限定寻访连着数，算到最后一个 UP 为止；近期榜只数选中的那一期。没有 UP 时平均是 0。"""
     pools = counted()
     limited = sorted(pull for pull in pulls if pull.pool_id in pools and not pull.is_free)
-    ups = [n for n, pull in enumerate(limited, 1) if pull.rarity == ARK_SIX and pull.item_id in pools[pull.pool_id]]
-    return Stat(ups[-1] / len(ups) if ups else 0.0, len(ups))
+    up = [pull.rarity == ARK_SIX and pull.item_id in pools[pull.pool_id] for pull in limited]
+    chosen = {pool.id for pool in recent.get(LIMITED.pool, [])}
+    return Stat(*average_of([up]), *average_of([[hit for pull, hit in zip(limited, up) if pull.pool_id in chosen]]))
 
 
 # ---------------------------------------------------------------- 图的样式：/卫戍榜 的部件，同样的排版
@@ -120,6 +143,8 @@ body { width: %dpx; padding: 20px; }
 .mine div { text-wrap: balance; }
 .mine span { white-space: nowrap; }
 .ak-head .code { font-size: 15px; }
+.scope { margin-top: 12px; padding: 9px 14px; background: var(--ak-panel-2); border: 1px solid var(--ak-line); font-size: 17px; line-height: 27px; color: var(--ak-sub); }
+.scope em { font-style: normal; font-weight: 700; color: #fff; }
 .summary { display: flex; gap: 10px; margin-top: 16px; }
 .summary div { flex: 1; position: relative; background: var(--ak-panel); border: 1px solid var(--ak-line); padding: 9px 12px 10px;
   font-size: 17px; white-space: nowrap; font-weight: 700; color: var(--ak-sub); }
