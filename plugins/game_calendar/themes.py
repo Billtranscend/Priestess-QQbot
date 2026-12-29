@@ -17,7 +17,7 @@ from plugins import ark_theme, ef_theme
 
 ENDFIELD_TAGS = {"赛季": "d", "区域": "d", "丰碑": "d", "更新": "y"}
 
-CAPTIONS = {"正在开放": "OPEN NOW", "即将开启": "UPCOMING", "卡池": "HEADHUNTING", "同时进行中": "IN PROGRESS", "下个版本": "NEXT VERSION"}  # 分区卡片的英文小标题
+CAPTIONS = {"正在开放": "OPEN NOW", "即将开启": "UPCOMING", "卡池": "HEADHUNTING", "同时进行中": "IN PROGRESS", "下个版本": "NEXT VERSION", "接下来": "COMING NEXT"}  # 分区卡片的英文小标题
 
 
 # 两款游戏共用活动行和通知的结构，横幅和文字各占一栏，长标题换行也不会压到图上。

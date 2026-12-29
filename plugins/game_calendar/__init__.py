@@ -11,6 +11,7 @@
 所有时间均为 Asia/Shanghai。夜间开放的活动等免打扰时段结束后再通知。
 
 两款游戏都读游戏内的官方公告，再加上解包的游戏数据：终末地用图鉴索引里的日历，明日方舟用 arknights.py 读的数据表。
+明日方舟最下面列出「制作组通讯」里写着、还没有日子的活动（services/ark_ahead.py），正式的公告出来就移走。
 终末地还会在最下面列出下个版本开什么：来自官方的新版本导览页（services/guide.py），那一版的解包到了就撤下。
 每个游戏的图片都仿照该游戏自己的风格（themes.py），每一行活动都显示该活动自己的横幅
 （终末地：来自 AKEData 的游戏页签图；明日方舟：官方公告里的），
@@ -46,9 +47,10 @@ from priestess.commands import COMMAND_ORDER
 from priestess.paths import data_dir
 
 from . import arknights, themes
+from .schemas.arknights import Ahead
 from .schemas.arknights import Snapshot as ArkSnapshot
 from .schemas.endfield import Coming
-from .services import ark_merge, ark_sources, guide, merge, sources
+from .services import ark_ahead, ark_merge, ark_sources, guide, merge, sources
 
 CN = timezone(timedelta(hours=8))  # 北京时间
 WIDTH = 860
@@ -62,6 +64,7 @@ NOT_READY = "活动数据还没有同步好，请稍后再试"
 NOT_DRAWN = "活动日历生成失败，请稍后再试"
 IN_PROGRESS = "进行中"
 COMING = "下个版本"
+AHEAD, AHEAD_NOTE = "接下来", "来自官方的制作组通讯 · 具体哪天以公告为准"
 COMING_NOTE = "{version}{title} · {day:%m/%d} 更新后开启"
 AT_UPDATE, THROUGH_VERSION, PERMANENT = "更新后开启", "至版本结束", "常驻开放"
 THROUGH = "至 {end:%m/%d %H:%M}"
@@ -74,6 +77,7 @@ RENDER = "#render"  # 武器自身图片的 art 键
 POOL_ART_FILE = data_dir("game_calendar") / "endfield_pools.json"  # 卡池 id -> 官方卡池页返回的横幅 URL
 POOL_ART_AGE, NO_ART_AGE = 6 * 3600, 3600  # 卡池页的一次结果保留多久；没有图的短一些：卡池可能刚开放，页面才认识它
 ART_DIR = data_dir("game_calendar") / "img"  # 已下载的活动和卡池横幅
+AHEAD_ART = ART_DIR / "ahead"  # 制作组通讯的横幅，用不到了的每半小时清一次
 COMING_ART = ART_DIR / "coming"  # 下个版本的横幅，那一版的解包到了就整个删掉
 ART_ATTEMPTS = 3
 ART_SECONDS = 60  # 一次横幅请求从头到尾的上限：对方一点一点地发时 httpx 不算超时，出图和开放通知会一直等下去
@@ -231,7 +235,10 @@ def _arknights() -> dict:
             pool_rows.append({"key": p["id"], "name": name, "kind": kind, "up": up, "note": note,
                               "start": moment(p["start"]), "end": moment(p["end"]), "art": ""})
     data = {"activities": _unique(rows), "pools": pool_rows, "source": ARKNIGHTS_SOURCE}
-    return ark_merge.merge(data, sources.load(ARKNIGHTS_NOTICES_FILE, ArkSnapshot, ark_sources.WHO))
+    snapshot = sources.load(ARKNIGHTS_NOTICES_FILE, ArkSnapshot, ark_sources.WHO)
+    merged = ark_merge.merge(data, snapshot)
+    merged["ahead"] = ark_ahead.undated(snapshot.ahead, ((a["name"], a["kind"], a["start"].date()) for a in merged["activities"]), datetime.now(CN).date())
+    return merged
 
 
 @dataclass(frozen=True)
@@ -389,6 +396,16 @@ def _coming_rows(theme, rows: list[Coming], art: dict[str, str]) -> str:
     return lines
 
 
+def _ahead_rows(theme, rows: list[Ahead], art: dict[str, str]) -> str:
+    """制作组通讯里写着、只说到哪一旬的。"""
+    lines = ""
+    for row in rows:
+        src, note = art.get(row.banner, ""), f"<small>{escape(row.note)}</small>" if row.note else ""
+        lines += (f'<div class="row{" pic" if src else ""}"><div class="nm">{theme.tag(row.kind)}<b>{escape(row.name)}</b>{note}</div>{_art_box(src)}'
+                  f'<div class="dl"><b>{row.when}</b></div></div>')
+    return lines
+
+
 # ── 页面 ────────────────────────────────────────────────────────────────
 
 def _page(game: Game, source: str, head: str, body: str) -> str:
@@ -419,6 +436,8 @@ def calendar_html(game: Game, now: datetime, art: dict[str, str] | None = None) 
     body += theme.card("即将开启", coming, window)
     if pool_rows:
         body += theme.card("卡池", _pool_rows(theme, pool_rows, now, art), "寻访")
+    if ahead := data.get("ahead"):
+        body += theme.card(AHEAD, _ahead_rows(theme, ahead, art), AHEAD_NOTE)
     if coming_up := data.get("coming"):
         title = f"「{coming_up.title}」" if coming_up.title else ""
         note = COMING_NOTE.format(version=".".join(map(str, coming_up.version)), title=escape(title), day=coming_up.opens)
@@ -473,12 +492,24 @@ async def _sprite(url: str) -> str:
     return ""
 
 
+def _stored(url: str, folder: Path) -> Path:
+    suffix = ".png" if url.lower().split("?")[0].endswith(".png") else ".jpg"
+    return folder / (hashlib.sha1(url.encode()).hexdigest()[:20] + suffix)
+
+
+def _keep_only(folder: Path, urls: list[str]) -> None:
+    """只留这几张横幅，别的删掉。"""
+    kept = {_stored(url, folder) for url in urls}
+    for path in folder.glob("*"):
+        if path not in kept:
+            path.unlink(missing_ok=True)
+
+
 async def _banner(url: str, folder: Path = ART_DIR) -> str:
     """横幅的 file:// URI，第一次用时下载；拿不到时为 ""（那一行就不显示横幅）。"""
     if url.startswith(wiki_data.IMAGE_BASE):
         return await _sprite(url)
-    suffix = ".png" if url.lower().split("?")[0].endswith(".png") else ".jpg"
-    path = folder / (hashlib.sha1(url.encode()).hexdigest()[:20] + suffix)
+    path = _stored(url, folder)
     if not path.exists() or not path.stat().st_size:
         for _ in range(ART_ATTEMPTS):  # 每次都新建连接：图鉴站有一个 CDN 节点有时不响应
             try:
@@ -594,6 +625,8 @@ async def calendar_picture(game: Game, now: datetime) -> bytes:
     until = merge.horizon(data, now, UPCOMING_DAYS)
     art = await _banners(open_now(data["activities"], now) + upcoming(data["activities"], now, until=until))
     art.update(await _pool_banners(game, current_pools(data["pools"], now, until)))
+    if banners := [row.banner for row in data.get("ahead", []) if row.banner]:
+        art.update(zip(banners, await asyncio.gather(*(_banner(url, AHEAD_ART) for url in banners))))
     if coming_up := data.get("coming"):
         art.update(await _coming_banners(coming_up.rows))
     return await _picture(calendar_html(game, now, art))
@@ -728,6 +761,7 @@ async def _check() -> None:
 
 @scheduler.scheduled_job("interval", minutes=ARKNIGHTS_REFRESH_MINUTES, id="game_calendar_arknights")
 async def _refresh_arknights() -> None:
+    _keep_only(AHEAD_ART, [row.banner for row in sources.load(ARKNIGHTS_NOTICES_FILE, ArkSnapshot, ark_sources.WHO).ahead])
     try:
         outcome = await arknights.refresh(ARKNIGHTS_FILE, renew_data)
     except Exception as e:

@@ -12,13 +12,14 @@ from loguru import logger
 
 from ..api import arknights as api
 from ..arknights import GARRISON_ISSUE, plain
-from ..schemas.arknights import Event, Notice, Snapshot
-from . import ark_merge, ark_official
+from ..schemas.arknights import Ahead, Event, Notice, Snapshot
+from . import ark_ahead, ark_merge, ark_official
 from .sources import SOURCE_LIMIT, _save, _tell, again, load, settle
 
 PROBLEM = "明日方舟数据需要核对：{}"
 MISSED = "公告有日期却没读出日程（{}）"
 UNLISTED = "游戏表有日程，公告里没读到（{}）"
+OPEN_ENDED = timedelta(days=21)  # 没写哪天结束的新玩法，开放后这么久公告才算过去：撤下得早，它会跑回「接下来」
 GAP = 1.0  # 秒：正文一篇一篇地取，中间歇一下
 FAILED = "明日方舟日历：官方公告 已连续 24 小时刷新失败，我会继续使用已有数据。"
 WHO = "Arknights calendar"
@@ -40,7 +41,17 @@ async def _catch_up(client: httpx.AsyncClient, known: dict[str, Notice], listed:
 
 
 def _going_on(event: Event, now: datetime) -> bool:
-    return now < (event.shop_end or event.end or event.start)
+    return now < (event.shop_end or event.end or event.start + OPEN_ENDED)
+
+
+def _letter(notice: Notice, missed: set[str]) -> list[Ahead]:
+    """制作组通讯读不懂时只少这一份预告，别的公告照样读。"""
+    try:
+        return ark_ahead.read(notice, missed)
+    except ValueError as e:
+        logger.warning(f"{WHO} newsletter: {type(e).__name__}")
+        missed.add(notice.title)
+        return []
 
 
 def _read_all(snapshot: Snapshot, listed: Collection[str], now: datetime) -> dict[str, str]:
@@ -50,9 +61,11 @@ def _read_all(snapshot: Snapshot, listed: Collection[str], now: datetime) -> dic
     """
     found: dict[tuple[bool, str, object], Event] = {}
     problems = {}
+    ahead, letters = [], {ark_ahead.number(notice) for notice in snapshot.notices.values()}
     for notice in sorted(snapshot.notices.values(), key=lambda one: one.updated):  # 同一件事写在两篇里：后改的为准
         missed: set[str] = set()
         events = ark_official.read(notice, missed)
+        ahead = ark_ahead.join(ahead, _letter(notice, missed), {ark_ahead.number(notice)}, now.date())
         if notice.cid in listed:
             for name in missed:
                 problems[f"{notice.day.year}/{plain(name) or name}"] = MISSED.format(name)
@@ -63,6 +76,7 @@ def _read_all(snapshot: Snapshot, listed: Collection[str], now: datetime) -> dic
                 continue
         found.update({(event.pool, plain(event.name), event.start.date()): event for event in events})
     snapshot.events = [*found.values()]
+    snapshot.ahead = ark_ahead.join(snapshot.ahead, ahead, letters, now.date())  # 通讯只在列表里挂几天，撤下以后还留着
     # 常驻的标准寻访、中坚寻访没有写成文字的公告，只有一张图，点开去的就是那个卡池
     snapshot.banners = {one.pool: one.banner for one in snapshot.notices.values() if one.pool and one.banner}
     return problems

@@ -15,7 +15,7 @@ ESSENCE_NOTE = "挑战一次消耗 {stamina} 理智。"
 ESSENCE_KICKER = "Arknights: Endfield · Essence"
 ESSENCE_LABELS = ("基础属性", "附加属性", "技能属性")  # 照武器技能的先后；叫法见 facts.WORDS
 ESSENCE_TERMS = "基质词条"
-ESSENCE_POINTS = "三条都能刷到的重度能量淤积点（{count} 个）"
+ESSENCE_POINTS = "该武器基质可在以下淤积点刷取（{count} 个）"
 ESSENCE_OTHER = "其他"
 ESSENCE_MULTI = "武器基质对照"
 ESSENCE_LOCATION = "重度能量淤积点"
@@ -705,7 +705,7 @@ def operator_html(
 
 SOON_WEAPONS, SOON_OWN = "可用武器和基质", "要专门攒的材料"
 SOON_OWN_NOTE = "练满要的数量，每位干员都要的没列"
-SOON_POINTS = "三条都能刷到：{}"
+SOON_POINTS = "该武器基质可在以下淤积点刷取：{}"
 SOON_NO_POINT, SOON_NO_TERM = "三条都有的地方现在还没有", "词条还没公布全，暂时算不出去哪刷"
 SOON_UNKNOWN = "待公布"
 PLAIN = "#8d8d8d"  # 两星和一星
@@ -723,7 +723,7 @@ def _coming_weapon(weapon: dict, icons: dict[str, str], terms: dict) -> str:
     return (
         f'<div class="arm" style="--c:{ef_theme.RARITY_COLOR.get(weapon["rarity"], PLAIN)}">{_icon(icons.get(weapon["icon"], ""))}'
         f'<div><b>{escape(weapon["name"])}{tags}</b><div class="ln">{where}</div>'
-        + (f'<div class="ln">突破要专门攒：{needs}</div>' if needs else "") + "</div></div>"
+        + (f'<div class="ln">突破需求：{needs}</div>' if needs else "") + "</div></div>"
     )
 
 
