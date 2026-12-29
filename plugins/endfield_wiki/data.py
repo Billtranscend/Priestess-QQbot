@@ -37,7 +37,7 @@ from pydantic import BaseModel, Field
 
 from plugins.shared import write_json
 
-from . import facts
+from . import facts, upcoming
 from .costs import build_costs
 
 DATA_BASE = "https://data.akedata.wiki"
@@ -57,10 +57,10 @@ LOOK_TABLES = ("CharTypeTable", "CharProfessionTable", "SpaceshipRoomTypeTable",
 QUOTA_TABLES = ("CharGachaConst",)  # 角色池抽到各星级送多少武库配额
 ORDER_TABLES = ("HighDifficultyGameTable", "HighDifficultyBossGameTable")  # 影拓丰碑各关在游戏里的先后
 KIND_TABLES = ("DisplayEnemyTypeTable",)  # 敌人的分类叫什么
-# 缺了这些表只影响基质查询、养成统计里的折合理智、名字颜色和上限、武库配额、丰碑各关的先后、敌人的分类、活动的标签和理智恢复速度，
+# 缺了这些表只影响基质查询、养成统计里的折合理智、名字颜色和上限、武库配额、丰碑各关的先后、敌人的分类、下个版本的干员和武器、活动的标签和理智恢复速度，
 # 别的照样能收录，由建索引时统一告警
 OPTIONAL_TABLES = (*ESSENCE_TABLES, *COST_TABLES, *LOOK_TABLES, *QUOTA_TABLES, *ORDER_TABLES, *KIND_TABLES,
-                   "ActivityTagTable", "DungeonConst")
+                   *upcoming.TABLES, "ActivityTagTable", "DungeonConst")
 TABLES = (
     "I18nTextTable_CN",
     "RichTextStyleTable",
@@ -101,7 +101,7 @@ TABLES = (
     "GachaWeaponPoolContentTable",
     "RewardTable",
 )
-INDEX_SCHEMA = 39  # 索引结构变化时加一以强制重建（39：头目敌人，敌人加成里属性的叫法，武器自己的被动，角色池在游戏邮件里的横幅；38：理智恢复速度，活动自己的标签，卡池的规则 rule 和 UP 的编号 up_ids，收录启程寻访、基础寻访和没见过的种类，上限、叫法、词条的写法、属性的颜色和图标都照游戏的表，折合理智记下没计价的材料和没算进来的本，日历的版本起止 versions、认不出的阶段、缺的加成文件、敌人的分类和挑战的名字；37：技能图标的底色 colour；36：游戏文字换成配深色页面的颜色；35：基质蚀刻折合的理智；34：养成折合的理智；33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
+INDEX_SCHEMA = 40  # 索引结构变化时加一以强制重建（40：游戏提前放出来的下个版本的干员和武器；39：头目敌人，敌人加成里属性的叫法，武器自己的被动，角色池在游戏邮件里的横幅；38：理智恢复速度，活动自己的标签，卡池的规则 rule 和 UP 的编号 up_ids，收录启程寻访、基础寻访和没见过的种类，上限、叫法、词条的写法、属性的颜色和图标都照游戏的表，折合理智记下没计价的材料和没算进来的本，日历的版本起止 versions、认不出的阶段、缺的加成文件、敌人的分类和挑战的名字；37：技能图标的底色 colour；36：游戏文字换成配深色页面的颜色；35：基质蚀刻折合的理智；34：养成折合的理智；33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
 ENDMIN = "chr_9000_endmin"  # 管理员的公用条目，游戏现在的文字和数值在这里
 ENDMIN_BY_GENDER = ("chr_0002_endminm", "chr_0003_endminf")
 EXTRA_GOAL_FILES = ("GameplayConfig/SubGameInstanceDataTable.json", "GameplayConfig/ScriptTaskExtraInfoTable.json")
@@ -745,7 +745,7 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
         weapons[wid] = {
             "id": wid,
             "name": name,
-            "eng": text(basic.get("engName")) or basic.get("engName", ""),
+            "eng": text(basic.get("engName")),
             "rarity": basic.get("rarity", 0),
             "type": maps["weapon_id_map"].get(str(basic.get("weaponType")), ""),
             "max_atk": max_atk,
@@ -756,6 +756,11 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
             "skills": skill_rows,
         }
 
+    essence = build_essence(load, text, weapons=weapons)
+    soon = _upcoming(look, text, maps, operators, weapons, essence.get("terms", {}))
+    for ready, part in ((operators, "operators"), (weapons, "weapons")):
+        for one in soon.get(part, {}).keys() & ready.keys():
+            del ready[one]
     index = {
         "schema": INDEX_SCHEMA,
         "ap_seconds": _ap_seconds(look("DungeonConst")),
@@ -778,7 +783,8 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
         "enemy_kinds": enemy_kinds(look, text),
         "calendar": build_calendar(load, text),
         "gacha_pools": build_gacha_pools(look, text),
-        "essence": build_essence(load, text, weapons=weapons),
+        "essence": essence,
+        "upcoming": soon,
         "training_costs": training_costs(load, text),
         "version": version.get("id", ""),
         "operators": operators,
@@ -790,6 +796,15 @@ def build_index(table_dir: Path, version: dict, out_file: Path) -> dict[str, int
     foes = [foe for s in stages for foe in s["enemies"]]
     # "foes_plain" 应该接近零：突然变大说明刷怪文件和关卡对不上了。
     return {"operators": len(operators), "weapons": len(weapons), "foes": len(foes), "foes_plain": sum(1 for f in foes if f.get("plain"))}
+
+
+def _upcoming(*tables: Any) -> dict[str, Any]:
+    """下个版本的干员和武器；表读不懂时当作还没有放出来，别的照样收录。"""
+    try:
+        return upcoming.build(*tables)
+    except Exception as e:
+        logger.warning(f"Endfield wiki upcoming operators unavailable: {type(e).__name__}")
+        return {}
 
 
 TERMS = {"buff": "特殊增益", "goal": "增辉"}  # 文字表里找不到时，endgame_terms 用的说法
@@ -1402,6 +1417,11 @@ def _build_essence_points(tables: _EssenceTables, items: dict, text: Callable[[A
     return points
 
 
+def whole(terms: list[str], known: dict[str, dict]) -> bool:
+    """基础、附加、技能三条词条是不是都认得，先后也对：少一条就算不出去哪刷。"""
+    return [known[term]["type"] for term in terms] == [0, 1, 2]
+
+
 def _build_essence_weapons(tables: _EssenceTables, weapons: dict | None) -> dict[str, list[str]]:
     tags = {gem.tag_id: tid for tid, gem in tables.gems.items()}
     result = {}
@@ -1738,7 +1758,7 @@ def activity_banner_url(tab: str) -> str:
     return f"{IMAGE_BASE}/activity/{tab}.png"
 
 
-def equip_icon_url(icon_id: str) -> str:
+def item_icon_url(icon_id: str) -> str:
     return f"{IMAGE_BASE}/itemicon/{icon_id}.png"
 
 
@@ -1764,6 +1784,11 @@ def profession_icon_url(icon_id: str) -> str:
 
 def char_icon_url(char_id: str) -> str:
     return f"{IMAGE_BASE}/charremoteicon/icon_{char_id}.png"
+
+
+def coming_icon_url(char_id: str) -> str:
+    """还没实装的干员只有这一种头像。"""
+    return f"{IMAGE_BASE}/charicon/icon_{char_id}.png"
 
 
 def weapon_icon_url(icon_id: str) -> str:

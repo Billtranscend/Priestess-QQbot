@@ -81,6 +81,7 @@ LATE_LIMIT = timedelta(hours=24)  # 晚于这个时间才发现的开放（停�
 MAINTENANCE = timedelta(days=1)  # 限时活动停服前结束，转成常驻的那一份开服才开始：隔着的不到这么久
 QUIET_HOURS = (0, 8)  # 北京时间 [起, 止) 小时：这段时间内的开放等时段结束再通知；None 表示立即通知
 UPCOMING_DAYS = 14  # 日历往后看多少天
+NOTICE_DAYS = 7  # 开放通知里只写这么近的
 LONG_WINDOW = timedelta(days=7)  # 持续一年的明日方舟模式（集成战略、生息演算、卫戍协议·规程）只在开放前后这么长时间内显示
 SOON = timedelta(days=3)  # 截止时间比这更近的会高亮
 WEEKDAYS = "一二三四五六日"
@@ -251,7 +252,12 @@ def open_now(items: list[dict], now: datetime) -> list[dict]:
 
 def upcoming(items: list[dict], now: datetime, days: int = UPCOMING_DAYS, *, until: datetime | None = None) -> list[dict]:
     limit = until or now + timedelta(days=days)
-    return [a for a in items if now < a["start"] < limit and _in_window(a, now)]
+    return [a for a in items if now < a["start"] < limit and _in_window(a, now) and not _turned_permanent(a, items)]
+
+
+def soon_after(data: dict, now: datetime) -> list[dict]:
+    """开放通知下面的「即将开启」：和日历一样，下一版的不提前写。"""
+    return upcoming(data["activities"], now, until=min(now + timedelta(days=NOTICE_DAYS), merge.horizon(data, now, NOTICE_DAYS)))
 
 
 def current_pools(rows: list[dict], now: datetime, until: datetime | None = None) -> list[dict]:
@@ -409,9 +415,9 @@ def notice_html(game: Game, opened: list[dict], now: datetime, art: dict[str, st
     others = [a for a in open_now(data["activities"], now) if a["key"] not in keys]
     if others:
         body += theme.card("同时进行中", _open_rows(theme, others, now, art), "按截止时间排序")
-    soon = [a for a in upcoming(data["activities"], now, 7) if a["key"] not in keys]
+    soon = [a for a in soon_after(data, now) if a["key"] not in keys]
     if soon:
-        body += theme.card("即将开启", _upcoming_rows(theme, soon, art), "未来 7 天")
+        body += theme.card("即将开启", _upcoming_rows(theme, soon, art), f"未来 {NOTICE_DAYS} 天")
     return _page(game, data["source"], head, body)
 
 
@@ -551,8 +557,8 @@ async def calendar_picture(game: Game, now: datetime) -> bytes:
 
 
 async def notice_picture(game: Game, opened: list[dict], now: datetime) -> bytes:
-    items = game.load()["activities"]
-    return await _picture(notice_html(game, opened, now, await _banners(opened + open_now(items, now) + upcoming(items, now, 7))))
+    data = game.load()
+    return await _picture(notice_html(game, opened, now, await _banners(opened + open_now(data["activities"], now) + soon_after(data, now))))
 
 
 # ── 开放通知 ────────────────────────────────────────────────────────────

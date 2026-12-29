@@ -22,6 +22,7 @@ ESSENCE_LOCATION = "重度能量淤积点"
 ESSENCE_HIT = "能刷"
 ESSENCE_COMMON = "能同时刷这 {count} 把的：{names}"
 ESSENCE_SEPARATE = "没有哪个点能同时刷这 {count} 把，下面按能刷的把数排"
+SOON = "前瞻"  # 还没实装的，游戏的「培养总览」也这样标
 ESSENCE_FOOT = "数据来源 AKEData · 基质<br>数据版本 {version}"
 
 # 技能图标照游戏里的画：四种技能的底图不一样，颜色是技能的伤害属性（data.icon_colour）；读不到颜色时是灰的
@@ -150,6 +151,7 @@ table.lvs tr:last-child th, table.lvs tr:last-child td { background: var(--ef-pa
 .essence-cards .ef-sec { flex: 1; min-width: 0; display: flex; gap: 12px; padding: 12px; align-items: center; }
 .essence-cards img, .essence-cards .ph { width: 72px; height: 72px; object-fit: contain; flex: none; }
 .essence-cards b { font-size: 21px; display: block; margin-bottom: 6px; }
+.essence-cards b i { margin-left: 8px; padding: 1px 8px; vertical-align: 2px; font-style: normal; font-size: 15px; background: var(--ef-yellow); color: var(--ef-on); }
 .essence-cards .ef-tag { margin: 2px 4px 2px 0; white-space: nowrap; }
 table.gems { table-layout: fixed; }
 .gems th, .gems td { width: auto; text-align: center; padding: 6px 3px; vertical-align: middle;
@@ -222,6 +224,22 @@ table.eq .at { display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 17px; }
 table.eq .at span { white-space: nowrap; }
 table.eq .at em { font-style: normal; font-family: var(--ef-num); font-weight: 700; font-size: 18px; margin-left: 5px; }
 table.eq .at i { font-style: normal; color: var(--ef-faint); margin: 0 3px; }
+/* 前瞻：下个版本的干员和武器 */
+.ef-head h1 .soon { display: inline-block; margin-left: 16px; padding: 2px 12px; vertical-align: 7px; font-size: 20px; line-height: 28px; font-weight: 700; letter-spacing: 0; background: var(--ef-yellow); color: var(--ef-on); }
+.tiles.one { flex: 1; grid-template-columns: repeat(3, 1fr); }
+.arms.wide { grid-template-columns: 1fr; }
+.arm .tm { display: inline-block; margin-left: 8px; padding: 0 7px; font-size: 16px; line-height: 23px; font-weight: 400; border: 1px solid var(--ef-line); background: var(--ef-panel-2); white-space: nowrap; }
+.arm .tm:first-child { margin-left: 14px; }
+.arm .ln { margin-top: 5px; font-size: 17px; line-height: 25px; color: #d9dad5; }
+.arm .ln em { font-style: normal; font-family: var(--ef-num); font-weight: 700; }
+.own { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--ef-line-2); }
+.own .mat:last-child:nth-child(3n+2) { grid-column: span 2; }
+.own .mat:last-child:nth-child(3n+1) { grid-column: span 3; }
+.mat { display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: var(--ef-panel); min-width: 0; }
+.mat img, .mat .ph { flex: none; width: 72px; height: 72px; object-fit: contain; background: var(--ef-well); border: 1px solid var(--ef-line); border-bottom: 4px solid var(--c); }
+.mat b { display: block; font-size: 19px; line-height: 26px; }
+.mat p { font-family: var(--ef-num); font-weight: 700; font-size: 25px; line-height: 32px; }
+.mat p i { font-style: normal; font-family: var(--ef-cjk); font-weight: 400; font-size: 15px; color: var(--ef-sub); margin-left: 8px; }
 """ % WIDTH
 
 
@@ -335,7 +353,7 @@ def essence_multi_html(
         tags = "".join(f'<span class="ef-tag y">{escape(terms[tid]["name"])}</span>' for tid in weapon["terms"])
         cards += (
             f'<div class="ef-sec">{_icon(icons.get(weapon["id"], ""))}'
-            f'<div><b>{escape(weapon["name"])}</b>{tags}</div></div>'
+            f'<div><b>{escape(weapon["name"])}{f"<i>{SOON}</i>" if weapon.get("coming") else ""}</b>{tags}</div></div>'
         )
     common = [escape(row["point"]["name"]) for row in rows if all(row["hits"])]
     summary = (ESSENCE_COMMON if common else ESSENCE_SEPARATE).format(count=len(weapons), names="、".join(common))
@@ -680,4 +698,49 @@ def operator_html(
 {_sec("潜能", f'<table class="pots">{potentials}</table>') if potentials else ""}
 {_sec("后勤技能", f'<div class="lgs">{logistics}</div>', f"进驻{escape(words(index)['帝江号'])}舱室时生效") if logistics else ""}"""
     foot = ef_theme.foot(f'数据来源 AKEData · 干员/{escape(op["name"])}（技能为满级数值）<br>数据版本 {escape(version)}')
+    return _page(head, body, foot)
+
+
+SOON_WEAPONS, SOON_OWN = "可用武器和基质", "要专门攒的材料"
+SOON_OWN_NOTE = "练满要的数量，每位干员都要的没列"
+SOON_POINTS = "三条都能刷到：{}"
+SOON_NO_POINT, SOON_NO_TERM = "三条都有的地方现在还没有", "词条还没公布全，暂时算不出去哪刷"
+SOON_UNKNOWN = "待公布"
+PLAIN = "#8d8d8d"  # 两星和一星
+
+
+def _count(need: dict) -> str:
+    return str(need["count"] or SOON_UNKNOWN)
+
+
+def _coming_weapon(weapon: dict, icons: dict[str, str], terms: dict) -> str:
+    tags = "".join(f'<span class="tm">{escape(terms[t]["name"])}</span>' for t in weapon["terms"] if t in terms)
+    points = weapon.get("points")
+    where = SOON_NO_TERM if points is None else SOON_POINTS.format("、".join(map(escape, points))) if points else SOON_NO_POINT
+    needs = "　".join(f'{escape(need["name"])} <em>{_count(need)}</em>' for need in weapon.get("needs", ()))
+    return (
+        f'<div class="arm" style="--c:{ef_theme.RARITY_COLOR.get(weapon["rarity"], PLAIN)}">{_icon(icons.get(weapon["icon"], ""))}'
+        f'<div><b>{escape(weapon["name"])}{tags}</b><div class="ln">{where}</div>'
+        + (f'<div class="ln">突破要专门攒：{needs}</div>' if needs else "") + "</div></div>"
+    )
+
+
+def coming_operator_html(op: dict, weapons: list[dict], icons: dict[str, str], terms: dict, version: str) -> str:
+    """还没实装的干员：现在就能提前准备的东西。weapons 是给他列的武器，points 是三条都能刷到的淤积点；icons 按图的编号找。"""
+    head = ef_theme.head("Arknights: Endfield · Operator", f'{escape(op["name"])}<span class="soon">{SOON}</span>', "", _stars(op["rarity"]))
+    arms = "".join(_coming_weapon(weapon, icons, terms) for weapon in weapons)
+    tiles = "".join(
+        f'<div class="mat" style="--c:{ef_theme.RARITY_COLOR.get(need["rarity"], PLAIN)}">{_icon(icons.get(need["icon"], ""))}<div><b>{escape(need["name"])}</b>'
+        f'<p>{_count(need)}<i>{need["use"]}</i></p></div></div>' for need in op["needs"])
+    facts = [("属性", op["element"]), ("职业", op["profession"])] + ([("武器类型", weapons[0]["type"])] if weapons else [])
+    body = f"""
+<div class="ef-sec">
+  <h3>干员信息</h3>
+  <div class="id">{_img(icons.get(op["id"], ""))}
+    <div class="say"><div class="tiles one">{"".join(f'<div class="tile"><small>{k}</small><b>{escape(v)}</b></div>' for k, v in facts)}</div></div>
+  </div>
+</div>
+{_sec(SOON_WEAPONS, f'<div class="arms wide">{arms}</div>') if arms else ""}
+{_sec(SOON_OWN, f'<div class="own">{tiles}</div>', SOON_OWN_NOTE) if tiles else ""}"""
+    foot = ef_theme.foot(f'数据来源 AKEData · 培养总览/{escape(op["name"])}<br>数据版本 {escape(version)}')
     return _page(head, body, foot)

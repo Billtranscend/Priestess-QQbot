@@ -8,6 +8,8 @@
 /基质 武器或干员名   这把武器的基质去哪个重度能量淤积点刷，一次最多三把
 /资料库更新          （SUPERUSER）立即强制同步数据
 
+游戏提前放出来的下个版本的干员和武器也能查：干员是一张前瞻卡，武器是去哪刷基质；正式的资料一到就换成正式的卡（upcoming.py）。
+
 直接发名字时先由 arknights_wiki 处理跨游戏选择，仅命中终末地时由这里接手。
 """
 
@@ -31,12 +33,13 @@ from priestess.app import in_background, on_start, scheduler
 from priestess.paths import data_dir
 
 from . import changes, data, facts, render
-from .lookup import MAX_NAME, RECOMMENDED_NOTE, Resolver, Result, normalize
+from .lookup import MAX_NAME, OPERATORS, RECOMMENDED_NOTE, Resolver, Result, normalize
 
 DATA_DIR = data_dir("endfield_wiki")
 INDEX_FILE = DATA_DIR / "index.json"
 STATE_FILE = DATA_DIR / "state.json"
 IMAGE_DIR = DATA_DIR / "img"
+COMING_IMAGES = IMAGE_DIR / "coming"  # 前瞻卡自己的图，每次收录都清空：实装以后用不到了
 ALIASES_FILE = Path(__file__).with_name("aliases.json")
 LATE_FILES_SECONDS = 3600  # 收录之后隔这么久才看另外发布的文件换过没有：对方是一批批传的，每来一批就重建一次太费
 IMAGE_LIMIT = 60  # 秒：一张小图从头到尾的上限；取不到时资料卡照发，只少这张图
@@ -52,6 +55,8 @@ ESSENCE_NONE = "{name} 没有基质词条"
 ESSENCE_STARS = "（{stars} 星武器装不了基质）"
 ESSENCE_TOO_MANY = "一次最多查 3 把武器"
 ESSENCE_USAGE = "发 /基质 武器名，看这把武器的基质去哪个重度能量淤积点刷。一次最多写 3 把，比如 /基质 寒夜幽影 宏愿；也可以写干员名查他的专武。"
+ESSENCE_COMING = "前瞻：下个版本才有的武器"
+ESSENCE_UNKNOWN = "{name} 是下个版本的武器，词条还没公布全，暂时算不出去哪刷"
 ESSENCE_NO_DATA = "基质数据还没准备好，请稍后再试"
 ZMD_USAGE = "发 /zmd干员 名字 查终末地的资料，外号也行，比如 /zmd干员 提丰。"
 ZMD_NOT_READY = "终末地的资料还没准备好，请稍后再试"
@@ -123,7 +128,7 @@ async def _cached_image(url: str, name: str) -> str:
     kept = path.exists() and path.stat().st_size > 0
     try:
         if not kept or (INDEX_FILE.exists() and path.stat().st_mtime < INDEX_FILE.stat().st_mtime):
-            IMAGE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             async with asyncio.timeout(RENEW_LIMIT if kept else IMAGE_LIMIT), data.http_client() as client:
                 response = await client.get(url, timeout=20)
                 response.raise_for_status()
@@ -154,7 +159,7 @@ def resolve_query(name: str, operators_only: bool = False) -> tuple[Result, str]
         word = normalize(name)
         if len(word) > MAX_NAME:
             return None
-        result = resolver._find(word, ("operator",))
+        result = resolver._find(word, OPERATORS)
     else:
         result = resolver.resolve(name)
     if result is None:
@@ -219,7 +224,28 @@ async def _lookup_message(index: dict, result: Result) -> str:
         if not names:
             return LOOKUP_NO_WEAPON.format(name=op["name"])
         return ESSENCE_RECOMMENDED.format(name=op["name"], names="、".join(names), first=names[0])
+    if (weapon := _coming(index, "weapons").get(result.id)) and not data.whole(weapon["terms"], (index.get("essence") or {}).get("terms", {})):
+        return ESSENCE_UNKNOWN.format(name=weapon["name"])
     return ""
+
+
+def _coming(index: dict, part: str) -> dict[str, dict]:
+    """还没实装的，part 是 operators 或 weapons。"""
+    return (index.get("upcoming") or {}).get(part) or {}
+
+
+async def _coming_html(index: dict, op: dict) -> str:
+    info, armoury = index.get("essence") or {"terms": {}, "points": [], "weapons": {}}, _coming(index, "weapons") | index["weapons"]
+    # 给他列的武器有的早就实装了：词条照旧查
+    weapons = [{"terms": info["weapons"].get(wid, [])} | armoury[wid] for wid in op["weapons"] if wid in armoury]
+    whole = {w["id"]: w for w in weapons if data.whole(w["terms"], info["terms"])}
+    points = data.essence_points({**info, "weapons": {wid: w["terms"] for wid, w in whole.items()}}, [*whole])
+    for nth, weapon in enumerate(whole.values()):
+        weapon["points"] = [row["point"]["name"] for row in points if row["hits"][nth]]
+    pictures = {op["id"]: data.coming_icon_url(op["id"]), **{need["icon"]: data.item_icon_url(need["icon"]) for need in op["needs"] if need["icon"]}}
+    srcs = await asyncio.gather(*(_cached_image(url, f"{COMING_IMAGES.name}/{key}.png") for key, url in pictures.items()), *map(_weapon_icon, weapons))
+    icons = dict(zip([*pictures, *(w["icon"] for w in weapons)], srcs))
+    return render.coming_operator_html(op, weapons, icons, info["terms"], index.get("version", ""))
 
 
 async def _weapon_icon(weapon: dict) -> str:
@@ -258,14 +284,18 @@ async def send_result(result: Result) -> None:
 
     try:
         render.RICH_CSS = await rich_css(index)
-        if result.kind == "weapon":
+        if result.kind == "coming":
+            html = await _coming_html(index, index["upcoming"]["operators"][result.id])
+        elif result.id in _coming(index, "weapons"):  # 数值还没有，知道的只有词条和去哪刷
+            html = await _essence_html(index, {result.id: result.note})
+        elif result.kind == "weapon":
             weapon = index["weapons"][result.id]
             icon = await _weapon_icon(weapon)
             html = render.weapon_html(weapon, icon, version, result.note)
         elif result.kind == "equip_set":
             equip_set = index["equip_sets"][result.id]
             stats, min_sample = await asyncio.to_thread(_builds)
-            srcs = await asyncio.gather(*(_cached_image(data.equip_icon_url(p["icon"]), f"eq_{p['icon']}.png") for p in equip_set["pieces"]))
+            srcs = await asyncio.gather(*(_cached_image(data.item_icon_url(p["icon"]), f"eq_{p['icon']}.png") for p in equip_set["pieces"]))
             icons = {p["id"]: src for p, src in zip(equip_set["pieces"], srcs)}
             if equip_set.get("loose"):
                 usage = await asyncio.to_thread(_loose_usage, equip_set)  # 每次都要读配装的整个文件
@@ -286,7 +316,7 @@ async def send_result(result: Result) -> None:
             listed = (builds.get("by_potential") if op.get("rarity") == 6 else builds.get("builds")) or [] if builds else []
             worn = {p["name"]: None for build in listed for p in build.get("pieces", [])}
             names = [name for name in worn if name in items]
-            srcs = await asyncio.gather(*(_cached_image(data.equip_icon_url(items[n]["icon"]), f"eq_{items[n]['icon']}.png") for n in names))
+            srcs = await asyncio.gather(*(_cached_image(data.item_icon_url(items[n]["icon"]), f"eq_{items[n]['icon']}.png") for n in names))
             pieces = {n: {"src": src, "attrs": items[n]["attrs"]} for n, src in zip(names, srcs)}
             ship = [slot["icon"] for slot in op.get("logistics", []) if slot.get("icon")]
             ship_srcs = await asyncio.gather(*(_cached_image(data.logistics_icon_url(i), f"ship_{i}.png") for i in ship))
@@ -315,9 +345,11 @@ def _no_essence(index: dict, weapon: dict) -> str:
 
 async def _essence_html(index: dict, selected: dict[str, str]) -> str:
     version = index.get("version", "")
-    info = index["essence"]
+    coming = _coming(index, "weapons")
+    info = index["essence"] | {"weapons": {wid: w["terms"] for wid, w in coming.items()} | index["essence"]["weapons"]}
+    known = coming | index["weapons"]
     # 词条和本地图片只用于本次渲染，不改缓存里的武器和淤积点。
-    weapons = [dict(index["weapons"][wid], terms=info["weapons"][wid]) for wid in selected]
+    weapons = [dict(known[wid], terms=info["weapons"][wid]) for wid in selected]
     rows = data.essence_points(info, list(selected))
     if len(weapons) > 1:
         icons = await asyncio.gather(*(_weapon_icon(w) for w in weapons))
@@ -331,7 +363,8 @@ async def _essence_html(index: dict, selected: dict[str, str]) -> str:
         row["icon_src"] = icons.get(row["point"]["icon"], "")
     weapon = weapons[0]
     icon = await _weapon_icon(weapon)
-    return render.essence_weapon_html(weapon, icon, info["terms"], rows, version, selected[weapon["id"]], facts.words(_index()))
+    return render.essence_weapon_html(weapon, icon, info["terms"], rows, version,
+                                      "　".join(filter(None, (selected[weapon["id"]], ESSENCE_COMING if weapon.get("coming") else ""))), facts.words(_index()))
 
 
 @command("基质", "基质查询", "刷基质")
@@ -348,11 +381,15 @@ async def essence(asked: Asked) -> None:
     selected: dict[str, str] = {}
     for name in names:
         result = resolver.weapon_for(name)
-        if not result or (result.kind == "weapon" and result.id not in index["weapons"]):
+        known = index["weapons"] | _coming(index, "weapons")
+        if not result or (result.kind == "weapon" and result.id not in known):
             await finish(ESSENCE_NOT_FOUND.format(name=re.sub(r"\d{5,}", "<id>", name)))
         if message := await _lookup_message(index, result):
             await finish(message)
-        if result.id not in index["essence"]["weapons"]:
+        if result.kind == "coming":  # 没有专武的：他的卡上写着可用的武器去哪刷
+            await send_result(result)
+            return
+        if result.id not in index["essence"]["weapons"] and result.id not in _coming(index, "weapons"):
             await finish(_no_essence(index, index["weapons"][result.id]))
         selected[result.id] = result.note or selected.get(result.id, "")
 
@@ -517,6 +554,7 @@ async def _sync(force: bool) -> str:
                 state_file = prepare_text(STATE_FILE, (json.dumps(saved, ensure_ascii=False),))
                 building.replace(INDEX_FILE)
                 state_file.replace(STATE_FILE)
+                data.remove_tree(COMING_IMAGES)
             finally:
                 data.remove_tree(table_dir)
                 building.unlink(missing_ok=True)

@@ -22,6 +22,7 @@ SIGNATURE_NOTE = "{name}的专武"
 RECOMMENDED_NOTE = "{name}的推荐武器"
 BUILD_SUFFIXES = ("推荐武器", "推荐装备", "配装", "装备", "套装")  # "/庄方宜配装"：给出干员卡，推荐武器和配装统计就在上面
 SET_SUFFIXES = ("套装效果", "套效果", "套装", "装备", "套")  # "/长息套装"、"/险关装备"：去掉后缀按套装再找一次
+OPERATORS = ("operator", "coming")
 MIN_PREFIX = 2
 MIN_PIECE = 2  # 套装名中间的片段至少几个字
 FUZZY_CUTOFF = 0.8
@@ -64,7 +65,7 @@ def _signature_owner(query: str) -> str:
 
 @dataclass
 class Result:
-    kind: str = ""  # "operator" | "weapon" | "equip_set" | "no_signature" | "candidates"
+    kind: str = ""  # "operator" | "coming" | "weapon" | "equip_set" | "no_signature" | "candidates"；coming 是还没实装的干员
     id: str = ""
     note: str = ""  # weapon：为什么选了这把；equip_set：查询的是哪件装备
     candidates: list[str] = field(default_factory=list)
@@ -106,6 +107,14 @@ class Resolver:
                 self._add(piece["name"], ("equip_set", sid))
                 self.pieces.setdefault(normalize(piece["name"]), piece["name"])
         self.weapon_by_name = name_to_wp
+        soon = index.get("upcoming") or {}
+        for kind, part in (("coming", "operators"), ("weapon", "weapons")):
+            for one_id, one in sorted((soon.get(part) or {}).items()):
+                self.labels[(kind, one_id)] = name = one["name"]
+                known = aliases.get("operators", {}).get(name, {}).get("aliases", []) if kind == "coming" else aliases.get("weapons", {}).get(name, [])
+                for key in (name, *known):
+                    self._add(key, (kind, one_id))
+        self.armoury = {**(soon.get("weapons") or {}), **index["weapons"]}
 
     def _add(self, key: str, target: tuple[str, str]) -> None:
         key = normalize(key)
@@ -147,6 +156,14 @@ class Resolver:
                 return Result(kind="candidates", candidates=sorted(self.labels[t] for t in targets))
         return None
 
+    def _coming_weapon(self, found: Result) -> Result:
+        """还没实装的干员的专武：和实装的一样，六星是游戏给他列的第一把。没有的给他的前瞻卡，上面写着可用的武器去哪刷。"""
+        op = self.index["upcoming"]["operators"][found.id]
+        first = next(iter(op["weapons"]), "")
+        if op["rarity"] != 6 or first not in self.armoury:
+            return found
+        return Result(kind="weapon", id=first, note=SIGNATURE_NOTE.format(name=op["name"]))
+
     def weapon_for(self, query: str) -> Result | None:
         """基质查询只认武器和干员的专武，不能用推荐武器代替。"""
         if len(query) > MAX_NAME:
@@ -155,7 +172,9 @@ class Resolver:
         if not query or len(query) > MAX_NAME:
             return None
         owner = _signature_owner(query)
-        found = self._find(owner, ("operator",)) if owner else self._find(query, ("operator", "weapon"))
+        found = self._find(owner, OPERATORS) if owner else self._find(query, (*OPERATORS, "weapon"))
+        if found and found.kind == "coming":
+            return self._coming_weapon(found)
         if not found or found.kind != "operator":
             return found
         op = self.index["operators"][found.id]
@@ -170,14 +189,16 @@ class Resolver:
         if not query or len(query) > MAX_NAME:
             return None
         if owner := _signature_owner(query):
-            found = self._find(owner, ("operator",))
+            found = self._find(owner, OPERATORS)
+            if found and found.kind == "coming":
+                return self._coming_weapon(found)
             if not found or found.kind != "operator":
                 return found if found and found.kind == "candidates" else None
             op = self.index["operators"][found.id]
             if wid := op.get("signature_weapon"):  # 专武来自 AKEData 的索引
                 return Result(kind="weapon", id=wid)
             return Result(kind="no_signature", id=found.id)
-        found = self._find(query, ("operator", "weapon", "equip_set"))
+        found = self._find(query, (*OPERATORS, "weapon", "equip_set"))
         if found is None:
             for suffix in BUILD_SUFFIXES:
                 if query.endswith(suffix) and len(query) > len(suffix):

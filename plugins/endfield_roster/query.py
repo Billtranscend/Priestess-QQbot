@@ -101,7 +101,7 @@ def _operator_name(token: str, chars: list[Operator]) -> str:
     if any(token in char.charData.name for char in chars):
         return token
     with contextlib.suppress(Exception):  # 索引是旧结构时解析器建不起来，那就只认卡上的名字
-        if found := wiki.resolve_query(token, operators_only=True):
+        if (found := wiki.resolve_query(token, operators_only=True)) and found[0].kind != "coming":  # 还没实装的谁都没有
             return found[1]
     return ""
 
