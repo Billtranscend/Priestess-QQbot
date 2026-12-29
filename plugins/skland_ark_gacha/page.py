@@ -303,7 +303,6 @@ body { width: 860px; }
 .ph > * { flex: none; }
 .ph h3 { flex: 0 1 auto; min-width: 0; font-size: 20px; font-weight: 900; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ph .d { margin: 3px 4px 0 2px; font-family: var(--ak-num); font-size: 15px; color: var(--ak-sub); }
-.ph .more { font-size: 15px; color: var(--ak-sub); }
 .ph img { width: 26px; height: 26px; object-fit: cover; background: var(--ak-panel-2); border: 1px solid var(--ak-line-2); }
 .ph p { margin-left: auto; font-size: 16px; color: #d0d0d0; white-space: nowrap; }
 .ph p b { font-family: var(--ak-num); font-size: 21px; color: #fff; }
@@ -323,8 +322,6 @@ body { width: 860px; }
 .late .ax:before { background: var(--ak-red); }
 .ph + .st .ax:before { top: 50%; }
 .st:last-child .ax:before { bottom: 50%; }
-.above .ph + .st .ax:before { top: -5px; }
-.below .st:last-child .ax:before { bottom: -6px; }
 .ax i { position: absolute; left: 14px; top: 50%; width: 17px; height: 17px; margin-top: -9px; background: var(--ak-panel); border: 3px solid #8a8a90; transform: rotate(45deg); }
 .up .ax i { background: var(--ak-yellow); border-color: var(--ak-yellow); box-shadow: 0 0 0 3px var(--ak-panel); }
 .now .ax:before { background: repeating-linear-gradient(180deg, var(--ak-line-2) 0 5px, transparent 5px 9px); }
@@ -391,8 +388,7 @@ def _at(row: Row) -> str:
     return f"第 <b>{row.at}</b> 抽" if row.at else ""
 
 
-def _six_row(row: Row, avatar, top: bool) -> str:
-    """top：是接上页的第一行，同一次十连的前几行在上一张图里，“十连 N 金”在这里再标一次。"""
+def _six_row(row: Row, avatar) -> str:
     six, tags, look = row.six, [], ["st"]
     if six.up:
         tags.append('<span class="t up">UP</span>')
@@ -409,7 +405,7 @@ def _six_row(row: Row, avatar, top: bool) -> str:
         look.append("late")
     if six.batch > 1:
         look.append("multi")
-    if six.lead or (top and six.batch > 1):
+    if six.lead:
         tags.append(f'<span class="t ten">十连 {six.batch} 金</span>')
     fives = "".join(f'<div>{_img(avatar(char_id))}{f"<b>{count}</b>" if count > 1 else ""}</div>' for char_id, count in six.fives)
     return (
@@ -435,11 +431,10 @@ def pool_block(part: Part, avatar, now: float) -> str:
     span = _span(pool)
     up = "".join(_img(avatar(char_id)) for char_id in pool.up_six)
     spooks = f'<span>歪 <b{" class=red" if pool.spooks else ""}>{pool.spooks}</b></span>' if pool.up_six else ""
-    rows = "".join(_six_row(row, avatar, part.above and not n) if row.six else _missed_row(row, ended) for n, row in enumerate(part.rows))
+    rows = "".join(_six_row(row, avatar) if row.six else _missed_row(row, ended) for row in part.rows)
     return (
-        f'<div class="pool {pool.kind}{" above" if part.above else ""}{" below" if part.below else ""}"><div class="ph"><h3>{escape(pool.name)}</h3>'
+        f'<div class="pool {pool.kind}"><div class="ph"><h3>{escape(pool.name)}</h3>'
         + (f'<span class="d">{span}</span>' if span else "")
-        + ('<span class="more">接上页</span>' if part.above else "")
         + (f'<span class="t up">UP</span>{up}' if up else "")
         + f'<p>共 <b>{pool.pulls}</b> 抽<span>6★ <b>{len(pool.sixes)}</b></span>{spooks}</p></div>{rows}</div>'
     )
@@ -540,5 +535,5 @@ def avatar_ids(sheet: Sheet) -> set[str]:
 
 def sheets(kind: KindSummary) -> list[Sheet]:
     """一类卡池的各张图。"""
-    pages = paginate([(pool, timeline(pool)) for pool in kind.pools], FIRST_HEAD, LATER_HEAD, POOL_HEAD)
+    pages = paginate([Part(pool, timeline(pool)) for pool in kind.pools], FIRST_HEAD, LATER_HEAD, POOL_HEAD)
     return [Sheet(kind.title, parts, number, len(pages)) for number, parts in enumerate(pages, 1)]

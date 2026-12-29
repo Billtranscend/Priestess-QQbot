@@ -8,7 +8,7 @@
 成员的默认角色，或者用「角色2」选的角色。
 
 一张图只放一类卡池。每个卡池是一条竖着的时间线，从上往下由新到旧，一行一个六星，左边是这个卡池的第几抽，
-右边是这个六星用了多少抽。放不下就分页，一个卡池可以断在两行之间，接到下一张（paginate）。
+右边是这个六星用了多少抽。放不下就分页，一个卡池总是整个在一张图里（paginate）。
 其他卡池是常驻池，一次性的新手池放在它下面。
 
 限定池包含所有可能出限定干员的卡池：限定寻访、辉光庆典（联合寻访）和重构寻访，最新的在前。
@@ -36,7 +36,7 @@ from datetime import datetime, timedelta, timezone
 from itertools import groupby
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 from playwright.async_api import TimeoutError as PageTimeout
@@ -66,8 +66,7 @@ TEMPLATE = "ef_gacha.html.jinja2"
 PAGE_WIDTH, SCALE = 860, 1.5  # CSS 像素、设备缩放：这么宽的图在手机上不放大也看得清
 # 分页用的高度，CSS 像素：一张图最高多少，第一张和后面几张的页头（第一张还有说明和统计数字），一个卡池除了各行以外
 # 占多少。页头是按多数记录量的，说明多折一行时图就高一点，不影响画对。
-TALLEST, FIRST_HEAD, LATER_HEAD, POOL_HEAD = 2100, 370, 200, 74
-KEEP = 3  # 一个卡池断在两张图里时，两头都至少有这么多行
+TALLEST, FIRST_HEAD, LATER_HEAD, POOL_HEAD = 2400, 370, 200, 74
 CN = timezone(timedelta(hours=8))
 NO_RECORDS = "暂无抽卡记录，请先发送 /zmd抽卡记录更新 拉取数据"
 OTHER_NO_RECORDS = "对方还没有保存的终末地抽卡记录"
@@ -204,14 +203,11 @@ def timeline(pool: EfPool, gifts: dict[int, list[dict]]) -> list[Row]:
 # ── 图片 ───────────────────────────────────────────────────────
 
 
-@dataclass(slots=True)
-class Part:
-    """一个卡池画在一张图上的一段。"""
+class Part(NamedTuple):
+    """图上的一个卡池，和它从上到下的各行。"""
 
     pool: Any  # EfPool，明日方舟的是 PoolView
     rows: list
-    above: bool = False  # 更新的几行在上一张图里
-    below: bool = False  # 更早的几行在下一张图里
 
 
 @dataclass(slots=True)
@@ -234,27 +230,20 @@ class Sheet:
 
 
 def paginate(
-    pools: list[tuple[Any, list]], first: int = FIRST_HEAD, later: int = LATER_HEAD, head: int = POOL_HEAD,
+    parts: list[Part], first: int = FIRST_HEAD, later: int = LATER_HEAD, head: int = POOL_HEAD,
 ) -> list[list[Part]]:
     """各卡池从上往下排进几张图里，明日方舟的页面也用它（它的页头高一些）。
-    一张图剩下的地方放不下整个卡池时，在两行之间断开；断不出 KEEP 行的，整个放到下一张。"""
+
+    卡池不断开：剩下的地方放不下整个卡池，就放到下一张。一个卡池自己就比一张图高的，那张图长一些。
+    """
     pages, room = [[]], TALLEST - first
-    for pool, rows in pools:
-        start = 0
-        while start < len(rows):
-            left, used = rows[start:], head
-            fits = sum(1 for row in left if (used := used + row.height) <= room)
-            if fits < len(left):
-                fits = min(fits, len(left) - KEEP)
-                if fits < KEEP and pages[-1]:
-                    pages.append([])
-                    room = TALLEST - later
-                    continue
-                fits = max(fits, KEEP)
-            shown = left[:fits]
-            pages[-1].append(Part(pool, shown, above=start > 0, below=fits < len(left)))
-            room -= head + sum(row.height for row in shown)
-            start += fits
+    for part in parts:
+        height = head + sum(row.height for row in part.rows)
+        if pages[-1] and height > room:
+            pages.append([])
+            room = TALLEST - later
+        pages[-1].append(part)
+        room -= height
     return pages
 
 
@@ -394,9 +383,9 @@ def kinds_of(record: EfRecord) -> list[str]:
 
 def plan(record: EfRecord, kind: str, gifts: dict[str, dict[int, list[dict]]]) -> list[Sheet]:
     """这一类卡池的图；没抽过这一类时是空的。gifts：卡池 id -> 第几抽触发了哪些赠礼。"""
-    pools = [(pool, timeline(pool, gifts.get(pool.pool_id, {}))) for pool in _by_kind(record).get(kind, [])]
-    pages = paginate(pools) if pools else []
-    return [Sheet(kind, parts, number, len(pages)) for number, parts in enumerate(pages, 1)]
+    parts = [Part(pool, timeline(pool, gifts.get(pool.pool_id, {}))) for pool in _by_kind(record).get(kind, [])]
+    pages = paginate(parts) if parts else []
+    return [Sheet(kind, shown, number, len(pages)) for number, shown in enumerate(pages, 1)]
 
 
 async def render_one(

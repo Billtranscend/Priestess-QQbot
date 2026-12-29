@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable
@@ -31,6 +32,12 @@ def _room_in() -> float:
     return bot.outbox.room_in()
 
 
+def _called(group: str) -> str:
+    """日志里写群名：平台说不行的（比如我被禁言了），看日志就知道是哪个群。"""
+    known = bot.people.group(group)
+    return f"「{re.sub(r'\d{5,}', '<id>', known.name)}」" if known and known.name else "a group without a name"
+
+
 async def _to_one(group: str, content: Content) -> str:
     until = time.monotonic() + PATIENCE
     for wait in (*AGAIN_AFTER, None):
@@ -46,11 +53,11 @@ async def _to_one(group: str, content: Content) -> str:
             return UNCLEAR
         if not (why.again or why.picture):
             if why.code != NO_UNPROMPTED:
-                logger.warning(f"Group notice: not sent to a group ({why})")
+                logger.warning(f"Group notice: not sent to {_called(group)} ({why})")
             return UNCLEAR if why.unclear else REFUSED
         if wait is not None:
             await asyncio.sleep(MINUTE if why.too_fast else wait)
-    logger.warning(f"Group notice: not sent to a group ({why})")
+    logger.warning(f"Group notice: not sent to {_called(group)} ({why})")
     return FAILED
 
 
