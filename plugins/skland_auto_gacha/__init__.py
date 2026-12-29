@@ -1,4 +1,4 @@
-"""绑定后以及每天北京时间 00:30 起，在后台更新终末地抽卡记录。
+"""绑定后以及每天北京时间 00:05 起，签到完了，在后台更新终末地抽卡记录。
 
 队列以成员（plugins/members 的编号，即 `SkUser.owner_id`）为键。一项任务同步该成员绑定的
 每个森空岛账号下的每个终末地角色。登录已过期的成员不重试，之后每周只再试一次，重新扫码即恢复。
@@ -25,6 +25,7 @@ from plugins.shared import begin_write, insert_new, retry_deadlock
 from plugins.skland.api import SklandAPI, SklandLoginAPI
 from plugins.skland.errors import RequestException, RoleGone
 from plugins.skland.model import Character, GachaRecord, SkUser
+from plugins.skland.nightly import sign_under_way
 from plugins.skland.schemas.ef_gacha import RECORD_KINDS, WEAPON_POOLS
 from plugins.skland_away import paused_owners
 from plugins.skland_pools import record_page
@@ -300,6 +301,8 @@ async def queue_daily():
         return
     now = datetime.now(timezone.utc)
     if not _queue.day_due(now):
+        return
+    if sign_under_way():  # 十秒后再来看
         return
     async with get_session() as session:
         # 没有终末地角色的人不排：什么也读不到，却照样占着 worker。role_id 为空的不算角色（见 sync_user）

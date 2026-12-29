@@ -3,10 +3,10 @@
     .venv/bin/python deploy/restart_when_idle.py [max_wait_seconds]
 
 读取服务本次启动以来的日志，把每条指令开始和结束的两行配对："/理智: started" 和 "/理智: done after 1.2 s"。少了结束的那一行，
-就是还在处理，这时重启会截断它的回复。终局通关数据和配装采集（每晚 01:08，以及启动后的补采集）、卫戍榜统计（每天 10:30 约 7 分钟，
+就是还在处理，这时重启会截断它的回复。终局通关数据和配装采集（每晚 00:20，以及启动后的补采集）、卫戍榜统计（每天 10:30 约 7 分钟，
 以及启动后的补统计）、森空岛体检（每天 04:00，以及 /森空岛体检）和发到各群的通知开始了还没结束时也会等待；
-夜间森空岛签到（北京时间 00:05 一轮签完两款游戏）从 00:00 到 00:50 同样等待，除非当晚两份签到结果都已在 00:05 之后写入：定时任务没有
-这样两行，只看指令会在签到中途重启；00:05 之前那几分钟也等，因为跨过 00:05 才起来的话，当晚的签到任务就错过了。
+夜间森空岛签到（北京时间 00:00:30 一轮签完两款游戏）从 00:00 到 00:50 同样等待，除非当晚两份签到结果都已在开始之后写入：定时任务没有
+这样两行，只看指令会在签到中途重启；开始前那半分钟也等，因为错过那一刻才起来的话，要等启动后的补签。
 零点前的 token 预刷新（最早 23:30，按账号数晚一些开始）也不留日志，中途重启当晚就不再预刷新：23:29:30 到零点一律等待。
 其他定时任务（抽卡同步、战争回响、练度汇总、备份、图片补缺、小黑盒续登录、早上的活动通知、资源更新、卫戍榜统计、体检）
 各有一段保护时段（JOB_WINDOWS），这段时间里同样等待。
@@ -27,14 +27,13 @@ SERVICE = "priestess.service"
 BEIJING = timezone(timedelta(hours=8))
 SIGN_WINDOW = ((0, 0), (0, 50))  # 北京时间：这段时间里签到没完成就不重启
 WARM_FROM = (23, 29, 30)  # 重启需要约 20 秒，给 23:30 的预刷新留出半分钟
-SIGN_AT = (0, 5)  # 00:05 开始一轮签两款游戏（plugins/skland/nightly）：这之后写入的结果才算当晚的
+SIGN_AT = (0, 0, 30)  # 开始一轮签两款游戏（plugins/skland/nightly）：这之后写入的结果才算当晚的
 # 签到结果的文件夹和文件名在 plugins/skland 的 config.py、services/sign.py
 SIGN_RESULTS = [Path(__file__).resolve().parents[1] / "cache" / "nonebot_plugin_skland" / name
                 for name in ("sign_result.json", "endfield_sign_result.json")]
 # 北京时间 [起, 止)，按实测起止加余量；起点比任务早一分钟，因为重启要约 20 秒。
 JOB_WINDOWS = (
-    ((0, 29), (0, 50), "nightly gacha sync and what is left of the banned (00:30, 00:45)"),
-    ((1, 7), (1, 30), "War Echoes collection and what is counted from it (01:08, 01:15, 01:25)"),
+    ((0, 4), (0, 40), "nightly gacha sync, War Echoes and what is counted from them (00:05, 00:18, 00:20, 00:30, 00:35)"),
     ((2, 9), (2, 15), "Arknights operator stats (02:10)"),
     ((3, 49), (3, 55), "daily backup (03:50)"),
     ((3, 59), (4, 20), "daily Skland health check (04:00)"),
@@ -118,7 +117,8 @@ def in_sign_window(now: datetime | None = None) -> bool:
     (h0, m0), (h1, m1) = SIGN_WINDOW
     if not (now.replace(hour=h0, minute=m0, second=0, microsecond=0) <= now < now.replace(hour=h1, minute=m1, second=0, microsecond=0)):
         return False
-    started = now.replace(hour=SIGN_AT[0], minute=SIGN_AT[1], second=0, microsecond=0).timestamp()
+    hour, minute, second = SIGN_AT
+    started = now.replace(hour=hour, minute=minute, second=second, microsecond=0).timestamp()
     return not all(p.exists() and p.stat().st_mtime >= started for p in SIGN_RESULTS)
 
 

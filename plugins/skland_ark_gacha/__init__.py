@@ -11,7 +11,7 @@
 一类卡池太多时分成三列，再多就分页。一次只发一页，默认第一页，点图后的按钮翻页，
 也可以发 /mrfz抽卡记录 限定池 第2页。
 
-此外，成员绑定的每个账号下的每个明日方舟角色每天同步一次，和终末地同在 00:30 开始
+此外，成员绑定的每个账号下的每个明日方舟角色每天同步一次，和终末地同在 00:05 开始
 （有自己的队列和 worker，用同一个 Queue 类；登录已过期时的处理也一样）。官方 API 只保留有限时间内的抽卡记录，所以游戏
 不再返回的记录，这里保存的仍然在。绑定之后（plugins.skland_bind_sign）立刻排一次同步，结束时通知
 sync_listeners。
@@ -42,6 +42,7 @@ from plugins.skland.api import SklandAPI, SklandLoginAPI
 from plugins.skland.db_handler import keep_renewed
 from plugins.skland.errors import RoleGone, SklandException
 from plugins.skland.model import Character, SkUser
+from plugins.skland.nightly import sign_under_way
 from plugins.skland.replies import OTHER_RESCAN, check_user_character, refused, rescan_text
 from plugins.skland.schemas.account import CRED, ark_server
 from plugins.skland.schemas.ark_card import ArkCard
@@ -408,7 +409,7 @@ async def queue_daily() -> None:
     if _queue is None or _stopping:
         return
     now = datetime.now(timezone.utc)
-    if _queue.day_due(now):
+    if _queue.day_due(now) and not sign_under_way():  # 没签完的十秒后再来看
         owners = await _owners()
         async with get_session() as session:
             away = await paused_owners(session)

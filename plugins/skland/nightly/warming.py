@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from loguru import logger
 
@@ -14,9 +14,9 @@ from ..services.sign import BEIJING
 from . import accounts, workers
 from .accounts import AccountRead
 from .rounds import signing_now
-from .workers import API_PER_MINUTE, AccountQueue
+from .workers import NIGHT_PER_MINUTE, AccountQueue
 
-WARM_UNTIL = (0, 4)
+WARM_UNTIL = (23, 59)  # 签到一开始就不再刷，剩下的在签到那一轮里刷
 WARM_WORKERS = 20  # 每个出口同时刷新的账号数，刷新慢时也跟得上限速
 WARM_SLACK = 1.5  # 按名义用时的一倍半再加一次拦截的时长提前开始：森空岛在零点前变慢、中途被拦一次也刷得完
 
@@ -25,13 +25,11 @@ def _warm_plan(now: datetime, count: int) -> tuple[float, float]:
     """返回开始前的等待秒数和距收手的秒数。无时区的时间按北京时间算。"""
     now = now.replace(tzinfo=BEIJING) if now.tzinfo is None else now.astimezone(BEIJING)
     until = now.replace(hour=WARM_UNTIL[0], minute=WARM_UNTIL[1], second=0, microsecond=0)
-    if until <= now:
-        until += timedelta(days=1)
-    remaining = (until - now).total_seconds()
-    # token 实测能用 40 分钟出头。预刷新和签到按同样的顺序、同样的限速走，WARM_AT 刷的到签到时约 35 分钟；
+    remaining = max(0.0, (until - now).total_seconds())
+    # token 实测能用 40 分钟出头。预刷新和签到按同样的顺序、同样的限速走，WARM_AT 刷的到签到时约 30 分钟；
     # 账号少、用不满这段时间时晚一点再刷。
     # 各出口同时刷新，count 取账号最多的那个出口的账号数。
-    lead = count * 60 / API_PER_MINUTE * WARM_SLACK + BLOCK_SECONDS
+    lead = count * 60 / NIGHT_PER_MINUTE * WARM_SLACK + BLOCK_SECONDS
     return max(0.0, remaining - lead), remaining
 
 

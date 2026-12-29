@@ -16,7 +16,7 @@ from . import accounts, notices, signing, workers
 from .signing import SignWork
 from .workers import AccountQueue
 
-SIGN_WORKERS = 20  # 每个出口同时签到的账号数；请求速度由 API_PER_MINUTE 封顶，账号多不会更快被拦
+SIGN_WORKERS = 20  # 每个出口同时签到的账号数；请求速度由 NIGHT_PER_MINUTE 封顶，账号多不会更快被拦
 SIGN_GAMES = ("arknights", "endfield")
 signing_now = asyncio.Lock()  # 同一时间只有一轮签到
 
@@ -49,7 +49,7 @@ async def run_daily_sign(*games: str, tell: bool = False) -> SignRound:
     每个出口用自己的 Pace 限制包括刷新在内的 /api/v1 请求，出错或因登录过期以外的原因失败的账号最后重签一遍。
     疑似已离开的成员不签。
     结果按账号原来的顺序分别写进各游戏的签到缓存（/全体签到详情 照这个顺序列出）。
-    tell 为真时（00:05 的定时任务），超级用户自己的账号说登录已过期，就私聊告诉他（见 notices.py）。
+    tell 为真时（零点的定时任务），超级用户自己的账号说登录已过期，就私聊告诉他（见 notices.py）。
     """
     games = games or SIGN_GAMES
     async with signing_now:  # /全体签到 赶上每晚那一轮：等它签完再签（都是“请勿重复签到”），同一个账号不会被两轮同时刷新

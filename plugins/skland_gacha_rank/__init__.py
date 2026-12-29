@@ -80,7 +80,7 @@ ARKNIGHTS = Game(
 GAMES = (ENDFIELD, ARKNIGHTS)
 
 
-@scheduler.scheduled_job("cron", hour=1, minute=15, timezone="Asia/Shanghai", id="skland_gacha_rank_recount", misfire_grace_time=3600)
+@scheduler.scheduled_job("cron", hour=0, minute=30, timezone="Asia/Shanghai", id="skland_gacha_rank_recount", misfire_grace_time=3600)
 async def _recount() -> None:
     """每晚把所有人重算一次：什么算 UP 取决于卡池表，而卡池表随游戏更新变化。"""
     for game in GAMES:

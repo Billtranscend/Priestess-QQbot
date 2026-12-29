@@ -16,7 +16,7 @@ from .status import Status
 from .tiers import COMMAND_WINDOW, SANITY_WINDOW, Member, day_of
 
 KEEP_DAYS = 14
-FRESH = 6 * 3600  # 这么久以内读到的状态才算这一晚的（01:08 那一轮用 00:30 同步时读到的）
+FRESH = 6 * 3600  # 这么久以内读到的状态才算这一晚的（00:20 那一轮用 00:05 同步时读到的）
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS roles (role INTEGER PRIMARY KEY, game TEXT NOT NULL, first_read REAL NOT NULL,
                                   read_at REAL, last_online INTEGER) WITHOUT ROWID;

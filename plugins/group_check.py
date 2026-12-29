@@ -1,6 +1,6 @@
 """向平台核对我记着的群和好友：叫什么，还在不在，开没开主动发言。平台不主动说群名和昵称，也不说群解散了。
 
-每天北京时间 0:00 查一遍，赶在夜里的签到之前；所有者发 /群检查 马上查。新进的群（连同开没开主动发言）、新加的好友当场问一次。
+每天北京时间 23:50 查一遍，赶在零点的签到之前；所有者发 /群检查 马上查。新进的群（连同开没开主动发言）、新加的好友当场问一次。
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ import asyncio
 import time
 from collections import Counter
 from datetime import datetime
+from datetime import time as time_of_day
 
 from priestess import answer, bot, command, logger, on_event
 from priestess.app import in_background, on_start, scheduler
@@ -26,7 +27,8 @@ UNANSWERED_IN_A_ROW = 3  # 问开关接连这么多次问不到，多半是问�
 JOINED_FOR = 5  # 秒：刚进的群等这么久再问
 AFTER_START = 120  # 秒：启动后等这么久再补问，先让别的忙完
 OVERDUE = 20 * 3600  # 秒：上次查完过了这么久，启动后就补查一次
-TONIGHT = 18  # 北京时间这个钟点以后不补，等当晚那一次
+CHECK_AT = time_of_day(23, 50)  # 北京时间
+TONIGHT = time_of_day(18)  # 从这时起到 CHECK_AT 不补，等当晚那一次
 CHECKED = "groups_checked_at"
 
 _next_turn = 0.0  # 下一次询问不早于这时（time.monotonic）
@@ -122,7 +124,7 @@ async def _name_friends() -> None:
         logger.info(f"Group check: friends without a name: {dict(Counter([await _tried(chat) for chat in nameless]))}")
 
 
-@scheduler.scheduled_job("cron", hour=0, minute=0, id="group_check", misfire_grace_time=3600)
+@scheduler.scheduled_job("cron", hour=CHECK_AT.hour, minute=CHECK_AT.minute, id="group_check", misfire_grace_time=3600)
 async def _every_day() -> None:
     await check_groups()
     await ask_closed()
@@ -137,7 +139,8 @@ async def _start() -> None:
 async def _catch_up() -> None:
     """昨晚那次检查我不在的，补上。"""
     await asyncio.sleep(AFTER_START)
-    if time.time() - float(bot.people.meta(CHECKED) or 0) > OVERDUE and datetime.now(scheduler.timezone).hour < TONIGHT:
+    overdue = time.time() - float(bot.people.meta(CHECKED) or 0) > OVERDUE
+    if overdue and not TONIGHT <= datetime.now(scheduler.timezone).time() < CHECK_AT:
         await _every_day()
 
 

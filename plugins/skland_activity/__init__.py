@@ -1,8 +1,8 @@
 """活跃档：每晚的抽卡同步、竞速和配装采集读不读一个成员（规则见 tiers.py）。普通模块，不是插件。
 
-- 两款游戏 00:30 的同步，每日那一项先调 gate：读这个成员每个角色的状态（明日方舟 player/info，终末地名片），
+- 两款游戏 00:05 的同步，每日那一项先调 gate：读这个成员每个角色的状态（明日方舟 player/info，终末地名片），
   记下来，再定这一晚读不读他的抽卡记录。绑定后、手动更新等别的同步不经过这里，照旧立刻读。
-- 01:08 的竞速和配装（plugins/endfield_guide/echoes.py）调 stored_verdict：用 00:30 读到的终末地状态。
+- 00:20 的竞速和配装（plugins/endfield_guide/echoes.py）调 stored_verdict：用 00:05 那一轮读到的终末地状态，还没读到的人照读。
 - 指令（B）在办之前由这里的 _remember 记下，记在发的人的 openid 下面。
 - 一晚读不到状态的人超过 max(BRAKE_MIN, BRAKE_SHARE)，这一晚剩下的都照读（读不到状态的本来就照读）。刹车记在内存里，重启后从头数。
 - 两款游戏的同步同时读到同一个森空岛账号时排队（_accounts），另一个同步刚刷新掉的 cred_token 换成刷新后的（_tokens）。
@@ -177,7 +177,7 @@ async def _save_tokens(users: dict[int, SkUser], before: dict[int, tuple[str, st
 
 
 def stored_verdict(game: str, last_read: float | None, *, roles: list[int], openids: list[str]) -> str:
-    """用这一晚已经读到的状态定档（不发请求）：01:08 的竞速和配装用。"""
+    """用这一晚已经读到的状态定档（不发请求）：00:20 的竞速和配装用。"""
     now = time.time()
     if braked(game, now):
         return tiers.READ

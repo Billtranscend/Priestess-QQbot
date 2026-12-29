@@ -92,7 +92,7 @@ plugins/
   skland/                      森空岛层：请求、登录、重试和限速（api/、pace.py），接口返回的数据（schemas/，一个接口一个文件），
                                数据表（model.py、db_handler.py、migrations/），凭证刷新、账号和角色的同步、绑定、签到、
                                抽卡统计（services/，gacha.py 是记录页和欧非榜共用的），角色和签到的指令（commands/），
-                               每晚的签到（nightly/，00:05 一轮签完两款），回复里的下一步按钮（next_steps.py），用模板画的图（render.py、templates/）
+                               每晚的签到（nightly/，零点一过一轮签完两款），回复里的下一步按钮（next_steps.py），用模板画的图（render.py、templates/）
   skland_health/               账号体检；inactive.py 是 14 天规则的判断；returning.py 给 14 天内重新绑定的补回抽卡记录；
                                backup.py 是删除前的备份（backups/skland-health/ 下只追加的 .jsonl）
   skland_away.py               疑似已离开的成员（不在机器人任何群里、也不是好友）：先停掉为他跑的定时任务，满 7 天还是这样，体检时解绑

@@ -213,7 +213,7 @@ QQ  <-->  QQ 开放平台  <-- WebSocket / HTTP -->  priestess/  <-->  plugins/
 
 ## 群名，和机器人退出的群
 
-- 平台不给群号，但给群名。机器人进群时和每天北京时间 0 点，向平台查一遍各群的群名，记在 `data/official_bridge/idmap.sqlite3` 的 `groups` 表里，
+- 平台不给群号，但给群名。机器人进群时和每天北京时间 23:50，向平台查一遍各群的群名，记在 `data/official_bridge/idmap.sqlite3` 的 `groups` 表里，
   群改名后第二天跟上。日志里的 `group XXXX` 是群的 OpenID 的前四位，对着这张表就知道是哪个群。超级用户发 `/群检查` 可以马上查一遍。
 - 机器人被移出的群，以及平台说已经不存在的群，它的记录马上全部删掉。
   之后再被拉进来，就是一个新群。

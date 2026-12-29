@@ -17,7 +17,7 @@ from . import commands as commands
 from .erasing import erase_blocked as erase_blocked
 
 
-@scheduler.scheduled_job("cron", hour=0, minute=45, id="erase_blocked")  # 赶在 01:08 的通关数据采集之前
+@scheduler.scheduled_job("cron", hour=0, minute=18, id="erase_blocked")  # 赶在 00:20 的通关数据采集之前
 @on_start
 async def _erase_blocked() -> None:
     try:

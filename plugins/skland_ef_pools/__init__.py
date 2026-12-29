@@ -174,10 +174,10 @@ async def _refresh_when_needed() -> None:
         logger.warning(f"Endfield pool table not refreshed: {type(e).__name__}")
 
 
-@scheduler.scheduled_job("cron", hour=0, minute=10, timezone="Asia/Shanghai", id="skland_ef_pools_official_page",
+@scheduler.scheduled_job("cron", hour=0, minute=2, timezone="Asia/Shanghai", id="skland_ef_pools_official_page",
                          misfire_grace_time=3600)
 async def _read_official_page() -> None:
-    """赶在每晚同步抽卡记录（00:30）之前：里面写着要去拉哪几种卡池。"""
+    """赶在每晚同步抽卡记录（00:05）之前：里面写着要去拉哪几种卡池。"""
     try:
         await official_page.refresh()
     except (httpx.HTTPError, TimeoutError, OSError) as e:  # 照用上次读到的，明天再看

@@ -37,7 +37,7 @@ def login_expired(exc: BaseException) -> bool:
     return "使用token获得认证代码失败" in said and "登录已过期" in said
 
 
-DAY_STARTS = (0, 30)  # 每晚同步的时刻（北京时间，时、分）：两款游戏的 TRIGGER 和这里的“一晚”都从这里算
+DAY_STARTS = (0, 5)  # 每晚同步的时刻（北京时间，时、分）：两款游戏的 TRIGGER 和这里的“一晚”都从这里算
 
 
 def daily_slot(now: datetime) -> str:
@@ -50,7 +50,7 @@ def daily_slot(now: datetime) -> str:
 
 def _new_night(stored: str, now: datetime) -> bool:
     """存着的那一晚已经过去。按时间比，不按字符串：时刻改早以后，旧时刻记下的这一晚（如今天 01:00）
-    还在新的这一晚（今天 00:30）之后，不算又到了一晚，不会在白天多同步一次。读不懂的记录算过去了。"""
+    还在新的这一晚（今天 00:05）之后，不算又到了一晚，不会在白天多同步一次。读不懂的记录算过去了。"""
     try:
         return datetime.fromisoformat(stored) < datetime.fromisoformat(daily_slot(now))
     except ValueError:

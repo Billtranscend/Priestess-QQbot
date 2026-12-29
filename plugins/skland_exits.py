@@ -31,7 +31,8 @@ ANSWER_SECONDS = 60  # 一次请求从发出到收完的上限：httpx 的超时
 LIMITS = httpx.Limits(max_connections=None, max_keepalive_connections=10, keepalive_expiry=12)
 MAX_POOLS = 32  # 每个出口对每个网站各一个客户端：换过出口以后，旧的不能一直留着。
 # 森空岛的防火墙按来源地址统计发往 /api/v1 的全部请求，刷新不单独计：每分钟 347 个持续一分钟未遇拦截，
-# 一分钟内的第 353 个被拦。余下的每分钟约 50 个留给成员自己的指令：最忙的一分钟也只有几条指令。
+# 一分钟内的第 353 个被拦。余下的每分钟约 50 个留给成员自己的指令，它们不排队：白天最忙的一分钟有近三十条。
+# 零点前后指令少，签到和预刷新可以再快一点，见 plugins/skland/nightly/workers.py。
 API_PER_MINUTE = 300
 
 _address: ContextVar[str | None] = ContextVar("skland_exit_address", default=None)

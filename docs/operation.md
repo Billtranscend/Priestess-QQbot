@@ -129,12 +129,11 @@ sudo systemctl start priestess
 
 | 时间 | 做什么 | 代码在哪 |
 |---|---|---|
-| 00:00 | 查一遍各群的群名，清掉已解散的群 | `group_check` |
-| 00:05 | 两款游戏自动签到 | `skland/nightly` |
-| 00:30 | 两款游戏的抽卡记录自动同步 | `skland_auto_gacha`、`skland_ark_gacha` |
-| 00:45 | 封禁名单上的人还绑着什么的，删掉 | `bans` |
-| 01:08 | 收集高难关卡战绩和成员的配装，更新竞速榜和终末地资料卡上的统计 | `endfield_guide` |
-| 01:15 | 两款游戏的欧非榜全员重算 | `skland_gacha_rank` |
+| 00:00 | 两款游戏自动签到（零点过半分钟开始） | `skland/nightly` |
+| 00:05 | 两款游戏的抽卡记录自动同步，签到没完就等它 | `skland_auto_gacha`、`skland_ark_gacha` |
+| 00:18 | 封禁名单上的人还绑着什么的，删掉 | `bans` |
+| 00:20 | 收集高难关卡战绩和成员的配装，更新竞速榜和终末地资料卡上的统计 | `endfield_guide` |
+| 00:30 | 两款游戏的欧非榜全员重算 | `skland_gacha_rank` |
 | 02:10 | 汇总已绑定账号的明日方舟练度，干员资料卡用它 | `arknights_wiki` |
 | 04:00 | [账号体检](#账号体检)：细查当晚没签上的账号，失效的解绑 | `skland_health` |
 | 04:40 | 补齐缺少的明日方舟技能图标、干员头像和半身立绘 | `skland_resource_resilience` |
@@ -143,6 +142,7 @@ sudo systemctl start priestess
 | 09:00 | 更新明日方舟的数据和终末地卡池表 | `skland_resource_resilience`、`skland_ef_pools` |
 | 10:30 | 卫戍榜统计 | `arknights_garrison` |
 | 23:30 | 签到前先把各账号的森空岛 token 刷新好 | `skland/nightly`、`skland_exits` |
+| 23:50 | 查一遍各群的群名，清掉已解散的群 | `group_check` |
 
 **隔一阵查一次**
 

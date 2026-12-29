@@ -6,17 +6,22 @@ import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from itertools import islice
 
 from plugins import skland_exits as exits
 
 from ..pace import Pace, paced_by
+from ..services.sign import BEIJING
 from . import accounts
 
 SIGN_READ_SIZE = 200  # 每个出口只预取一批，避免后面账号的凭证在排队时过期
-API_PER_MINUTE = exits.API_PER_MINUTE
+# 零点前后每个出口每分钟的请求数，比平时（exits.API_PER_MINUTE）多一点：那时最忙的一分钟不到十条指令，
+# 余下的每分钟约 25 个够它们用。不能再多：一分钟到 353 个就被拦三分钟，比省下的十几秒长得多。
+NIGHT_PER_MINUTE = 325
+NIGHT_HOURS = (23, 0)
 
-_pace = Pace(api=API_PER_MINUTE, refresh=API_PER_MINUTE)  # refresh 道与 api 道同速，只用来数这一轮刷新了几次
+_pace = Pace(api=NIGHT_PER_MINUTE, refresh=NIGHT_PER_MINUTE)  # refresh 道与 api 道同速，只用来数这一轮刷新了几次
 _extra_paces: dict[str, Pace] = {}  # 按地址跨轮保留，预刷新遇到的停顿在签到时仍然有效。
 
 
@@ -24,6 +29,11 @@ _extra_paces: dict[str, Pace] = {}  # 按地址跨轮保留，预刷新遇到的
 class Exit:
     address: str | None
     pace: Pace
+
+
+def per_minute() -> int:
+    """现在每个出口每分钟问多少次。白天的 /全体签到 和启动后的补签按平时的来，给成员的指令多留一些。"""
+    return NIGHT_PER_MINUTE if datetime.now(BEIJING).hour in NIGHT_HOURS else exits.API_PER_MINUTE
 
 
 async def live_exits() -> tuple[list[Exit], int]:
@@ -35,8 +45,10 @@ async def live_exits() -> tuple[list[Exit], int]:
             live.append(Exit(None, _pace))
             continue
         if address not in _extra_paces:
-            _extra_paces[address] = Pace(api=API_PER_MINUTE, refresh=API_PER_MINUTE)
+            _extra_paces[address] = Pace(api=NIGHT_PER_MINUTE, refresh=NIGHT_PER_MINUTE)
         live.append(Exit(address, _extra_paces[address]))
+    for route in live:
+        route.pace.run_at(per_minute())
     return live, down
 
 

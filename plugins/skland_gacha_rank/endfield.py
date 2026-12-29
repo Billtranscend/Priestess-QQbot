@@ -18,7 +18,7 @@ from .ranking import MIN_UP, Board, Shown
 
 WIDTH = 860
 SNAPSHOT_VERSION = 4  # 计算方法或 Stat 的字段变了就加一，这样之前保存的数字都不会再用
-BASIS = f"数据来自已保存的抽卡记录（00:30–01:30 自动更新，不常玩的人隔几天；不含免费十连和当前垫抽），至少出过 {MIN_UP} 个 UP 才参与排名"
+BASIS = f"数据来自已保存的抽卡记录（00:05–00:40 自动更新，不常玩的人隔几天；不含免费十连和当前垫抽），至少出过 {MIN_UP} 个 UP 才参与排名"
 
 
 @dataclass

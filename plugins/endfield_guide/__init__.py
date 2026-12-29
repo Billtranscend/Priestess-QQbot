@@ -585,7 +585,7 @@ td:last-child { width: 316px; white-space: nowrap; text-align: center; }
 """
 
 BOARD_WIDTH = 860
-BOARD_FOOT = "用时与阵容来自森空岛最佳记录，精确到秒；阵容数字为 等级·潜能。数据 00:30–01:30 更新，不常玩的人隔几天<br>不想上榜可发 /攻略统计 退出"
+BOARD_FOOT = "用时与阵容来自森空岛最佳记录，精确到秒；阵容数字为 等级·潜能。数据 00:05–00:40 更新，不常玩的人隔几天<br>不想上榜可发 /攻略统计 退出"
 
 
 def _rank(n: int) -> str:
@@ -816,10 +816,10 @@ async def monument_speed(asked: Asked) -> None:
 # ── 定时采集 ───────────────────────────────────────────────────────────
 
 
-@scheduler.scheduled_job("cron", hour=1, minute=8, timezone="Asia/Shanghai", id="endfield_guide_collect", misfire_grace_time=3600)
+@scheduler.scheduled_job("cron", hour=0, minute=20, timezone="Asia/Shanghai", id="endfield_guide_collect", misfire_grace_time=3600)
 async def _collect() -> None:
-    """每晚一趟，01:08：通关记录和干员配装一起采集，每人只刷新一次令牌。刚过一点的那几分钟森空岛名片接口常超时（504），
-    所以晚几分钟开始。那时明日方舟的同步已经做完，同时问森空岛的不超过两个任务、10 个 worker（和以前两款抽卡同步一起跑时一样）。"""
+    """每晚一趟，00:20：通关记录和干员配装一起采集，每人只刷新一次令牌。两款抽卡同步这时大多已经做完，没做完也不要紧：
+    三项一起跑时森空岛没有变慢。避开一点刚过的那几分钟：森空岛名片接口常超时（504）。"""
     with contextlib.suppress(Exception):  # 开始、结束和失败的日志由 collect 自己记
         await echo_store.collect(build_store, gated=True)
 

@@ -31,6 +31,10 @@ class Pace:
         self.counts: Counter[str] = Counter()
         self.reset()
 
+    def run_at(self, per_minute: int) -> None:
+        """所有的道改成每分钟这么多个。"""
+        self._interval = dict.fromkeys(self._interval, 60 / per_minute)
+
     def reset(self) -> None:
         """新一轮从正常速度开始，上一轮的停顿和已排好的请求仍然有效。"""
         self._factor = 1.0
