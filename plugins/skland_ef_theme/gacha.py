@@ -7,14 +7,13 @@
 页面上还有抽数里程碑的赠礼、免费十连和记录开始的日期。记录属于某个角色（`character_id`）：
 成员的默认角色，或者用「角色2」选的角色。
 
-一张图只放一类卡池：
-  限定池和武器池     放得下就一列卡池，太高了就分成两列，再到三列，
-                      三列仍放不下就分页（限定池 1/2、2/2 ……）；
-  其他卡池            常驻池，一次性的新手池放在它下面，只有一列。
+一张图只放一类卡池。每个卡池是一条竖着的时间线，从上往下由新到旧，一行一个六星，左边是这个卡池的第几抽，
+右边是这个六星用了多少抽。放不下就分页，一个卡池可以断在两行之间，接到下一张（paginate）。
+其他卡池是常驻池，一次性的新手池放在它下面。
 
 限定池包含所有可能出限定干员的卡池：限定寻访、辉光庆典（联合寻访）和重构寻访，最新的在前。
 卡池怎么分类、保底怎么累计、什么算 UP、各个平均怎么算，都在 plugins/skland/services/gacha.py。
-“放得下”是指成图的像素高度（MAX_HEIGHT_PX）。各卡池的高度先在浏览器里测量：页面排好版但不绘制。
+各行画多高写在 Row.height，页面照着画，所以分页时不用先在浏览器里量。
 
 记录一次只显示一类的一页，默认第一页。点图后的按钮翻页，也可以发 /zmd抽卡记录 武器池 第2页。
 不带参数的指令什么都不画：它回答记录里每一类卡池各一个按钮，
@@ -42,7 +41,7 @@ from typing import Any
 import httpx
 from playwright.async_api import TimeoutError as PageTimeout
 
-from plugins import browser, ef_theme
+from plugins import ef_theme
 from plugins.command_words import PullsAsked, asks_pulls, code_for, pulls_asked, role_index, with_role
 from plugins.members import MemberId, member_id
 from plugins.shared import heybox_hint, heybox_hints_left
@@ -64,14 +63,11 @@ from priestess.qq.outbox import NotSent
 
 LOCAL_DIR = Path(__file__).with_name("templates")
 TEMPLATE = "ef_gacha.html.jinja2"
-COLUMN_WIDTH, COLUMN_GAP, PAGE_PADDING = 250, 10, 18  # CSS 像素；卡池卡片总是这么宽
-MAX_COLUMNS = 3
-# 按列数决定的设备缩放：窄图画得大一些，在手机上仍然清晰。放不放得下按它算；三列的图定下来以后高度还有余地，
-# 就再放大，最多到 SHARPEST（scale_for）：深色底上的小字，1.5 倍放大了看是糊的。
-SCALE = {1: 2.5, 2: 2.0, 3: 1.5}
-SHARPEST = 2.0
-# 发送的图片最大高度，按绘制后的像素算。WebP 每边上限 16383 像素，这么高的图 QQ 收得下。
-MAX_HEIGHT_PX = 16000
+PAGE_WIDTH, SCALE = 860, 1.5  # CSS 像素、设备缩放：这么宽的图在手机上不放大也看得清
+# 分页用的高度，CSS 像素：一张图最高多少，第一张和后面几张的页头（第一张还有说明和统计数字），一个卡池除了各行以外
+# 占多少。页头是按多数记录量的，说明多折一行时图就高一点，不影响画对。
+TALLEST, FIRST_HEAD, LATER_HEAD, POOL_HEAD = 2100, 370, 200, 74
+KEEP = 3  # 一个卡池断在两张图里时，两头都至少有这么多行
 CN = timezone(timedelta(hours=8))
 NO_RECORDS = "暂无抽卡记录，请先发送 /zmd抽卡记录更新 拉取数据"
 OTHER_NO_RECORDS = "对方还没有保存的终末地抽卡记录"
@@ -83,7 +79,7 @@ NOT_DRAWN = "抽卡记录图片生成失败，请稍后再试"
 NOT_ON_RECORD = "没有「{}」的抽卡记录，可以看的有：{}"
 
 
-# ── 卡池卡片上的各行 ─────────────────────────────────────────────
+# ── 时间线上的各行 ─────────────────────────────────────────────
 
 FIVE = 5
 UNLISTED_OPEN = 14 * 86400  # 资料库和官方公告里都没有的卡池：最后一抽在两周内就当它还开着
@@ -142,22 +138,29 @@ def gifts_of(rules: list[dict], paid: int) -> dict[int, list[dict]]:
     for rule in rules:
         step = rule["every"] or paid + 1  # 只送一次的是 0：一步就跨到最后面
         for n, at in enumerate(range(rule["at"], paid + 1, step)):
-            gifts[at].append({**rule["items"][n % len(rule["items"])], "at": at})
+            gifts[at].append(rule["items"][n % len(rule["items"])])
     return gifts
 
 
 @dataclass(slots=True)
 class Row:
-    """卡片上的一行：一个六星，一次没出六星的免费十连（没有 pull），或者一件赠礼。"""
+    """时间线上的一行：一个六星，一次没出六星的免费十连（没有 pull），一件赠礼，或者最后一个六星之后又垫了多少抽（waiting）。"""
 
     ts: int
     pull: Pull | None = None
     gift: dict | None = None
     free: bool = False
-    count: int = 0  # 这个六星用了多少抽；免费十连不算抽数
+    waiting: bool = False
+    at: int = 0  # 这个卡池的第几抽；免费十连不算抽数，是 0
+    count: int = 0  # 这个六星用了多少抽，或者垫了多少抽
     fives: list[tuple[str, int]] = field(default_factory=list)  # 这一段里的（五星，个数），按 id 排
     sixes: int = 1  # 同一次十连里出了几个六星
-    last: bool = True  # 是其中最后出的：图上在最上面，“十连 N 金”标在它头上
+    last: bool = True  # 是其中最后出的：图上在最上面，“十连 N 金”标在它旁边
+
+    @property
+    def height(self) -> int:
+        """这一行画多高，CSS 像素。"""
+        return 36 if self.waiting else 44 if self.free or self.gift else 57
 
 
 def _free_rows(ts: int, pulls: list[Pull]) -> list[Row]:
@@ -171,7 +174,7 @@ def _free_rows(ts: int, pulls: list[Pull]) -> list[Row]:
 
 
 def rows_of(pool: EfPool, gifts: dict[int, list[dict]]) -> list[Row]:
-    """卡片上的各行，从早到晚。抽数从上一个付费抽出的六星之后数起，只数这个卡池里的；武器池每一期重新数。"""
+    """一个卡池的各行，从早到晚。抽数从上一个付费抽出的六星之后数起，只数这个卡池里的；武器池每一期重新数。"""
     rows, fives, count, paid, restarts = [], Counter(), 0, 0, pool.restarts
     for ts, group in groupby(pool.pulls, key=lambda pull: pull.ts):
         pulls = list(group)
@@ -186,117 +189,76 @@ def rows_of(pool: EfPool, gifts: dict[int, list[dict]]) -> list[Row]:
                 fives[pull.item_id] += 1
             elif pull.rarity == EF_SIX:
                 last = pull is sixes[-1]
-                rows.append(Row(ts, pull, count=count, fives=sorted(fives.items()), sixes=len(sixes), last=last))
+                rows.append(Row(ts, pull, at=paid, count=count, fives=sorted(fives.items()), sixes=len(sixes), last=last))
                 count, fives = 0, Counter()
-            rows += [Row(ts, gift=gift) for gift in gifts.get(paid, ())]
+            rows += [Row(ts, gift=gift, at=paid) for gift in gifts.get(paid, ())]
     return rows
+
+
+def timeline(pool: EfPool, gifts: dict[int, list[dict]]) -> list[Row]:
+    """图上从上到下的各行：由新到旧，最上面是还没出六星的抽数（刚出了六星就没有这一行）。"""
+    rows = rows_of(pool, gifts)[::-1]
+    return [Row(pool.newest, waiting=True, at=pool.paid, count=pool.pity), *rows] if pool.pity else rows
 
 
 # ── 图片 ───────────────────────────────────────────────────────
 
 
-@dataclass
-class Section:
-    title: str
-    pools: list
+@dataclass(slots=True)
+class Part:
+    """一个卡池画在一张图上的一段。"""
+
+    pool: Any  # EfPool，明日方舟的是 PoolView
+    rows: list
+    above: bool = False  # 更新的几行在上一张图里
+    below: bool = False  # 更早的几行在下一张图里
 
 
-@dataclass
-class Column:
-    sections: list[Section]
-
-
-@dataclass
+@dataclass(slots=True)
 class Sheet:
     """一张图。"""
 
-    kind: str  # 明日方舟按它找统计数字（plugins/skland_ark_gacha/page.py）
     title: str
-    columns: list[Column]
-    tiles: tuple[str, ...] = ()
-    part: str = ""  # 一类卡池需要好几张图时为 "1/2" 这样的编号
-    scale: float = 0.0  # 设备缩放；没有指定时按列数决定（同一组图片共用一个）
-    label: str = field(init=False, default="")
-
-    def __post_init__(self) -> None:
-        self.label = f"{self.title} {self.part}".strip()
-        self.scale = self.scale or SCALE[min(len(self.columns), MAX_COLUMNS)]
+    parts: list[Part]
+    number: int = 1
+    total: int = 1
 
     @property
-    def width(self) -> int:
-        return len(self.columns) * COLUMN_WIDTH + (len(self.columns) - 1) * COLUMN_GAP
+    def part(self) -> str:
+        """一类卡池要好几张图时为 "1/2" 这样的编号。"""
+        return f"{self.number}/{self.total}" if self.total > 1 else ""
 
     @property
-    def page_width(self) -> int:
-        return self.width + 2 * PAGE_PADDING
-
-    @property
-    def col_width(self) -> int:
-        return COLUMN_WIDTH
-
-    @property
-    def padding(self) -> int:
-        return PAGE_PADDING
+    def label(self) -> str:
+        return f"{self.title} {self.part}".strip()
 
 
-def _split(heights: list[float], columns: int) -> list[list[int]]:
-    """把连续的卡池分成 `columns` 段，让最高的一段尽可能矮。"""
-    def runs(cap: float) -> list[list[int]]:
-        out, total = [[]], 0.0
-        for i, h in enumerate(heights):
-            if out[-1] and total + COLUMN_GAP + h > cap:
-                out.append([])
-                total = 0.0
-            total += h + (COLUMN_GAP if len(out[-1]) else 0)
-            out[-1].append(i)
-        return out
-
-    low, high = max(heights), sum(heights) + COLUMN_GAP * len(heights)
-    for _ in range(40):
-        middle = (low + high) / 2
-        low, high = (low, middle) if len(runs(middle)) <= columns else (middle, high)
-    return runs(high)
-
-
-def _column_height(heights: list[float], run: list[int]) -> float:
-    return sum(heights[i] for i in run) + COLUMN_GAP * (len(run) - 1)
-
-
-def arrange(
-    heights: list[float], chrome: float, counts: tuple[int, ...] = tuple(range(1, MAX_COLUMNS + 1)),
-) -> list[list[list[int]]]:
-    """一类卡池的：图片 -> 列 -> 卡池编号。
-
-    `heights`：各卡池卡片的高度（CSS 像素），按显示顺序；`chrome`：页面上其他所有部分。
-    按 `counts` 依次试列数：图片能保持在 MAX_HEIGHT_PX 以下就一列，否则两列，再否则三列；再多的卡池
-    接着放到更多的三列图片里。单个卡池比整张图还高时，仍然单独占一列。
-    """
-    for columns in counts:
-        runs = _split(heights, columns)
-        tallest = max(_column_height(heights, run) for run in runs)
-        if (chrome + tallest) * SCALE[len(runs)] <= MAX_HEIGHT_PX or len(heights) == 1:
-            return [runs]
-    room = MAX_HEIGHT_PX / SCALE[MAX_COLUMNS] - chrome
-    runs, total = [[]], 0.0
-    for i, h in enumerate(heights):
-        if runs[-1] and total + COLUMN_GAP + h > room:
-            runs.append([])
-            total = 0.0
-        total += h + (COLUMN_GAP if runs[-1] else 0)
-        runs[-1].append(i)
-    return [runs[i : i + MAX_COLUMNS] for i in range(0, len(runs), MAX_COLUMNS)]
+def paginate(
+    pools: list[tuple[Any, list]], first: int = FIRST_HEAD, later: int = LATER_HEAD, head: int = POOL_HEAD,
+) -> list[list[Part]]:
+    """各卡池从上往下排进几张图里，明日方舟的页面也用它（它的页头高一些）。
+    一张图剩下的地方放不下整个卡池时，在两行之间断开；断不出 KEEP 行的，整个放到下一张。"""
+    pages, room = [[]], TALLEST - first
+    for pool, rows in pools:
+        start = 0
+        while start < len(rows):
+            left, used = rows[start:], head
+            fits = sum(1 for row in left if (used := used + row.height) <= room)
+            if fits < len(left):
+                fits = min(fits, len(left) - KEEP)
+                if fits < KEEP and pages[-1]:
+                    pages.append([])
+                    room = TALLEST - later
+                    continue
+                fits = max(fits, KEEP)
+            shown = left[:fits]
+            pages[-1].append(Part(pool, shown, above=start > 0, below=fits < len(left)))
+            room -= head + sum(row.height for row in shown)
+            start += fits
+    return pages
 
 
-def scale_for(pictures: list[list[list[int]]], heights: list[float], chrome: float) -> float:
-    """`arrange` 分好的几张图共用的设备缩放：最高的一张还不到 MAX_HEIGHT_PX 时尽量画大。"""
-    tallest = max(_column_height(heights, run) for runs in pictures for run in runs)
-    return max(SCALE[max(map(len, pictures))], min(SHARPEST, MAX_HEIGHT_PX / (chrome + tallest)))
-
-
-def _templates(
-    record: EfRecord, sheet: Sheet, *, avatar_url: str, nickname: str, role_id: str,
-    gifts: dict[str, dict[int, list[dict]]],
-) -> dict[str, Any]:
+def _templates(record: EfRecord, sheet: Sheet, *, avatar_url: str, nickname: str, role_id: str) -> dict[str, Any]:
     return {
         "avatar_url": avatar_url,
         "nickname": nickname,
@@ -304,7 +266,6 @@ def _templates(
         "record": record,
         "ahead": lambda line: ahead(line, _closings(), time.time()),
         "view": sheet,
-        "rows": lambda pool: rows_of(pool, gifts.get(pool.pool_id, {})),
         "ef_css": ef_theme.css(),
     }
 
@@ -417,26 +378,7 @@ def day(ts: int) -> str:
 
 
 FILTERS = {"month_day": month_day, "day": day, "item_icon": item_icon}
-_MEASURE = """async () => {
-  await document.fonts.ready;
-  const pools = [...document.querySelectorAll('.pool')].map(e => e.getBoundingClientRect().height);
-  return {total: document.documentElement.scrollHeight, pools};
-}"""
-
-
-async def measure(record: EfRecord, sheet: Sheet, **context: Any) -> tuple[list[float], float]:
-    """（每个卡池卡片的高度，页面其余部分的高度），所有卡池放在同一列时测量。"""
-    html = render.fill(LOCAL_DIR, TEMPLATE, FILTERS, **_templates(record, sheet, **context))
-    async with browser.new_page(viewport={"width": sheet.page_width, "height": 1}) as page:
-        await page.goto(LOCAL_DIR.as_uri())
-        await page.set_content(html, wait_until="domcontentloaded")
-        sizes = await page.evaluate(_MEASURE)
-    heights = [float(h) for h in sizes["pools"]]
-    return heights, float(sizes["total"]) - sum(heights) - COLUMN_GAP * max(0, len(heights) - 1)
-
-
 LIMITED, WEAPONS, OTHERS = KINDS = ("限定池", "武器池", "其他卡池")  # 图片的标题，也是指令后面能写的卡池类型
-TILES = {LIMITED: ("special",), WEAPONS: ("weapon", "arsenal")}  # 按高度排版的两类，各有哪些统计块
 
 
 def _by_kind(record: EfRecord) -> dict[str, list[EfPool]]:
@@ -450,61 +392,30 @@ def kinds_of(record: EfRecord) -> list[str]:
     return list(_by_kind(record))
 
 
-def _other_sheet(record: EfRecord) -> Sheet:
-    """常驻池，新手池放在它下面。"""
-    sections = {"standard": Section("常驻池", record.standard), "beginner": Section("新手池", record.beginner)}
-    sections = {tile: section for tile, section in sections.items() if section.pools}
-    return Sheet(OTHERS, OTHERS, [Column(list(sections.values()))], tuple(sections))
-
-
-async def plan(record: EfRecord, kind: str, **context: Any) -> list[Sheet]:
-    """这一类卡池的图；没抽过这一类时是空的。限定池和武器池先在浏览器里量出各卡池的高度，再分列、分图。"""
-    pools = _by_kind(record).get(kind)
-    if not pools:
-        return []
-    if kind == OTHERS:
-        return [_other_sheet(record)]
-    tiles, one_column, scale = TILES[kind], [[list(range(len(pools)))]], 0.0
-    try:
-        heights, chrome = await measure(record, Sheet(kind, kind, [Column([Section(kind, pools)])], tiles), **context)
-        pictures = arrange(heights, chrome) if len(heights) == len(pools) else one_column
-        scale = scale_for(pictures, heights, chrome)
-    except Exception as e:  # 一列很高也仍然是一张正确的图
-        logger.warning(f"Endfield gacha page: layout not measured ({type(e).__name__}: {e})")
-        pictures = one_column
-    sheets = []
-    for n, runs in enumerate(pictures, 1):
-        columns = [
-            Column([Section(kind if not i else f"{kind} 续", [pools[j] for j in run])]) for i, run in enumerate(runs)]
-        part = f"{n}/{len(pictures)}" if len(pictures) > 1 else ""
-        sheets.append(Sheet(kind, kind, columns, tiles if n == 1 else (), part, scale))
-    return sheets
-
-
-async def render_sheet(record: EfRecord, sheet: Sheet, **context: Any) -> bytes:
-    return await render.template_to_pic(
-        LOCAL_DIR, TEMPLATE, width=sheet.page_width, scale=sheet.scale, filters=FILTERS,
-        **_templates(record, sheet, **context))
+def plan(record: EfRecord, kind: str, gifts: dict[str, dict[int, list[dict]]]) -> list[Sheet]:
+    """这一类卡池的图；没抽过这一类时是空的。gifts：卡池 id -> 第几抽触发了哪些赠礼。"""
+    pools = [(pool, timeline(pool, gifts.get(pool.pool_id, {}))) for pool in _by_kind(record).get(kind, [])]
+    pages = paginate(pools) if pools else []
+    return [Sheet(kind, parts, number, len(pages)) for number, parts in enumerate(pages, 1)]
 
 
 async def render_one(
     record: EfRecord, *, kind: str, page: int | None, avatar_url: str, nickname: str, role_id: str,
 ) -> tuple[Sheet, bytes, int, int] | None:
-    """量完这一类卡池才能确定页数，只渲染所选页，返回排版、图片、实际页码和总页数。"""
+    """只画所选的一页，返回排版、图片、实际页码和总页数；没抽过这一类时是 None。"""
     try:
         rules = _gift_rules()
         gifts = {pool.pool_id: gifts_of(rules.get(pool.pool_id, []), pool.paid) for pool in record.pools}
     except Exception as e:  # 页面照样渲染，只是没有赠礼那几行
         logger.warning(f"Endfield gacha page: gifts unavailable: {type(e).__name__}")
         gifts = {}
-    context = {"avatar_url": avatar_url, "nickname": nickname, "role_id": role_id, "gifts": gifts}
-    sheets = await plan(record, kind, **context)
-    if not sheets:
+    if not (sheets := plan(record, kind, gifts)):
         return None
-    total = len(sheets)
-    number = min(max(page or 1, 1), total)
-    sheet = sheets[number - 1]
-    return sheet, await render_sheet(record, sheet, **context), number, total
+    sheet = sheets[min(max(page or 1, 1), len(sheets)) - 1]
+    image = await render.template_to_pic(
+        LOCAL_DIR, TEMPLATE, width=PAGE_WIDTH, scale=SCALE, filters=FILTERS,
+        **_templates(record, sheet, avatar_url=avatar_url, nickname=nickname, role_id=role_id))
+    return sheet, image, sheet.number, sheet.total
 
 
 # ── 指令 ────────────────────────────────────────────────────────
@@ -686,7 +597,7 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, up
     logger.info(
         f"Endfield gacha page sent: {characters + weapons} pulls "
         f"(characters {characters} + weapons {weapons}), {new_count or 0} new, "
-        f"{sheet.label} x{len(sheet.columns)}, page {number}/{total}"
+        f"{sheet.title}, {len(sheet.parts)} pools, page {number}/{total}"
     )
 
 

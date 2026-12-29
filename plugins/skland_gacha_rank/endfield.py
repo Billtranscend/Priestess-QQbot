@@ -64,8 +64,8 @@ WEAPONS = Board(
     count=lambda e: e.weapon_up,
     unranked=f"UP 不足 {MIN_UP} 把，暂未上榜",
 )
-RECENT_CHARACTERS = replace(CHARACTERS, avg=lambda e: e.recent_avg, count=lambda e: e.recent_up, least=1, unranked=UNRANKED)
-RECENT_WEAPONS = replace(WEAPONS, avg=lambda e: e.recent_weapon_avg, count=lambda e: e.recent_weapon_up, least=1, unranked=UNRANKED)
+RECENT_CHARACTERS = replace(CHARACTERS, avg=lambda e: e.recent_avg, count=lambda e: e.recent_up, least=1, unranked=UNRANKED, by_average=True)
+RECENT_WEAPONS = replace(WEAPONS, avg=lambda e: e.recent_weapon_avg, count=lambda e: e.recent_weapon_up, least=1, unranked=UNRANKED, by_average=True)
 
 
 def pools_key() -> str:
@@ -195,23 +195,23 @@ body { width: %dpx; padding: 20px; }
 .pair .ef-sec { flex: 1; min-width: 0; }
 table { width: 100%%; border-collapse: collapse; table-layout: fixed; }
 td { padding: 7px 8px; border-top: 1px solid var(--ef-line-2); font-size: 18px; white-space: nowrap; }
-tr:first-child td { border-top: 0; }
 td.rk { width: 42px; padding-right: 0; }
 td.rk span { display: inline-block; width: 28px; height: 28px; line-height: 27px; text-align: center; font-family: var(--ef-num); font-weight: 700;
   font-size: 18px; background: var(--ef-panel-2); border: 1px solid var(--ef-line); }
-tr:nth-child(1) td.rk span { background: var(--ef-yellow); border-color: var(--ef-edge); color: var(--ef-on); }
-tr:nth-child(2) td.rk span { background: var(--ef-silver); color: var(--ef-on); border-color: var(--ef-edge); } tr:nth-child(3) td.rk span { background: var(--ef-copper); color: #fff; border-color: var(--ef-edge); }
+tr.p1 td.rk span { background: var(--ef-yellow); border-color: var(--ef-edge); color: var(--ef-on); }
+tr.p2 td.rk span { background: var(--ef-silver); color: var(--ef-on); border-color: var(--ef-edge); } tr.p3 td.rk span { background: var(--ef-copper); color: #fff; border-color: var(--ef-edge); }
 td.nm div { display: flex; align-items: center; min-width: 0; }
 td.nm em { font-style: normal; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 td.nm s { text-decoration: none; flex: none; margin-left: 5px; padding: 0 3px; font-size: 14px; font-weight: 400; line-height: 19px;
   color: var(--ef-ink); background: var(--ef-panel); border: 1px solid var(--ef-edge); vertical-align: 2px; }
-td.val { width: 98px; padding-inline: 0; text-align: right; font-family: var(--ef-num); font-weight: 700; font-size: 24px; line-height: 1; }
-td.val small { font-family: var(--ef-cjk); font-size: 15px; color: var(--ef-sub); font-weight: 400; margin-left: 2px; }
-tr:nth-child(1) td.val b { font-weight: 700; background: var(--ef-yellow); padding: 0 4px; color: var(--ef-on); }
-td.val b { font-weight: 700; }
-td.cnt { width: 98px; text-align: right; font-size: 15px; color: var(--ef-sub); line-height: 1.25; }
-td.cnt small { display: block; font-size: 14px; }
-td.cnt b { font-family: var(--ef-num); font-weight: 600; font-size: 18px; color: var(--ef-ink); margin-right: 2px; }
+td.val, td.avg, td.cnt { padding-inline: 0; text-align: right; font-family: var(--ef-num); }
+td.val { width: 62px; }
+.plain td.val { width: 128px; }
+td.val b { font-weight: 700; font-size: 24px; line-height: 1; }
+tr.p1 td.val b { background: var(--ef-yellow); padding: 0 4px; color: var(--ef-on); }
+td.avg { width: 72px; font-weight: 600; font-size: 19px; }
+td.cnt { width: 62px; padding-right: 12px; font-weight: 600; font-size: 19px; }
+tr.heads td { padding-block: 7px 5px; border-top: 0; font-family: var(--ef-cjk); font-size: 15px; font-weight: 400; line-height: 1.2; color: var(--ef-sub); }
 tr.me td { background: rgba(255, 225, 0, .13); }
 tr.me td.nm { font-weight: 700; }
 tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ef-edge); }

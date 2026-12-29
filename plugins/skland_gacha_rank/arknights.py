@@ -68,7 +68,8 @@ LIMITED = Board(
     count=lambda e: e.limited_up,
     unranked=f"UP 不足 {MIN_UP} 个，暂未上榜",
 )
-RECENT_LIMITED = replace(LIMITED, avg=lambda e: e.recent_avg, count=lambda e: e.recent_up, least=1, unranked="最近一期里没有出 UP，暂未上榜")
+RECENT_LIMITED = replace(LIMITED, avg=lambda e: e.recent_avg, count=lambda e: e.recent_up, least=1, unranked="最近一期里没有出 UP，暂未上榜",
+                         by_average=True)
 
 
 def role_name(nickname: str) -> str:
@@ -162,24 +163,25 @@ body { width: %dpx; padding: 20px; }
 .unlucky > h3:before { background: var(--ak-red); }
 table { width: 100%%; border-collapse: collapse; table-layout: fixed; }
 td { padding: 7px 8px; border-top: 1px solid var(--ak-line); font-size: 18px; white-space: nowrap; }
-tr:first-child td { border-top: 0; }
 td.rk { width: 44px; padding-right: 0; }
 td.rk span { display: inline-block; width: 30px; height: 28px; line-height: 27px; text-align: center; font-family: var(--ak-num); font-weight: 700;
   font-size: 18px; color: var(--ak-sub); background: var(--ak-panel-2); border: 1px solid var(--ak-line-2); }
-tr:nth-child(1) td.rk span { background: var(--ak-yellow); color: #111; border-color: var(--ak-yellow); }
-tr:nth-child(2) td.rk span { background: #c9ced6; color: #111; border-color: #c9ced6; }
-tr:nth-child(3) td.rk span { background: #c8794a; color: #fff; border-color: #c8794a; }
+tr.p1 td.rk span { background: var(--ak-yellow); color: #111; border-color: var(--ak-yellow); }
+tr.p2 td.rk span { background: #c9ced6; color: #111; border-color: #c9ced6; }
+tr.p3 td.rk span { background: #c8794a; color: #fff; border-color: #c8794a; }
 td.nm { color: #fff; font-weight: 700; }
 td.nm div { display: flex; align-items: center; min-width: 0; }
 td.nm em { font-style: normal; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 td.nm s { text-decoration: none; flex: none; margin-left: 5px; padding: 0 3px; font-size: 14px; font-weight: 400; line-height: 19px;
   color: #fff; background: var(--ak-blue-2); border: 1px solid var(--ak-blue); vertical-align: 2px; }
-td.val { width: 92px; padding-inline: 0; text-align: right; font-family: var(--ak-num); font-weight: 700; font-size: 25px; line-height: 1; color: #fff; }
-td.val small { font-family: var(--ak-cjk); font-size: 15px; color: var(--ak-sub); font-weight: 400; margin-left: 2px; }
-tr:nth-child(1) td.val b { color: var(--ak-yellow); }
-td.cnt { width: 98px; text-align: right; font-size: 15px; color: var(--ak-sub); line-height: 1.25; }
-td.cnt small { display: block; font-size: 14px; }
-td.cnt b { font-family: var(--ak-num); font-weight: 600; font-size: 18px; color: #fff; margin-right: 2px; }
+td.val, td.avg, td.cnt { padding-inline: 0; text-align: right; font-family: var(--ak-num); }
+td.val { width: 62px; color: #fff; }
+.plain td.val { width: 128px; }
+td.val b { font-weight: 700; font-size: 24px; line-height: 1; }
+tr.p1 td.val b { color: var(--ak-yellow); }
+td.avg { width: 72px; font-weight: 600; font-size: 19px; color: var(--ak-ink); }
+td.cnt { width: 62px; padding-right: 12px; font-weight: 600; font-size: 19px; color: var(--ak-ink); }
+tr.heads td { padding-block: 7px 5px; border-top: 0; font-family: var(--ak-cjk); font-size: 15px; font-weight: 400; line-height: 1.2; color: var(--ak-sub); }
 tr.me td { background: rgba(28, 167, 230, .16); }
 tr.me td:first-child { box-shadow: inset 4px 0 0 var(--ak-blue); }
 .how { margin-top: 16px; padding-bottom: 14px; }

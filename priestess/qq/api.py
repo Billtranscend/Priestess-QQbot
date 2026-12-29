@@ -31,6 +31,8 @@ TOKEN_SECONDS = 10  # 换 token 最多等这么久：到期以后大家都等着
 
 PICTURE = 1  # 平台的文件类型。视频、语音、文件它也收，我们不发
 INLINE_MAX = 6 * 1024 * 1024  # 更大的图分片上传
+PICTURE_NAME = "image.png"  # 分片上传时必填，发图用不上
+FIRST_BYTES = 10_002_432  # 平台拿文件开头这么多字节的 MD5 认是不是传过
 PART_NOT_STORED = 40_093_001  # 分片转存出错，平台要求重试
 PART_TRIES, PART_RETRY_SECONDS = 3, 5
 
@@ -188,7 +190,8 @@ class Platform:
         if data is None:
             said = await self.call("POST", path, json={"file_type": PICTURE, "url": url, "srv_send_msg": False})
         elif len(data) > INLINE_MAX:
-            said = await self.call("POST", path, json={"upload_id": await self._in_parts(chat, data)})
+            said = await self.call("POST", path, json={
+                "file_type": PICTURE, "file_name": PICTURE_NAME, "srv_send_msg": False, "upload_id": await self._in_parts(chat, data)})
         else:
             said = await self.call("POST", path, headers={"Content-Type": "application/json"},
                                    content=await asyncio.to_thread(_inline_file, data))
@@ -199,11 +202,11 @@ class Platform:
     async def _in_parts(self, chat: Chat, data: bytes) -> str:
         """大图切成几片，分头传到平台给的地址；返回这次上传的编号。"""
         plan = await self.call("POST", f"{chat.path}/upload_prepare", json={
-            "file_type": PICTURE, "file_name": "image.png", "file_size": len(data),
+            "file_type": PICTURE, "file_name": PICTURE_NAME, "file_size": len(data),
             "md5": hashlib.md5(data).hexdigest(), "sha1": hashlib.sha1(data).hexdigest(),
-            "md5_10m": hashlib.md5(data[: 10 * 1024 * 1024]).hexdigest(),
+            "md5_10m": hashlib.md5(data[:FIRST_BYTES]).hexdigest(),
         })
-        size, room = plan["block_size"], asyncio.Semaphore(plan["upload_config"]["concurrency"])
+        size, room = int(plan["block_size"]), asyncio.Semaphore(plan["upload_config"]["concurrency"])
         try:
             async with asyncio.TaskGroup() as group:
                 for n, part in enumerate(plan["parts"]):

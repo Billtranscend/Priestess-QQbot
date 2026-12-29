@@ -1,7 +1,7 @@
-"""/mrfz抽卡记录 的图：明日方舟终端风格（plugins/ark_theme），版式照 /zmd抽卡记录。
+"""/mrfz抽卡记录 的图：明日方舟终端风格（plugins/ark_theme）。
 
-一张图只放一类卡池（限定池、常驻池、中坚池）。卡池多了先分成两列、三列，再分到几张图里，
-排法和高度上限沿用 plugins/skland_ef_theme/gacha.py 的 arrange。页面在这里拼成 HTML（文字一律转义），
+一张图只放一类卡池（限定池、常驻池、中坚池）。每个卡池一条竖着的时间线，分页和终末地的一样，
+用 plugins/skland_ef_theme/gacha.py 的 paginate。页面在这里拼成 HTML（文字一律转义），
 用 ef_theme.render_page 截图。
 
 保底按游戏规则（PRTS「寻访规则」，和 heybox_import/ark_plan.py 一致）：
@@ -23,6 +23,7 @@ from operator import itemgetter
 from plugins import ark_theme
 from plugins.ark_tables import DEFAULT_ODDS, KERNEL, Odds, PoolRule, gacha_table_data
 from plugins.skland.services.gacha import ARK_SIX, ArkPool, Pull
+from plugins.skland_ef_theme.gacha import Part, Sheet, paginate
 
 CN = timezone(timedelta(hours=8))
 FIVE = 4  # 官方的稀有度从 0 算起
@@ -34,7 +35,7 @@ SELECTION_NOTE = "，{}也接着算"
 SEPARATE_NOTE = "{}单独计算"
 PITY_LABEL = "{}保底"
 LUCKY, UNLUCKY = 10, 70  # 不超过 10 抽出的标“超欧”，70 抽以上的标“超非”
-COLUMN_COUNTS = (1, 3)  # 一列放得下就一列，放不下直接排三列（不排两列：图短一些）
+FIRST_HEAD, LATER_HEAD, POOL_HEAD = 420, 220, 75  # 分页用的高度，CSS 像素，意思同 skland_ef_theme/gacha.py
 UNLISTED_OPEN = 14 * 86400  # 游戏表里还没有的卡池：最后一抽在两周内就当它还开着
 
 
@@ -67,6 +68,7 @@ class Six:
     char_id: str
     name: str
     ts: int
+    at: int  # 这个卡池的第几抽
     pulls: int  # 用了多少抽（共用保底时含前面卡池垫的）
     up: bool | None  # 卡池有 UP 时是不是 UP；没有 UP 的卡池为 None
     new: bool
@@ -218,7 +220,7 @@ def _walk(items: list[tuple[Pull, PoolView]]) -> int:
             fives[pull.item_id] += 1
         elif pull.rarity == ARK_SIX:
             up = (pull.item_id in view.up_six) if view.up_six else None
-            view.sixes.append(Six(pull.item_id, pull.name, pull.ts, missed, up, pull.is_new, list(fives.items())))
+            view.sixes.append(Six(pull.item_id, pull.name, pull.ts, view.pulls, missed, up, pull.is_new, list(fives.items())))
             missed, fives = 0, Counter()
         view.left = missed
     return missed
@@ -250,144 +252,99 @@ def _pity(pools: list[PoolView], left: dict[str, int], now: float) -> list[Pity]
 
 CSS = """
 img { display: block; }
-.page { padding: 18px; }
+i { font-style: normal; }
+body { width: 860px; }
+.page { padding: 20px; }
+.red { color: var(--ak-red); }
 
-/* header plate */
-.ak-head.gh { padding: 14px 22px 26px 30px; }
-.ak-head.gh .k { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 12px; letter-spacing: 3px; }
-.ak-head.gh .sheet { display: inline-flex; align-items: stretch; font-family: var(--ak-cjk); font-size: 14px; font-weight: 900;
-  letter-spacing: 0; line-height: 20px; text-transform: none; }
-.ak-head.gh .sheet b { padding: 0 9px; background: var(--ak-blue); color: #fff; }
-.ak-head.gh .sheet i { font-style: normal; font-family: var(--ak-num); font-weight: 700; padding: 0 7px; border: 1px solid var(--ak-blue);
-  color: var(--ak-blue); letter-spacing: 1px; line-height: 18px; }
-.ak-head.gh .code { top: 14px; right: 22px; font-size: 12px; }
-.ak-head.gh .code b { font-size: 38px; line-height: 1.05; }
-.ak-head.gh .code b small { font-family: var(--ak-cjk); font-size: 16px; font-weight: 700; color: var(--ak-blue); margin-left: 4px; letter-spacing: 0; }
-.ak-head.gh .code .split { display: flex; justify-content: flex-end; gap: 14px; margin-top: 4px; font-family: var(--ak-cjk);
-  font-size: 12px; letter-spacing: 0; color: var(--ak-sub); }
-.ak-head.gh .code .split i { font-style: normal; font-family: var(--ak-num); font-weight: 700; font-size: 18px; color: #fff; margin-left: 4px; }
-.who { display: flex; gap: 14px; align-items: center; margin-top: 12px; }
-.who .avatar { position: relative; width: 56px; height: 56px; flex: none; border: 1px solid var(--ak-line-2); background: var(--ak-panel-2); }
-.who .avatar img { width: 54px; height: 54px; object-fit: cover; }
-.who .avatar .lv { position: absolute; right: -7px; bottom: -7px; min-width: 26px; height: 18px; padding: 0 4px; background: #101012;
-  border: 1px solid var(--ak-blue); font-family: var(--ak-num); font-weight: 700; font-size: 14px; line-height: 16px; text-align: center; color: #fff; }
-.who h1 { margin-top: 0; font-size: 26px; line-height: 1.15; }
-.who p { margin-top: 5px; display: flex; gap: 8px; align-items: center; white-space: nowrap; }
-.who .uid { font-family: var(--ak-num); font-size: 16px; letter-spacing: .5px; }
+/* 标签：UP 是黄底，歪是灰底，其余只有边框 */
+.t { flex: none; padding: 0 5px; font-size: 14px; font-weight: 400; line-height: 18px; white-space: nowrap; background: var(--ak-line-2); color: #fff; }
+.t.up { background: var(--ak-yellow); color: #101012; font-family: var(--ak-num); font-weight: 700; }
+.t.line { background: none; box-shadow: inset 0 0 0 1px var(--ak-line-2); color: var(--ak-ink); }
+.t.good { background: none; box-shadow: inset 0 0 0 1px var(--ak-green); color: var(--ak-green); }
+.t.bad { background: none; box-shadow: inset 0 0 0 1px var(--ak-red); color: var(--ak-red); }
+.t.ten { background: none; box-shadow: inset 0 0 0 1px var(--r6); color: var(--r6); }
 
-/* note bar */
-.note { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 14px; margin-top: 10px; padding: 6px 12px; background: var(--ak-panel);
-  border: 1px solid var(--ak-line); border-left: 4px solid var(--ak-blue); font-size: 12px; line-height: 17px; color: var(--ak-sub); }
-.note b { color: #fff; font-weight: 900; }
+/* 页头 */
+.ak-head.gh { padding: 16px 24px 28px 34px; }
+.gh .k { display: flex; align-items: center; gap: 12px; }
+.gh .sheet { display: inline-flex; font-family: var(--ak-cjk); font-size: 17px; font-weight: 900; letter-spacing: 0; line-height: 24px; text-transform: none; }
+.gh .sheet b { padding: 0 11px; background: var(--ak-blue); color: #fff; }
+.gh .sheet i { padding: 0 8px; border: 1px solid var(--ak-blue); color: var(--ak-blue); line-height: 22px; font-family: var(--ak-num); font-weight: 700; }
+.gh .who { display: flex; gap: 18px; align-items: center; margin-top: 14px; }
+.gh .avatar { position: relative; flex: none; width: 60px; height: 60px; border: 1px solid var(--ak-line-2); background: var(--ak-panel-2); }
+.gh .avatar img { width: 58px; height: 58px; object-fit: cover; }
+.gh .avatar .lv { position: absolute; right: -8px; bottom: -7px; min-width: 28px; height: 20px; padding: 0 4px; background: #101012;
+  border: 1px solid var(--ak-blue); font-family: var(--ak-num); font-weight: 700; font-size: 16px; line-height: 18px; text-align: center; color: #fff; }
+.ak-head.gh h1 { max-width: 484px; margin: 0; font-size: 30px; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ak-head.gh .who p { margin-top: 5px; display: flex; gap: 8px; align-items: center; font-family: var(--ak-num); font-size: 18px; }
+.gh .ak-tag { font-family: var(--ak-cjk); font-size: 14px; }
+.ak-head.gh .code { top: 44px; right: 24px; font-size: 15px; }
+.ak-head.gh .code b { display: inline; margin: 0 4px 0 8px; font-size: 36px; }
+.gh .split { margin-top: 2px; font-family: var(--ak-cjk); letter-spacing: 0; color: var(--ak-sub); }
+.gh .split i { margin-left: 4px; font-family: var(--ak-num); font-weight: 700; font-size: 18px; color: #fff; }
+.gh .split span + span { margin-left: 12px; }
 
-/* summary tile */
-.stats { display: flex; gap: 10px; margin-top: 12px; }
-.stat { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; background: var(--ak-panel); border: 1px solid var(--ak-line);
-  border-top: 2px solid var(--ak-blue); padding: 8px 12px 10px; }
-.stat h4 { display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 900; color: #fff; }
-.stat h4:before { content: ""; width: 4px; height: 13px; background: var(--ak-blue); }
-.stat .big { margin-top: 4px; font-family: var(--ak-num); font-weight: 700; font-size: 34px; line-height: 1.05; color: #fff; }
-.stat .big small { font-family: var(--ak-cjk); font-size: 13px; font-weight: 400; color: var(--ak-sub); margin-left: 3px; }
-.stat .kv { display: flex; gap: 8px; margin-top: 6px; }
-.stat .kv > div { flex: 1 1 0; }
-.stat .kv b { display: block; font-family: var(--ak-num); font-weight: 700; font-size: 20px; line-height: 1.1; white-space: nowrap; color: #fff; }
-.stat .kv b i { font-style: normal; color: var(--ak-faint); margin: 0 2px; }
-.stat .kv small { display: block; font-size: 11px; color: var(--ak-sub); white-space: nowrap; }
-.six { color: var(--r6); }
-.spook { color: var(--ak-red); }
-.pity-meter { margin-top: 8px; }
-.pity-meter .pl { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 11px; color: var(--ak-sub); margin-bottom: 3px; }
-.pity-meter .pl span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pity-meter .pl span:last-child { font-family: var(--ak-num); font-weight: 700; font-size: 15px; color: #fff; white-space: nowrap; }
-.pity-meter .pl span:last-child em { font-style: normal; font-size: 12px; color: var(--ak-sub); margin-left: 4px; }
-.meter { height: 7px; background: #1b1b1e; border: 1px solid var(--ak-line-2); }
-.meter u { display: block; height: 100%; }
-.ahead { display: flex; justify-content: space-between; gap: 8px; margin-top: 3px; font-size: 12px; line-height: 18px; color: var(--ak-sub); white-space: nowrap; }
-.ahead b { font-family: var(--ak-num); font-size: 15px; color: #fff; }
-.ahead span:last-child { color: var(--ak-faint); }
-.stat .rule { margin-top: 7px; font-size: 10px; line-height: 1.4; color: var(--ak-faint); }
+/* 说明和统计数字 */
+.note { margin-top: 12px; padding: 8px 14px; background: var(--ak-panel); border: 1px solid var(--ak-line); border-left: 4px solid var(--ak-blue);
+  font-size: 15px; line-height: 22px; color: var(--ak-sub); }
+.note b { color: #fff; }
+.sum { display: flex; flex-wrap: wrap; margin-top: 12px; background: var(--ak-panel); border: 1px solid var(--ak-line); border-top: 2px solid var(--ak-blue); overflow: hidden; }
+.sum > div { flex: 1 0 auto; padding: 9px 16px 11px; box-shadow: -1px 0 var(--ak-line); font-size: 15px; color: var(--ak-sub); white-space: nowrap; }
+.sum b { display: block; margin-top: 1px; font-family: var(--ak-num); font-weight: 700; font-size: 28px; line-height: 1.2; color: #fff; }
+.sum b small { margin-left: 5px; font-family: var(--ak-cjk); font-size: 15px; font-weight: 400; color: var(--ak-sub); }
+.sum b span { font-size: 28px; }
 
-/* pool columns */
-.cols { display: flex; gap: 10px; align-items: flex-start; margin-top: 14px; }
-.col { flex: 0 0 var(--col); min-width: 0; display: flex; flex-direction: column; gap: 10px; }
-.col > h3 { display: flex; align-items: center; gap: 8px; padding: 7px 12px; font-size: 16px; font-weight: 900; color: #fff; white-space: nowrap;
-  background: linear-gradient(90deg, #2c2c30, var(--ak-panel) 70%); border: 1px solid var(--ak-line); }
-.col > h3:before { content: ""; width: 4px; height: 15px; background: var(--ak-blue); }
-
-/* one pool */
-.pool { background: var(--ak-panel); border: 1px solid var(--ak-line); }
-.pool .ph { position: relative; display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 13px; background: #101012;
-  border-bottom: 1px solid var(--ak-line-2); }
-.pool .ph:before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--ak-blue); }
+/* 卡池的标题 */
+.pool { margin-top: 14px; padding-bottom: 6px; background: var(--ak-panel); border: 1px solid var(--ak-line); }
+.ph { position: relative; display: flex; align-items: center; gap: 8px; height: 48px; margin-bottom: 5px; padding: 0 18px 0 20px; background: #101012; border-bottom: 1px solid var(--ak-line-2); }
+.ph:before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--ak-blue); }
 .pool.limited .ph:before { background: var(--r6); }
-.pool .pn { flex: 1 1 auto; min-width: 0; }
-.pool .pn b { display: block; font-size: 14px; font-weight: 900; line-height: 1.25; color: #fff; }
-.pool .pn .d { display: block; margin-top: 1px; font-family: var(--ak-num); font-weight: 600; font-size: 11px; letter-spacing: .5px; color: var(--ak-faint); }
-.pool .up { display: flex; align-items: center; gap: 3px; margin-top: 4px; flex-wrap: wrap; }
-.pool .up span { font-family: var(--ak-num); font-weight: 700; font-size: 11px; line-height: 14px; padding: 0 4px; background: var(--ak-blue-2);
-  border: 1px solid var(--ak-blue); color: #fff; }
-.pool .up img { width: 20px; height: 20px; object-fit: cover; background: var(--ak-panel-2); border: 1px solid var(--ak-line-2); }
-.pool .pc { flex: none; display: flex; align-items: baseline; gap: 2px; padding: 1px 7px; background: var(--ak-blue-2); border: 1px solid var(--ak-blue); color: #fff; }
-.pool .pc b { font-family: var(--ak-num); font-weight: 700; font-size: 20px; line-height: 1.1; }
-.pool .pc small { font-size: 11px; }
-.pool .ps { display: flex; border-bottom: 1px solid var(--ak-line-2); background: var(--ak-panel-2); }
-.pool .ps > div { flex: 1 1 0; text-align: center; padding: 5px 4px 4px; }
-.pool .ps > div + div { border-left: 1px solid var(--ak-line); }
-.pool .ps b { display: block; font-family: var(--ak-num); font-weight: 700; font-size: 19px; line-height: 1.1; color: #fff; }
-.pool .ps b i { font-style: normal; color: var(--ak-faint); margin: 0 2px; }
-.pool .ps small { display: block; font-size: 11px; color: var(--ak-sub); }
-.pool .tint { padding: 5px 8px; border-bottom: 1px solid var(--ak-line); font-size: 14px; font-weight: 700; line-height: 20px; color: #fff; }
-.pool .tint i { display: inline-block; padding: 0 8px; margin-right: 7px; font-style: normal; background: rgba(255,138,31,.22); border: 1px solid var(--r6); }
+.ph > * { flex: none; }
+.ph h3 { flex: 0 1 auto; min-width: 0; font-size: 20px; font-weight: 900; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ph .d { margin: 3px 4px 0 2px; font-family: var(--ak-num); font-size: 15px; color: var(--ak-sub); }
+.ph .more { font-size: 15px; color: var(--ak-sub); }
+.ph img { width: 26px; height: 26px; object-fit: cover; background: var(--ak-panel-2); border: 1px solid var(--ak-line-2); }
+.ph p { margin-left: auto; font-size: 16px; color: #d0d0d0; white-space: nowrap; }
+.ph p b { font-family: var(--ak-num); font-size: 21px; color: #fff; }
+.ph p b.red { color: var(--ak-red); }
+.ph p span { margin-left: 14px; }
 
-/* six-star rows, newest on top */
-.rec { padding: 5px 8px 6px; border-top: 1px solid var(--ak-line); }
-.recs > .rec:first-child { border-top: 0; }
-.rec.multi { background: rgba(255,138,31,.10); }
-.rec.lead { border-left: 3px solid var(--r6); padding-left: 5px; }
-.rec .grp { margin-bottom: 3px; }
-.rec .grp span { display: inline-block; font-size: 14px; font-weight: 700; line-height: 20px; padding: 0 8px; background: var(--r6); color: #101012; }
-.rec.carry { padding: 4px 8px; font-size: 11px; color: var(--ak-faint); border-top: 1px dashed var(--ak-line-2); }
-.rec.none { padding: 8px; font-size: 12px; color: var(--ak-faint); }
-.rr { display: flex; gap: 8px; align-items: flex-start; }
-.ra { flex: none; width: 34px; display: flex; flex-direction: column; align-items: center; }
-.ra .av { width: 34px; height: 34px; object-fit: cover; background: var(--ak-panel-2); border: 1px solid var(--ak-line-2); border-bottom: 3px solid var(--r6); }
-.ra .date { margin-top: 1px; font-family: var(--ak-num); font-weight: 600; font-size: 11px; line-height: 12px; color: var(--ak-faint); }
-.rb { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.rn { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.rn b { font-size: 14px; line-height: 17px; font-weight: 900; color: #fff; margin-right: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.t { display: inline-block; font-size: 10px; line-height: 13px; padding: 0 4px; border: 1px solid var(--ak-line-2); color: var(--ak-sub); white-space: nowrap; }
-.t.up { background: var(--ak-blue-2); border-color: var(--ak-blue); color: #fff; font-family: var(--ak-num); font-weight: 700; font-size: 11px; }
-.t.spk { background: var(--ak-red); border-color: var(--ak-red); color: #fff; }
-.t.new { font-family: var(--ak-num); font-weight: 700; font-size: 11px; color: var(--ak-yellow); border-color: var(--ak-yellow); }
-.t.lucky { border-color: var(--ak-green); color: var(--ak-green); }
-.t.unlucky { border-color: var(--ak-red); color: var(--ak-red); }
-
-/* pulls bar: blue = before soft pity, yellow = soft pity (51+), red = 71+ */
-.bar { height: 17px; display: flex; align-items: center; min-width: 44px; }
-.bar span { font-family: var(--ak-num); font-weight: 700; font-size: 14px; line-height: 15px; padding: 0 5px; white-space: nowrap; color: #fff; }
-.lo { background: var(--ak-blue-2); border: 1px solid var(--ak-blue); }
-.mid { background: #8a6d10; border: 1px solid var(--ak-yellow); }
-.hi { background: #8c2a1c; border: 1px solid var(--ak-red); }
-.meter u.lo { background: var(--ak-blue); } .meter u.mid { background: var(--ak-yellow); } .meter u.hi { background: var(--ak-red); }
-.fives { display: flex; flex-wrap: wrap; gap: 3px; }
+/* 时间线：左边第几抽和日期，中间的轴，右边是谁、用了几抽。轴上的菱形只说是不是 UP，轴的颜色只说欧非 */
+.st { display: flex; align-items: center; padding-right: 18px; }
+.st + .st { background: linear-gradient(var(--ak-line), var(--ak-line)) 148px 0 / calc(100% - 166px) 1px no-repeat; }
+.st.multi { background-color: rgba(255, 138, 31, .10); }
+.at { flex: none; width: 104px; text-align: right; font-size: 14px; line-height: 22px; color: var(--ak-sub); }
+.at b { font-family: var(--ak-num); font-weight: 700; font-size: 22px; color: #fff; }
+.at p { font-family: var(--ak-num); font-size: 15px; line-height: 16px; color: var(--ak-sub); }
+.ax { flex: none; position: relative; align-self: stretch; width: 44px; }
+.ax:before { content: ""; position: absolute; left: 21px; top: 0; bottom: 0; width: 3px; background: var(--ak-line-2); }
+.early .ax:before { background: var(--ak-green); }
+.late .ax:before { background: var(--ak-red); }
+.ph + .st .ax:before { top: 50%; }
+.st:last-child .ax:before { bottom: 50%; }
+.above .ph + .st .ax:before { top: -5px; }
+.below .st:last-child .ax:before { bottom: -6px; }
+.ax i { position: absolute; left: 14px; top: 50%; width: 17px; height: 17px; margin-top: -9px; background: var(--ak-panel); border: 3px solid #8a8a90; transform: rotate(45deg); }
+.up .ax i { background: var(--ak-yellow); border-color: var(--ak-yellow); box-shadow: 0 0 0 3px var(--ak-panel); }
+.now .ax:before { background: repeating-linear-gradient(180deg, var(--ak-line-2) 0 5px, transparent 5px 9px); }
+.now .ax i { left: 17px; width: 12px; height: 12px; margin-top: -6px; border: 0; border-radius: 50%; background: var(--ak-faint); }
+.av { flex: none; width: 50px; height: 50px; object-fit: cover; background: var(--ak-panel-2); border-bottom: 3px solid var(--r6); }
+.nm { flex: 1; min-width: 0; padding-left: 14px; overflow: hidden; }
+.nm h4 { display: flex; align-items: center; gap: 6px; font-size: 18px; font-weight: 700; line-height: 22px; white-space: nowrap; color: #fff; }
+.nm h4 .t:first-of-type { margin-left: 4px; }
+.fives { display: flex; gap: 4px; margin-top: 3px; }
 .fives div { position: relative; }
-.fives img { width: 22px; height: 22px; object-fit: cover; background: var(--ak-panel-2); border: 1px solid var(--ak-line-2); border-bottom: 2px solid var(--r5); }
-.fives span { position: absolute; right: 0; bottom: 0; min-width: 10px; height: 10px; line-height: 10px; text-align: center;
-  font-family: var(--ak-num); font-weight: 700; font-size: 9px; background: #101012; color: #fff; }
-
-/* one column: the header and the tiles stack */
-.page.narrow .ak-head.gh { padding: 14px 14px 24px 22px; }
-.page.narrow .ak-head.gh .code { position: static; text-align: left; margin-top: 10px; }
-.page.narrow .ak-head.gh .code b { display: inline-block; margin-left: 8px; font-size: 28px; }
-.page.narrow .ak-head.gh .code .split { justify-content: flex-start; flex-wrap: wrap; gap: 2px 12px; font-size: 11px; }
-.page.narrow .ak-head.gh .code .split i { font-size: 15px; }
-.page.narrow .ak-head.gh .k { font-size: 11px; letter-spacing: 1.2px; }
-.page.narrow .who h1 { font-size: 22px; word-break: break-all; }
-.page.narrow .who .uid { font-size: 15px; letter-spacing: 0; }
-.page.narrow .note { font-size: 11px; line-height: 16px; padding: 6px 10px; }
-.page.narrow .ak-foot { flex-direction: column; align-items: flex-start; gap: 2px; }
+.fives img { width: 24px; height: 24px; object-fit: cover; background: var(--ak-panel-2); }
+.fives b { position: absolute; right: 0; bottom: 0; min-width: 13px; text-align: center; font-family: var(--ak-num); font-size: 13px; line-height: 14px; background: #101012; color: #fff; }
+.cost { flex: none; font-size: 15px; color: var(--ak-sub); white-space: nowrap; }
+.cost b { margin: 0 5px 0 8px; font-family: var(--ak-num); font-weight: 700; font-size: 32px; line-height: 1; color: #fff; }
+.early .cost b { color: var(--ak-green); }
+.late .cost b { color: var(--ak-red); }
+.wait { font-size: 16px; color: var(--ak-sub); }
+.wait b { font-family: var(--ak-num); font-size: 22px; color: #fff; }
 """
-RARITY_VARS = f":root {{ --r6: {ark_theme.RARITY_COLOR[6]}; --r5: {ark_theme.RARITY_COLOR[5]}; }}"
+RARITY_VARS = f":root {{ --r6: {ark_theme.RARITY_COLOR[6]}; }}"
 
 
 def _md(ts: int) -> str:
@@ -402,71 +359,101 @@ def _span(pool: PoolView) -> str:
     return start.strftime("%Y.%m.%d") + (end.strftime(" - %m.%d") if end and end.year == start.year else end.strftime(" - %Y.%m.%d") if end else "")
 
 
-def _level(pulls: int, odds: Odds) -> str:
-    return "hi" if pulls > UNLUCKY else "mid" if pulls > odds.soft else "lo"
-
-
 def _img(url: str, cls: str = "") -> str:
     return f'<img src="{escape(url)}"{f" class={chr(34)}{cls}{chr(34)}" if cls else ""}>'
 
 
-def _six_row(six: Six, avatar, odds: Odds) -> str:
-    tags = []
-    if six.up is True:
-        tags.append('<span class="t up">UP</span>')
-    elif six.up is False:
-        tags.append('<span class="t spk">歪</span>')
-    if six.new:
-        tags.append('<span class="t new">NEW</span>')
-    if six.pulls <= LUCKY:
-        tags.append('<span class="t lucky">超欧</span>')
-    elif six.pulls >= UNLUCKY:
-        tags.append('<span class="t unlucky">超非</span>')
-    width = min(100, 18 + six.pulls / odds.hard * 82)
-    fives = "".join(f'<div>{_img(avatar(char_id))}{f"<span>{count}</span>" if count > 1 else ""}</div>' for char_id, count in six.fives)
-    group = f'<div class="grp"><span>十连 {six.batch} 金</span></div>' if six.lead else ""
-    classes = "rec" + (" multi" if six.batch > 1 else "") + (" lead" if six.lead else "")
-    return (
-        f'<div class="{classes}">{group}<div class="rr">'
-        f'<div class="ra">{_img(avatar(six.char_id), "av")}<span class="date">{_md(six.ts)}</span></div>'
-        f'<div class="rb"><div class="rn"><b>{escape(six.name)}</b>{"".join(tags)}</div>'
-        f'<div class="bar {_level(six.pulls, odds)}" style="width: {width:.1f}%"><span>{six.pulls}抽</span></div>'
-        + (f'<div class="fives">{fives}</div>' if fives else "")
-        + "</div></div></div>"
-    )
+@dataclass(slots=True)
+class Row:
+    """时间线上的一行：一个六星。没有 six 的，at 有数的是还没出六星的抽数，at 是 0 的是从前面卡池接着算的抽数。"""
+
+    six: Six | None = None
+    at: int = 0  # 这个卡池的第几抽
+    missed: int = 0
+
+    @property
+    def height(self) -> int:
+        """这一行画多高，CSS 像素。"""
+        return 57 if self.six else 36
 
 
-def pool_card(pool: PoolView, avatar, now: float) -> str:
-    ended = not pool.shared and 0 < pool.closed <= now  # 自己计保底的卡池结束后清零
-    up = "".join(_img(avatar(char_id)) for char_id in pool.up_six)
-    up_html = f'<div class="up"><span>UP</span>{up}</div>' if up else ""
-    span = _span(pool)
-    six_label = "6★/歪" if pool.up_six else "6★"
-    spooks = f'<i>/</i><span class="spook">{pool.spooks}</span>' if pool.up_six else ""
-    rows = [_six_row(six, avatar, pool.policy.odds) for six in reversed(pool.sixes)]
+def timeline(pool: PoolView) -> list[Row]:
+    """一个卡池从上到下的各行，由新到旧。"""
+    rows = [Row(six, six.at) for six in reversed(pool.sixes)]
+    if pool.left:
+        rows.insert(0, Row(at=pool.pulls, missed=pool.left))
     if pool.shared and pool.carried:
-        rows.append(f'<div class="rec carry">接着前面卡池已垫的 {pool.carried} 抽算</div>')
-    if not pool.sixes:
-        rows.insert(0, '<div class="rec none">没有六星</div>')
-    tint = '<div class="tint"><i>橙底</i>十连多金</div>' if any(six.batch > 1 for six in pool.sixes) else ""
+        rows.append(Row(missed=pool.carried))
+    return rows
+
+
+def _at(row: Row) -> str:
+    return f"第 <b>{row.at}</b> 抽" if row.at else ""
+
+
+def _six_row(row: Row, avatar, top: bool) -> str:
+    """top：是接上页的第一行，同一次十连的前几行在上一张图里，“十连 N 金”在这里再标一次。"""
+    six, tags, look = row.six, [], ["st"]
+    if six.up:
+        tags.append('<span class="t up">UP</span>')
+        look.append("up")
+    elif six.up is False:
+        tags.append('<span class="t">歪</span>')
+    if six.new:
+        tags.append('<span class="t line">NEW</span>')
+    if six.pulls <= LUCKY:
+        tags.append('<span class="t good">超欧</span>')
+        look.append("early")
+    elif six.pulls >= UNLUCKY:
+        tags.append('<span class="t bad">超非</span>')
+        look.append("late")
+    if six.batch > 1:
+        look.append("multi")
+    if six.lead or (top and six.batch > 1):
+        tags.append(f'<span class="t ten">十连 {six.batch} 金</span>')
+    fives = "".join(f'<div>{_img(avatar(char_id))}{f"<b>{count}</b>" if count > 1 else ""}</div>' for char_id, count in six.fives)
     return (
-        f'<div class="pool {pool.kind}"><div class="ph"><div class="pn"><b>{escape(pool.name)}</b>'
+        f'<div class="{" ".join(look)}" style="height: {row.height}px"><div class="at">{_at(row)}<p>{_md(six.ts)}</p></div><div class="ax"><i></i></div>'
+        f'{_img(avatar(six.char_id), "av")}<div class="nm"><h4>{escape(six.name)}{"".join(tags)}</h4>'
+        + (f'<div class="fives">{fives}</div>' if fives else "")
+        + f'</div><div class="cost">用了<b>{six.pulls}</b>抽</div></div>'
+    )
+
+
+def _missed_row(row: Row, ended: bool) -> str:
+    said = (f"接着前面卡池已垫的 <b>{row.missed}</b> 抽算" if not row.at else f"结束时已垫 <b>{row.missed}</b> 抽" if ended
+            else f"已垫 <b>{row.missed}</b> 抽，还没出六星")
+    return (
+        f'<div class="st now" style="height: {row.height}px"><div class="at">{_at(row)}</div><div class="ax"><i></i></div>'
+        f'<div class="wait">{said}</div></div>'
+    )
+
+
+def pool_block(part: Part, avatar, now: float) -> str:
+    pool = part.pool
+    ended = not pool.shared and 0 < pool.closed <= now  # 自己计保底的卡池结束后清零
+    span = _span(pool)
+    up = "".join(_img(avatar(char_id)) for char_id in pool.up_six)
+    spooks = f'<span>歪 <b{" class=red" if pool.spooks else ""}>{pool.spooks}</b></span>' if pool.up_six else ""
+    rows = "".join(_six_row(row, avatar, part.above and not n) if row.six else _missed_row(row, ended) for n, row in enumerate(part.rows))
+    return (
+        f'<div class="pool {pool.kind}{" above" if part.above else ""}{" below" if part.below else ""}"><div class="ph"><h3>{escape(pool.name)}</h3>'
         + (f'<span class="d">{span}</span>' if span else "")
-        + f'{up_html}</div><div class="pc"><b>{pool.pulls}</b><small>抽</small></div></div>'
-        f'<div class="ps"><div><b><span class="six">{len(pool.sixes)}</span>{spooks}</b><small>{six_label}</small></div>'
-        f'<div><b>{pool.left}</b><small>{"结束时已垫" if ended else "已垫"}</small></div></div>{tint}'
-        f'<div class="recs">{"".join(rows)}</div></div>'
+        + ('<span class="more">接上页</span>' if part.above else "")
+        + (f'<span class="t up">UP</span>{up}' if up else "")
+        + f'<p>共 <b>{pool.pulls}</b> 抽<span>6★ <b>{len(pool.sixes)}</b></span>{spooks}</p></div>{rows}</div>'
     )
 
 
-def _meter(pity: Pity) -> str:
+def _tile(label: str, value: object, unit: str = "", *lines: str) -> str:
+    return (f"<div>{escape(label)}<b>{value}{f'<small>{unit}</small>' if unit else ''}</b>"
+            + "".join(f"<p>{line}</p>" for line in lines) + "</div>")
+
+
+def _pity_tile(pity: Pity) -> str:
     hard = pity.odds.hard
-    average = pulls_to_six(pity.missed, pity.odds)
-    return (
-        f'<div class="pity-meter"><div class="pl"><span>{escape(pity.label)}</span><span>{pity.missed}/{hard}<em>下一抽 {pity.chance:g}%</em></span></div>'
-        f'<div class="meter"><u class="{_level(pity.missed, pity.odds)}" style="width: {min(100, pity.missed / hard * 100):.0f}%"></u></div>'
-        f'<div class="ahead"><span>平均再抽 <b>{average:.0f}</b> 抽出六星</span><span>最多 {max(1, hard - pity.missed)}</span></div></div>'
-    )
+    return _tile(pity.label, pity.missed, f"/ {hard}", f"平均再抽 {pulls_to_six(pity.missed, pity.odds):.0f} 抽出六星",
+                 f"下一抽 {pity.chance:g}%，最多 {max(1, hard - pity.missed)} 抽")
 
 
 def rule_note(kind: KindSummary) -> str:
@@ -489,30 +476,28 @@ def rule_note(kind: KindSummary) -> str:
     return "；".join(notes)
 
 
-def tile(kind: KindSummary) -> str:
-    sixes = len(kind.sixes)
-    spooks = f'<i>/</i><span class="spook">{kind.spooks}</span>' if kind.has_up else ""
-    average = "-" if kind.average is None else f"{kind.average}"
+def numbers(kind: KindSummary) -> str:
+    """这一类卡池的统计数字。"""
+    spooks = f'<small>/</small> <span{" class=red" if kind.spooks else ""}>{kind.spooks}</span>' if kind.has_up else ""
     return (
-        f'<div class="stat"><h4>{kind.title}</h4><div class="big">{kind.pulls}<small>抽</small></div>'
-        f'<div class="kv"><div><b><span class="six">{sixes}</span>{spooks}</b><small>{"6★/歪" if kind.has_up else "6★"}</small></div>'
-        f'<div><b>{average}</b><small>平均几抽一个6★</small></div></div>'
-        + "".join(_meter(pity) for pity in kind.pity)
-        + f'<div class="rule">{escape(rule_note(kind))}</div></div>'
+        '<div class="sum">' + _tile(kind.title, kind.pulls, "抽")
+        + _tile("6★ / 歪" if kind.has_up else "6★", f"{len(kind.sixes)}{spooks}")
+        + _tile("6★平均", "-" if kind.average is None else kind.average, "抽")
+        + "".join(_pity_tile(pity) for pity in kind.pity) + "</div>"
     )
 
 
-def note(summary: Summary) -> str:
+def note(summary: Summary, kind: KindSummary) -> str:
     if not summary.since:
         return ""
     since = datetime.fromtimestamp(summary.since, CN).strftime("%Y-%m-%d")
     more = (f"含小黑盒导入 {summary.imported} 抽（只记六星、五星和抽数）" if summary.imported
             else "官方接口只提供最近几个月的记录，更早的抽数没有计入，第一个六星的抽数可能偏少；发送 /导入小黑盒 可补全")
-    return f'<div class="note"><b>记录自 {since} 起</b><span>{more}</span></div>'
+    return (f'<div class="note"><b>记录自 {since} 起</b>，{more}。每个卡池从上往下，由新到旧。{escape(rule_note(kind))}</div>')
 
 
 def head(
-    summary: Summary, sheet, *, avatar_url: str, level: int | str, nickname: str, server: str, uid: str,
+    summary: Summary, sheet: Sheet, *, avatar_url: str, level: int | str, nickname: str, server: str, uid: str,
 ) -> str:
     split = "".join(f"<span>{TITLES[key]}<i>{kind.pulls}</i></span>" for key, kind in summary.kinds.items())
     part = f"<i>{escape(sheet.part)}</i>" if sheet.part else ""
@@ -523,84 +508,37 @@ def head(
         f'<div class="who"><div class="avatar">{_img(avatar_url) if avatar_url else ""}{level_html}</div>'
         f'<div><h1>{escape(nickname)}</h1><p><span class="ak-tag b">{escape(server)}</span>'
         f'<span class="uid">UID {escape(uid)}</span></p></div></div>'
-        f'<div class="code">TOTAL<b>{summary.pulls}<small>抽</small></b><div class="split">{split}</div></div></div>'
+        f'<div class="code">TOTAL<b>{summary.pulls}</b>抽<div class="split">{split}</div></div></div>'
     )
 
 
 def page_html(
-    summary: Summary, sheet, *, avatar, avatar_url: str, level, nickname: str, server: str, uid: str, now: float,
+    summary: Summary, key: str, sheet: Sheet, *, avatar, avatar_url: str, level, nickname: str, server: str, uid: str, now: float,
 ) -> str:
-    """一张图：`sheet` 是 skland_ef_theme.gacha.Sheet（kind 为 KINDS 的键，各列的 Section.pools 是 PoolView）。"""
-    columns = "".join(
-        '<div class="col">' + "".join(f"<h3>{escape(section.title)}</h3>" + "".join(pool_card(pool, avatar, now) for pool in section.pools) for section in column.sections) + "</div>"
-        for column in sheet.columns
-    )
-    tiles = f'<div class="stats">{tile(summary.kinds[sheet.kind])}</div>' if sheet.tiles else ""
-    narrow = " narrow" if len(sheet.columns) == 1 else ""
+    """一张图。`key` 是 KINDS 的键。"""
+    kind = summary.kinds[key]
     return (
-        f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{RARITY_VARS}{CSS}'
-        f":root {{ --col: {sheet.col_width}px; }}</style></head><body class=\"ak\">"
-        f'<div class="page{narrow}" style="width: {sheet.page_width}px; padding: {sheet.padding}px;">'
+        f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{RARITY_VARS}{CSS}</style></head><body class="ak"><div class="page">'
         + head(summary, sheet, avatar_url=avatar_url, level=level, nickname=nickname, server=server, uid=uid)
-        + note(summary) + tiles + f'<div class="cols">{columns}</div>'
+        + (note(summary, kind) + numbers(kind) if sheet.number == 1 else "")
+        + "".join(pool_block(part, avatar, now) for part in sheet.parts)
         + ark_theme.foot(f"数据来源 森空岛 · 生成时间 {datetime.fromtimestamp(now, CN):%Y-%m-%d %H:%M}")
         + "</div></body></html>"
     )
 
 
-# ── 排版和出图 ────────────────────────────────────────────────
-
-_MEASURE = """async () => {
-  await document.fonts.ready;
-  const pools = [...document.querySelectorAll('.pool')].map(e => e.getBoundingClientRect().height);
-  return {total: document.documentElement.scrollHeight, pools};
-}"""
+# ── 分页 ──────────────────────────────────────────────────────
 
 
-def avatar_ids(pools: list[PoolView]) -> set[str]:
-    """这些卡池的图上要用到的干员头像。"""
-    ids = {char_id for pool in pools for char_id in pool.up_six}
-    for pool in pools:
-        for six in pool.sixes:
-            ids.add(six.char_id)
-            ids.update(char_id for char_id, _ in six.fives)
+def avatar_ids(sheet: Sheet) -> set[str]:
+    """这张图上要用到的干员头像。"""
+    ids = {char_id for part in sheet.parts for char_id in part.pool.up_six}
+    for six in (row.six for part in sheet.parts for row in part.rows if row.six):
+        ids |= {six.char_id, *(char_id for char_id, _ in six.fives)}
     return ids
 
 
-async def measure(html: str, width: int) -> tuple[list[float], float]:
-    """（每个卡池卡片的高度，页面其余部分的高度）：所有卡池放在同一列时，在浏览器里排好版但不截图。"""
-    from pathlib import Path
-
-    from plugins import browser
-    from plugins.skland_ef_theme.gacha import COLUMN_GAP
-
-    async with browser.new_page(viewport={"width": width, "height": 1}) as page:
-        await page.goto(Path.cwd().as_uri())  # file:// 页面才能加载本地字体
-        await page.set_content(html, wait_until="domcontentloaded")
-        sizes = await page.evaluate(_MEASURE)
-    heights = [float(h) for h in sizes["pools"]]
-    return heights, float(sizes["total"]) - sum(heights) - COLUMN_GAP * max(0, len(heights) - 1)
-
-
-async def sheets(summary: Summary, key: str, draw, pools: list[PoolView] | None = None) -> list:
-    """一类卡池的图（`pools` 默认是这一类全部卡池）：先量各卡池的高度，再按 arrange 分列、分图。
-    `draw(sheet)` 给出这张图的 HTML。"""
-    from loguru import logger
-
-    from plugins.skland_ef_theme.gacha import MAX_COLUMNS, SCALE, Column, Section, Sheet, arrange
-
-    kind = summary.kinds[key]
-    pools, title = pools if pools is not None else kind.pools, kind.title
-    whole = Sheet(key, title, [Column([Section(title, pools)])], (key,))
-    try:
-        heights, chrome = await measure(draw(whole), whole.page_width)
-        pictures = arrange(heights, chrome, COLUMN_COUNTS) if len(heights) == len(pools) else [[list(range(len(pools)))]]
-    except Exception as e:  # 一列很高也仍然是一张正确的图
-        logger.warning(f"Arknights gacha page: layout not measured ({type(e).__name__})")
-        pictures = [[list(range(len(pools)))]]
-    several = len(pictures) > 1  # 这时每张图都按三列定尺寸，最后一张也是
-    return [
-        Sheet(key, title, [Column([Section(title if not i else f"{title} 续", [pools[j] for j in run])]) for i, run in enumerate(runs)],
-              (key,) if n == 1 else (), f"{n}/{len(pictures)}" if several else "", SCALE[MAX_COLUMNS] if several else 0.0)
-        for n, runs in enumerate(pictures, 1)
-    ]
+def sheets(kind: KindSummary) -> list[Sheet]:
+    """一类卡池的各张图。"""
+    pages = paginate([(pool, timeline(pool)) for pool in kind.pools], FIRST_HEAD, LATER_HEAD, POOL_HEAD)
+    return [Sheet(kind.title, parts, number, len(pages)) for number, parts in enumerate(pages, 1)]

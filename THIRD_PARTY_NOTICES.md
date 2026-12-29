@@ -29,9 +29,9 @@ Playwright) is not covered here; each comes with its own license. The acknowledg
   - Smaller pieces: names and paths of pictures in `plugins/arknights_roster/tiles.py` and
     `plugins/skland_ark_assets/`, from `filters.py`; the query for default roles in
     `plugins/skland_roles.py`, from `account.py`.
-  - `plugins/skland_ef_theme/`: the templates (`ef_gacha.html.jinja2`, `ef_gacha_macros.html.jinja2`)
-    started as restyled versions of the templates of the same names in nonebot-plugin-skland 0.7.1; the
-    data they are given and the layout are this project's own. Parts of `gacha.py` are adapted from its
+  - `plugins/skland_ef_theme/`: the template (`ef_gacha.html.jinja2`) started as a restyled version of the
+    template of the same name in nonebot-plugin-skland 0.7.1; the data it is given and the layout are this
+    project's own. Parts of `gacha.py` are adapted from its
     `ef_gacha_history_handler`.
   - The pictures in the `icons/` folders of the plugins (except `plugins/endfield_roster/icons/profession/`, which
     comes from AKEData, and `control.png`, `power.png`, `hire.png` and `training.png` in

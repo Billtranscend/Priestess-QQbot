@@ -163,7 +163,7 @@ Python 也只在 3.12 上跑过：`priestess/watch.py` 的垃圾回收阈值是�
 
 - 自己画的页面：`plugins/ef_theme/__init__.py` 的 `PAGE_SCALE` 和 `PAGE_QUALITY`
 - `/zmd开盒`、`/mrfz开盒`：`plugins/endfield_roster/page.py`、`plugins/arknights_roster/operators.py` 顶部的常量
-- `/skl角色`、`/zmd抽卡记录`：`plugins/skland/render.py` 的 `QUALITY`；两款游戏的抽卡记录按列数定清晰度，在 `plugins/skland_ef_theme/gacha.py` 的 `SCALE`
+- `/skl角色`、`/zmd抽卡记录`：`plugins/skland/render.py` 的 `QUALITY`；两款游戏的抽卡记录画多大、多高分页，在 `plugins/skland_ef_theme/gacha.py` 顶部
 - `/卫`、`/卫戍榜`：`plugins/arknights_garrison/render.py`；`/mrfz欧非榜`：`plugins/skland_gacha_rank/arknights.py`；肉鸽：`plugins/arknights_roster/rogue.py`
 
 ## 改完以后

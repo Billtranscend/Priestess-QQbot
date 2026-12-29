@@ -1,6 +1,7 @@
 """两款游戏共用的欧非榜部分：怎么排名、谁上榜，以及在指令之间保存的数字。
 
-排名：每个榜按欧气排（Luck），UP 少于 Board.least 个的人不参与排名。谁上榜、用什么名字：entries_of。
+排名：总榜按欧气排（Luck），近期榜每人只有几个 UP，直接按平均几抽一个 UP 排；UP 少于 Board.least 个的人不参与排名。
+谁上榜、用什么名字：entries_of。
 
 近期榜只看最近开的 UP 池（每款游戏的 recent_pools），每个池从头数起：之前垫的不算，成员能和自己的抽卡记录对上。
 
@@ -80,9 +81,10 @@ class Board:
     count: Callable[[Any], int]
     least: int = MIN_UP  # UP 不少于这么多个才参与排名
     unranked: str = ""  # 有记录、没上榜的人看到的原因
+    by_average: bool = False  # 不算欧气，按平均抽数排
 
     def luck(self, entries: list) -> Luck:
-        """欧气的两个基准，取自上榜的所有人。"""
+        """上榜所有人的平均和波动，欧气的两个基准。"""
         eligible = [e for e in entries if self.count(e) >= self.least]
         ups = sum(self.count(e) for e in eligible)
         if not ups:
@@ -92,9 +94,13 @@ class Board:
         return Luck(mean, spread or 1.0)
 
     def ranked(self, entries: list) -> list:
-        """最欧的在前，按欧气排（Luck）；UP 少于 least 的不参与排名。"""
+        """最欧的在前，一样时 UP 多的在前；UP 少于 least 的不参与排名。"""
         luck = self.luck(entries)
-        return sorted((e for e in entries if self.count(e) >= self.least), key=lambda e: (-luck.of(self.avg(e), self.count(e)), -self.count(e)))
+        return sorted((e for e in entries if self.count(e) >= self.least), key=lambda e: (-self.score(e, luck), -self.count(e)))
+
+    def score(self, entry: Any, luck: Luck) -> float:
+        """排名的依据，越大越欧。"""
+        return -self.avg(entry) if self.by_average else luck.of(self.avg(entry), self.count(entry))
 
 
 @dataclass(frozen=True)

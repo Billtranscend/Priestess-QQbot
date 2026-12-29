@@ -8,7 +8,7 @@
 记录一次只看一类：不带参数的指令不画图，回答记录里每类卡池一个按钮，另有一个拉取最新记录的
 按钮（刚拉取过时没有）；选中的那一类画出来，其他类的按钮跟在后面。看别人的记录（/mrfz抽卡记录 @群友）也一样，
 只是引用指令回复、没有拉取按钮，按钮带编号认人（plugins/command_words.py 的 code_for）。
-一类卡池太多时分成三列，再多就分页。一次只发一页，默认第一页，点图后的按钮翻页，
+一张图放不下时分页。一次只发一页，默认第一页，点图后的按钮翻页，
 也可以发 /mrfz抽卡记录 限定池 第2页。
 
 此外，成员绑定的每个账号下的每个明日方舟角色每天同步一次，和终末地同在 00:05 开始
@@ -52,7 +52,7 @@ from plugins.skland.services.gacha import group_gacha_records, read_pulls
 from plugins.skland_auto_gacha import PAUSE_SECONDS, fill
 from plugins.skland_auto_gacha.core import DAY_STARTS, TZ, Queue, login_expired
 from plugins.skland_away import paused_owners
-from plugins.skland_ef_theme.gacha import Sheet
+from plugins.skland_ef_theme.gacha import PAGE_WIDTH, SCALE, Sheet
 from priestess import Asked, AsyncSession, answer, command, escaped, finish, logger, send_buttons
 from priestess.app import on_start, on_stop, scheduler
 from priestess.buttons import PAGE_COMMANDS, PAGE_POSITION, Rows, page_row
@@ -142,23 +142,15 @@ async def _picture(
     server_name: str = "",
 ) -> tuple[Sheet, bytes, int, int]:
     """返回所选页的排版、图片、实际页码和总页数。"""
-    pools = summary.kinds[key].pools
-    now = time.time()
-    await skland_ark_assets.ensure_avatars(layout.avatar_ids(pools))
-
-    def draw(sheet: Sheet) -> str:  # 别人的角色卡没取到（card 为 None）时不画头像和等级
-        return layout.page_html(
-            summary, sheet, avatar=skland_ark_assets.charId_to_avatarUrl,
-            avatar_url=card.status.avatar.url if card else "", level=card.status.level if card else "",
-            nickname=nickname, server=ark_server(channel, server_name, short=True), uid=uid, now=now,
-        )
-
-    sheets = await layout.sheets(summary, key, draw, pools)
-    total = len(sheets)
-    number = min(max(page or 1, 1), total)
-    sheet = sheets[number - 1]
-    image = await ef_theme.render_page(draw(sheet), sheet.page_width, scale=sheet.scale)
-    return sheet, image, number, total
+    sheets = layout.sheets(summary.kinds[key])
+    sheet = sheets[min(max(page or 1, 1), len(sheets)) - 1]
+    await skland_ark_assets.ensure_avatars(layout.avatar_ids(sheet))
+    html = layout.page_html(  # 别人的角色卡没取到（card 为 None）时不画头像和等级
+        summary, key, sheet, avatar=skland_ark_assets.charId_to_avatarUrl,
+        avatar_url=card.status.avatar.url if card else "", level=card.status.level if card else "",
+        nickname=nickname, server=ark_server(channel, server_name, short=True), uid=uid, now=time.time(),
+    )
+    return sheet, await ef_theme.render_page(html, PAGE_WIDTH, scale=SCALE), sheet.number, sheet.total
 
 
 async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, fetched: int | None) -> None:
@@ -216,7 +208,7 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, fetch
     except Exception as e:
         logger.warning(f"Arknights gacha: what follows the picture not sent: {type(e).__name__}")
     logger.info(
-        f"Arknights gacha page sent: {summary.pulls} pulls, {sheet.label} x{len(sheet.columns)}, page {number}/{total}"
+        f"Arknights gacha page sent: {summary.pulls} pulls, {sheet.title}, {len(sheet.parts)} pools, page {number}/{total}"
     )
 
 
