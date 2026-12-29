@@ -18,11 +18,10 @@ from priestess.commands import FAILED
 from ..db_handler import get_accounts
 from ..errors import NOT_YOURS, SignCacheFormatError, says_expired
 from ..nightly import run_daily_sign, sign_account
-from ..replies import NEW_ROLE, SHORT_NAMES, check_user_character, not_bound, reason, send_roles
+from ..replies import NEW_ROLE, SHORT_NAMES, check_user_character, no_role, not_bound, reason
 from ..schemas.sign import SignCacheEntry, SignGame
 from ..services.sign import BEIJING, read_sign_cache, sign_failed
 
-NO_ROLES = "当前没有可签到的{}角色"
 GONE = "森空岛里没有这个角色了"  # 森空岛说的是 NOT_YOURS
 SIGNED = "角色: {} 签到成功，获得了:\n{}"
 NOT_SIGNED = "角色: {} 签到失败：{}"
@@ -101,8 +100,7 @@ async def sign(asked: Asked, owner_id: MemberId, session: AsyncSession) -> None:
     for account_id in account_ids:
         entries += await sign_account(account_id, game, broken, "Sign-in command")
     if not entries and not broken[0]:
-        await send_roles(owner_id, session, NO_ROLES.format(SHORT_NAMES[game]))
-        return
+        await finish(await no_role(owner_id, game, session), at_sender=True)
     lines = [_just_signed(game, entry) for entry in entries]
     if broken[0]:
         lines.append(FAILED)

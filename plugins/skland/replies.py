@@ -12,7 +12,7 @@ from priestess import AsyncSession, answer, logger
 from priestess.qq.outbox import NotSent
 
 from .api import BAD_ANSWER
-from .db_handler import get_character_by_index, get_default_character, get_user_characters
+from .db_handler import get_accounts, get_character_by_index, get_default_character, get_user_characters
 from .errors import SklandException, role_refused, says_expired
 from .model import Character, SkUser
 from .render import render_bound_roles_card
@@ -128,6 +128,13 @@ async def send_roles(owner_id: int, session: AsyncSession, text: str = "") -> bo
     return True
 
 
+async def no_role(owner_id: int, app_code: str, session: AsyncSession) -> str:
+    """成员在这款游戏里一个角色都没有时该说的话。不配角色列表的图：图上没有他能选的。"""
+    accounts = await get_accounts(owner_id, session)
+    await session.rollback()
+    return NO_ROLE.format(game=SHORT_NAMES[app_code]) if accounts else await not_bound(owner_id)
+
+
 async def check_user_character(
     owner_id: int, asker: int, session: AsyncSession, *, app_code: str, role_index: int | None = None,
 ) -> tuple[SkUser, Character] | None:
@@ -148,10 +155,7 @@ async def check_user_character(
     if role_index is not None and len(roles) == 1:  # 每款游戏各数各的：只有一个，写几号都是它（多半写的是账号的序号）
         return roles[0].account, roles[0]
     if not roles:
-        why = NO_ROLE.format(game=game)
-    elif role_index is not None:
-        why = NO_SUCH_ROLE
-    else:
-        why = NO_DEFAULT.format(game, SWITCHES[app_code])
-    await send_roles(owner_id, session, why)
+        await answer(await no_role(owner_id, app_code, session), at_sender=True)
+        return None
+    await send_roles(owner_id, session, NO_DEFAULT.format(game, SWITCHES[app_code]) if role_index is None else NO_SUCH_ROLE)
     return None
