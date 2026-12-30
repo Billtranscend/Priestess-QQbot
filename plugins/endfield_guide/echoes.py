@@ -2,6 +2,7 @@
 
 每关每个难度只保存最佳记录的编队（干员 id、等级、潜能）和增辉标记，
 按成员编号（plugins/members）存放，一个人只有一份。退出统计的群友不会被拉取，已存数据里也会删除。
+存下的成绩只会变快：森空岛只给一部分赛季，它不再给的留着。
 采集时还读取名片，为 builds.py 保存干员配装和有哪些干员。
 """
 
@@ -51,8 +52,8 @@ WORKERS = 10  # 每个出口同时拉取的群友数：10 个时森空岛没有�
 SAVE_SECONDS = 300  # 采集中途隔多久保存一次通关记录：整份约 30 MB
 CARD_RETRY_PAUSE = 120  # 名片读不了的群友等这一轮跑完、再隔这么久重读一遍：森空岛名片接口出错多是几分钟一阵
 ROLES_RETRY = 15  # 一批群友的角色没从数据库读出来，隔多少秒再读一次
-ECHO_SCHEMA = 2  # 2：同一关在多个赛季重复出现时保留最快的通关（1 保留的是最新的）
-OUTAGE_MIN = 20  # 一轮拉取失败的人数超过 max(OUTAGE_MIN, 人数 × OUTAGE_SHARE) 算森空岛故障：失败的群友保留上一轮的记录
+ECHO_SCHEMA = 2  # 2：同一关在多个赛季重复出现时保留最快的通关（1 保留的是最新的）。换了版本号，森空岛不再给的旧成绩也跟着作废
+OUTAGE_MIN = 20  # 一轮拉取失败的人数超过 max(OUTAGE_MIN, 人数 × OUTAGE_SHARE) 算森空岛故障，告诉超级用户
 OUTAGE_SHARE = 0.1
 
 
@@ -295,8 +296,7 @@ class EchoStore:
         """立即拉取一位群友的通关记录（/竞速更新），方式与采集相同：(结果, 之前的记录, 之后的记录)。
 
         结果："ok"；采集占着存储时为 "busy"；"optout"；"unbound"（没有默认的终末地角色）；
-        "failed"（森空岛拒绝或没有响应）。只有 "ok" 才写入存储，所以失败时保留该群友之前的记录；
-        这和采集不同，采集中失败的群友会被删除。
+        "failed"（森空岛拒绝或没有响应）。只有 "ok" 才写入存储，所以失败时保留该群友之前的记录。
         """
         if self.collecting:
             return "busy", {}, {}
@@ -312,8 +312,9 @@ class EchoStore:
     async def _refresh(self, owner: int) -> tuple[str, dict, dict]:
         if owner in self.optout():
             return "optout", {}, {}
-        data, stats = {"members": {}}, Counter()
-        before = (await asyncio.to_thread(members_file.one, self.data_file, owner) or {}).get("records") or {}
+        kept = await asyncio.to_thread(members_file.one, self.data_file, owner) or {}
+        before = kept.get("records") or {}
+        data, stats = {"members": {owner: kept}}, Counter()
         async with get_session(expire_on_commit=False, autoflush=False) as session:
             role = (await _load_roles(session, [owner])).get(owner)
             if role is None:
@@ -364,7 +365,7 @@ class EchoStore:
         _drop_unbound(data["members"], {*owners}, stats)
         done, saved = 0, time.monotonic()
         read: set[int] = set()  # 已经轮到过的
-        missed: set[int] = set()  # 这一轮没拉到通关记录的群友：上一轮的记录先留着，这一轮结束时再定
+        missed: set[int] = set()  # 这一轮没拉到通关记录的群友
         again: list[int] = []  # 名片读不了的群友：这一轮跑完再读一遍
 
         # 会话只用一位群友，回滚失败也不会把坏事务带给下一位。每个出口至多占 WORKERS 条连接。
@@ -392,7 +393,6 @@ class EchoStore:
                     snapshot = {**data, "schema": ECHO_SCHEMA, "members": data["members"].copy()}
                     await self._persist(snapshot)
 
-        finished = False
         try:
             addresses, _ = await exits.live()
             while owners:
@@ -406,14 +406,13 @@ class EchoStore:
                 with contextlib.suppress(SQLAlchemyError, OSError):  # 读一轮要好几分钟，这中间绑定的接着读；没查到就等明晚
                     async with get_session() as session:
                         owners = [owner for owner in await _with_accounts(session) if owner not in read]
-            finished = True
             built |= builds.snapshot(build_members)  # 中途停下的不算：留着旧的版本号，下一轮还是所有人都读
             if again:
                 await self._reread_cards(again, build_members, stats)
         except ExceptionGroup as failed:  # 调用方按异常类型记录原因：抛出里面的第一个异常，不抛 ExceptionGroup
             raise failed.exceptions[0] from None
-        finally:  # 中途停下的一轮也在这里定，随后由 collect 保存
-            await _settle_missed(data, stats, missed, done - stats["paused"] - stats["idle"] - stats["not_due"], finished)  # 真的去拉过的人数
+        finally:
+            await _report_missed(data, stats, missed, done - stats["paused"] - stats["idle"] - stats["not_due"])  # 真的去拉过的人数
 
     async def _member(
         self, session: AsyncSession, owner: int, data: dict, stats: Counter, optout: set[int],
@@ -435,8 +434,7 @@ class EchoStore:
         user = role.attach(session, owner)
         gap = 0 if build_members is None else REQUEST_GAP  # 间隔是给全员采集的：只读一个人时他在等
         snapshot = None
-        # API 返回错误 code 时不再重试；其他失败（网络、登录）重试一次。仍然失败的群友由 _settle_missed
-        # 在这一轮结束时决定：删掉（免得过时的通关记录留在榜单上），或者像森空岛故障时留着上一轮的记录。
+        # API 返回错误 code 时不再重试；其他失败（网络、登录）重试一次。仍然失败的留着上一轮的记录。
         for attempt in range(2):
             try:
                 echoes = await _fetch(WAR_ECHOES_URL, user, role)
@@ -446,7 +444,7 @@ class EchoStore:
                 records.update(_extract_monument(monument["indieHard"]))
                 if not stats["ok"]:  # 对每位群友都一样：每轮取一份就够了
                     self.save_layout(extract_layout(monument["indieHard"]))
-                records.update(self._frozen_for(owner))
+                records = _keep_faster(records, _comparable(data, owner, role)) | self._frozen_for(owner)
                 snapshot = {"ts": time.time(), "character_id": role.id, "records": records}
                 break
             except Exception as e:
@@ -582,19 +580,13 @@ async def _commit(session: AsyncSession, stats: Counter) -> bool:
     return False
 
 
-async def _settle_missed(data: dict, stats: Counter, missed: set[int], processed: int, finished: bool) -> None:
-    """这一轮没拉到的群友：正常跑完、失败人数也没超过故障门槛（按这一轮处理过的人数算）时，删掉他们上一轮的记录；
-    否则留着（配装统计因此也留着他们），超过门槛时私聊告诉超级用户。"""
-    outage = len(missed) > max(OUTAGE_MIN, processed * OUTAGE_SHARE)
-    if finished and not outage:
-        for owner in missed:
-            stats["dropped"] += data["members"].pop(owner, None) is not None
-        return
-    if not missed:
-        return
-    stats["kept"] = sum(owner in data["members"] for owner in missed)
-    logger.warning(f"War Echoes: {len(missed)} of {processed} members failed{'' if finished else ' before the round stopped'}, kept their previous records")
-    if outage:
+async def _report_missed(data: dict, stats: Counter, missed: set[int], processed: int) -> None:
+    """这一轮没拉到的群友都留着上一轮的记录（配装统计因此也留着他们）；
+    失败人数超过故障门槛（按这一轮处理过的人数算）时，私聊告诉超级用户。"""
+    if missed:
+        stats["kept"] = sum(owner in data["members"] for owner in missed)
+    if len(missed) > max(OUTAGE_MIN, processed * OUTAGE_SHARE):
+        logger.warning(f"War Echoes: {len(missed)} of {processed} members failed, kept their previous records")
         await tell_superusers(f"战争回响这轮有 {len(missed)} 人拉取失败，超过故障门槛，已保留他们上一轮的数据", "War Echoes")
 
 
@@ -645,6 +637,20 @@ def _extract(echoes: dict) -> dict:
                         if _faster(record, records.get(key)):
                             records[key] = record
     return records
+
+
+def _comparable(data: dict, owner: int, role: _Role) -> dict[str, dict]:
+    """他存下的记录里，能和这次读到的比的：同一个角色、按现在的规则提取的。没记角色的是以前存的，算同一个。"""
+    member = data["members"].get(owner) or {}
+    if data.get("schema", ECHO_SCHEMA) != ECHO_SCHEMA or member.get("character_id", role.id) != role.id:
+        return {}
+    return member.get("records") or {}
+
+
+def _keep_faster(new: dict[str, dict], old: dict[str, dict]) -> dict[str, dict]:
+    """这次没给的关、比这次给的快的，留以前的。以前那条没有用时就比不出快慢，用新的。"""
+    return new | {key: record for key, record in old.items()
+                  if key not in new or record["time"] is not None and _faster(record, new[key])}
 
 
 def _record(best: dict, plus: bool = False) -> dict:

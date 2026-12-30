@@ -282,7 +282,7 @@ sudo -u postgres psql -d priestess -c "SELECT setval(pg_get_serial_sequence('non
 - `data/official_bridge/`：谁叫什么、在哪个群，封禁了谁；
 - `data/shared/`：封禁的森空岛账号；
 - `data/arknights_garrison/`：卫戍协议的对局，谁退出了卫戍榜；
-- `data/endfield_guide/`、`data/skland_gacha_rank/`：竞速榜的成绩，谁退出了竞速榜和欧非榜。丢了的话，退出过的人会重新上榜；
+- `data/endfield_guide/`、`data/skland_gacha_rank/`：竞速榜的成绩，谁退出了竞速榜和欧非榜。丢了的话，退出过的人会重新上榜，森空岛不再给的旧成绩也回不来；
 - `data/heybox_import/`：小黑盒的数据和登录；
 - 自己写的 `data/skland_health/exits.json` 和 `~/.config/heybox/login`。
 
