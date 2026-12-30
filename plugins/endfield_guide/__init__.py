@@ -822,20 +822,33 @@ async def _collect() -> None:
     三项一起跑时森空岛没有变慢。避开一点刚过的那几分钟：森空岛名片接口常超时（504）。"""
     with contextlib.suppress(Exception):  # 开始、结束和失败的日志由 collect 自己记
         await echo_store.collect(build_store, gated=True)
+    await _count_ahead()
 
 
-FIRST_RUN_DELAY = 120  # 启动后多少秒再看要不要采集
+async def _count_ahead() -> None:
+    """先算好干员资料卡上的队友和配装统计：要三秒，不让重启后、采集后第一个看卡片的人等。"""
+    try:
+        await team_partners()
+        await asyncio.to_thread(build_store.stats, echo_store.optout())
+    except Exception as e:  # 看卡片时会再算一次
+        logger.warning(f"Endfield stage guide: nothing counted ahead ({type(e).__name__})")
+
+
+COUNT_DELAY = 15  # 启动后多少秒先算统计
+FIRST_RUN_DELAY = 120  # 再过多少秒看要不要采集
 
 
 @on_start
 async def _first_collect() -> None:
-    """启动后不久：还没有数据或数据按旧规则提取时采集一次。
+    """启动后不久：先算好统计；还没有数据或数据按旧规则提取时采集一次。
 
     要不要采集到那时才看：以前格式的数据文件得整个解析，不该拖慢启动。
     新的采集完成前，现有（旧）数据继续给榜单使用。
     """
 
     async def run() -> None:
+        await asyncio.sleep(COUNT_DELAY)
+        await _count_ahead()
         await asyncio.sleep(FIRST_RUN_DELAY)
         if not (await asyncio.to_thread(echo_store.current) and await asyncio.to_thread(build_store.current)):
             await _collect()
