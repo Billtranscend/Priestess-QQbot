@@ -39,7 +39,9 @@ _BASE = """
   --ef-bg: #121212; --ef-panel: #1c1c1c; --ef-panel-2: #282828; --ef-lit: #2e2e2e; --ef-chip: #3a3a3a; --ef-off: #4a4a4a;
   --ef-line: #383838; --ef-line-2: #2b2b2b; --ef-edge: #565656;
   --ef-ink: #f6f6f6; --ef-sub: #a3a3a3; --ef-faint: #7d7d7d;
-  --ef-plate: #e6e6e6; --ef-well: #efefef; --ef-on: #191919;
+  --ef-plate: #e6e6e6; --ef-on: #191919;
+  /* 头像、武器和装备图垫的底，后一个给二十来像素的小图：黑的武器在上面也要看得清，所以不能再深 */
+  --ef-well: linear-gradient(#808080, #444); --ef-well-small: linear-gradient(#858585, #606060);
   --ef-yellow: #e4dc5c; --ef-silver: #b7bcc3; --ef-copper: #c2662c; --ef-red: #ff6b50; --ef-green: #4fc784;
   --ef-strip: linear-gradient(90deg, #fffa00 34%, #29e6a5 34% 67%, #f31cf3 67%);
   --ef-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M1 1 8.5 8.5M8.5 2.5V8.5H2.5' fill='none' stroke='%23191919' stroke-width='1.7'/%3E%3C/svg%3E") right 5px center / 10px 10px no-repeat #d9d9d9;
