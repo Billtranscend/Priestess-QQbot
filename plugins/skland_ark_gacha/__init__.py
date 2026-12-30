@@ -3,6 +3,7 @@
     /mrfz抽卡记录         显示已保存的记录（不请求游戏的抽卡记录 API）
     /mrfz抽卡记录更新     请求游戏、保存所选角色新增的记录，再像上面一样显示
     /mrfz抽卡记录 限定池   只看一类卡池：限定池、常驻池、中坚池
+    /mrfz抽卡记录 维什戴尔  只看一位限定干员的 UP 卡池
 
 图是本项目自己画的（page.py：明日方舟终端风格，版式照 /zmd抽卡记录）。和 /zmd抽卡记录 一样，
 记录一次只看一类：不带参数的指令不画图，回答记录里每类卡池一个按钮，另有一个拉取最新记录的
@@ -35,9 +36,9 @@ from sqlalchemy import select
 import plugins.skland_activity as activity
 from plugins import ef_theme, skland_ark_assets
 from plugins import skland_exits as exits
-from plugins.command_words import PullsAsked, asks_pulls, code_for, pulls_asked, role_index, with_role
+from plugins.command_words import NOT_LIMITED, PullsAsked, asks_pulls, ending, name_not_found, pulls_asked, role_index, with_role
 from plugins.members import MemberId, member_id
-from plugins.shared import begin_write, heybox_hint, heybox_hints_left, insert_new, retry_deadlock
+from plugins.shared import OLDER_PULLS, begin_write, heybox_hint, heybox_hints_left, insert_new, retry_deadlock
 from plugins.skland.api import SklandAPI, SklandLoginAPI
 from plugins.skland.db_handler import keep_renewed
 from plugins.skland.errors import RoleGone, SklandException
@@ -76,6 +77,8 @@ FETCHED = "已拉取最新记录，新增 {} 条"
 NO_TOKEN = "这个角色所属的森空岛账号没有保存登录凭证，无法拉取抽卡记录。请重新发送 /skl绑定 扫码"
 NOT_DRAWN = "抽卡记录图片生成失败，请稍后再试"
 NOT_ON_RECORD = "没有「{}」的抽卡记录，可以看的有：{}"
+NOT_PULLED, OTHER_NOT_PULLED = "记录里没有{}的限定池", "对方的记录里没有{}的限定池"
+WHICH = "「{}」可能是：{}\n请输入更完整的名字"
 
 _queue: Queue | None = None
 _busy = asyncio.Lock()
@@ -137,12 +140,30 @@ async def show(owner: int, session: AsyncSession, wanted: PullsAsked, *, fetched
         await answer(NOT_DRAWN, reply_to=True)
 
 
+async def _wanted_up(name: str) -> tuple[str, str]:
+    """（干员的正式名字，编号）；认不出、没当过限定 UP 的说明原因，到此为止。一个名字有好几位的（异格、阿米娅），只看当过限定 UP 的。"""
+    from plugins.arknights_wiki import services  # 用到时再取：不依赖插件的加载顺序
+
+    resolver = services.resolver()
+    found = resolver.resolve(name, named=not name.isdigit()).choices if resolver else ()  # 数字只认一字不差的外号
+    if not found:
+        await name_not_found(name, "干员")
+    limited = layout.limited_ups()
+    ups = [choice for choice in found if choice.cid in limited]
+    ups = [choice for choice in ups if choice.name == name] or ups  # 凯尔希：本人的名字也是几位共用的名字
+    if len(ups) > 1:
+        await finish(WHICH.format(name, "、".join(choice.name for choice in ups)), reply_to=True)
+    if not ups:
+        await finish(NOT_LIMITED.format("、".join(choice.name for choice in found)), reply_to=True)
+    return ups[0].name, ups[0].cid
+
+
 async def _picture(
     summary: layout.Summary, key: str, card: ArkCard | None, nickname: str, channel: str, uid: str, page: int | None,
-    server_name: str = "",
+    server_name: str = "", sheets: list[Sheet] | None = None,
 ) -> tuple[Sheet, bytes, int, int]:
-    """返回所选页的排版、图片、实际页码和总页数。"""
-    sheets = layout.sheets(summary.kinds[key])
+    """返回所选页的排版、图片、实际页码和总页数。sheets：只看一位 UP 时他的那几张，不写是这一类卡池的。"""
+    sheets = sheets or layout.sheets(summary.kinds[key])
     sheet = sheets[min(max(page or 1, 1), len(sheets)) - 1]
     await skland_ark_assets.ensure_avatars(layout.avatar_ids(sheet))
     html = layout.page_html(  # 别人的角色卡没取到（card 为 None）时不画头像和等级
@@ -158,7 +179,9 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, fetch
 
     一次一类：没说看哪类的，先回答每类卡池一个按钮（不画图；要提醒小黑盒时才取角色卡），
     选中的那一类画出来，其他类的按钮跟在后面。看别人的记录引用指令回复，按钮带编号（见 command_words.code_for）。"""
-    own, kind = wanted.at is None, wanted.kind
+    own, kind, char_id = wanted.at is None, wanted.kind, ""
+    if wanted.name:
+        kind, char_id = await _wanted_up(wanted.name)
     target_id = viewer_id if own else await member_id(wanted.at)
     selected = await check_user_character(target_id, viewer_id, session, app_code="arknights", role_index=wanted.role)
     if selected is None:  # 原因已经发给成员了
@@ -170,6 +193,15 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, fetch
         await finish(OTHER_NO_RECORDS if not own else NO_RECORDS if fetched is None else NONE_FETCHED, reply_to=True)
     summary = layout.summarize(group_gacha_records(pulls), time.time())
     titles = [layout.TITLES[key] for key in summary.kinds]
+    sheets, key = None, next((key for key in summary.kinds if layout.TITLES[key] == kind), None)
+    if char_id:
+        key = layout.LIMITED_KEY
+        sheets = layout.sheets_of(summary.kinds[key], char_id, kind) if key in summary.kinds else []
+        if not sheets:
+            missing = OTHER_NOT_PULLED if not own else NOT_PULLED if summary.imported else NOT_PULLED + OLDER_PULLS
+            await finish(missing.format(kind), reply_to=True)
+    elif kind is not None and key is None:
+        await finish(NOT_ON_RECORD.format(kind, "、".join(titles)), reply_to=True)
     hinting = own and not summary.imported and heybox_hints_left(character.id)  # 小黑盒提醒只对看自己记录的人说
     card = None
     if kind is not None or hinting:  # 只为提醒去取的，取不到就不提醒，菜单照发（同 /zmd抽卡记录）
@@ -177,23 +209,18 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, fetch
     hint = ""
     if hinting and card:
         hint = heybox_hint(summary.since, card.status.registerTs, character.id)
-    # 按钮里放不了真的 @：看群友的记录时按钮带编号，编号记着是谁、哪个角色
-    role_words = f" 角色{wanted.role}" if wanted.role is not None else ""
-    suffix = role_words if own else f" #{code_for('arknights', wanted.at, wanted.role)}"
+    suffix = ending("arknights", wanted)
     if kind is None:
         title, rows = kind_menu(titles, suffix, summary.pulls, fetched, own=own)
         # 无文字兜底：按钮被拒时下面改画第一类，其他类在图后用文字列出
         if await send_buttons(title + (f"\n{escaped(hint)}" if hint else ""), rows):
             logger.info(f"Arknights gacha: kinds offered {titles}, {summary.pulls} pulls")
             return
-        kind = titles[0]
+        key = next(iter(summary.kinds))
         if card is None:
             card = await _card(session, user, character, tell=own)
-    key = next((key for key in summary.kinds if layout.TITLES[key] == kind), None)
-    if key is None:
-        await finish(NOT_ON_RECORD.format(kind, "、".join(titles)), reply_to=True)
     sheet, image, number, total = await _picture(
-        summary, key, card, character.nickname, character.channel_master_id, character.uid, wanted.page, character.server_name)
+        summary, key, card, character.nickname, character.channel_master_id, character.uid, wanted.page, character.server_name, sheets)
     await answer(image, reply_to=not own)
     try:  # 图已经发出去了：后面补的一句和按钮发不出时只记一条，不再说“生成失败”
         if target_id != viewer_id and login_lost(target_id):  # 对方的记录停在登录过期之前

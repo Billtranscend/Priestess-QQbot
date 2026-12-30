@@ -4,7 +4,7 @@
 以及每段里出的 5 星和它们当时的保底计数（`sr_info`）。没有 3、4 星的逐条记录。这里重建抽卡记录，
 使每个卡池的抽数、6 星、5 星和它们的位置都准确：
 
-  - 6 星、5 星带真实干员和编号（编号取自小黑盒的头像地址），6 星的时间精确到秒；
+  - 6 星、5 星带真实干员和编号（编号取自小黑盒的头像地址，地址里没有的照名字查），6 星的时间精确到秒；
   - 其余每一抽都是占位行（PLACEHOLDER_NAME）；最后一个 6 星之后出的 5 星小黑盒没有记录，也是占位行；
   - 6 星和它前面的最多 9 抽算作同一次十连，用 6 星的时间；其余的抽按十连一批，
     均匀落在相邻两个已知时间之间，并且都在卡池开放期内。
@@ -28,7 +28,7 @@
 卡池，机器人只有它的后半段：这样的卡池只补前面查不到的那段（`_head`）。两边都有的时段里，6 星必须一致，
 否则整个导入作废。重建的行 `pos` 为负（官方行是十连里的 0 到 9），随时间递增。
 
-纯函数：没有 I/O，不碰数据库。
+不碰数据库，不发请求；资料库只用来照名字查编号。
 """
 
 from __future__ import annotations
@@ -112,8 +112,14 @@ def _match(detail: dict, pools: PoolIndex, name: str) -> GamePool | None:
 
 
 def _char_id(item: dict) -> str:
-    found = CHAR_ID.search(str(item.get("img") or ""))
-    return found.group(1) if found else ""
+    """头像地址里的编号；有的干员（麒麟R夜刀）地址里没有，照名字查。"""
+    if found := CHAR_ID.search(str(item.get("img") or "")):
+        return found.group(1)
+    from plugins.arknights_wiki import services  # 用到时再取：不依赖插件的加载顺序
+
+    resolver = services.resolver()
+    choices = resolver.resolve(str(item.get("name") or "")).choices if resolver else ()
+    return choices[0].cid if len(choices) == 1 else ""
 
 
 def _six_stars(pool: dict) -> list[dict]:

@@ -178,6 +178,7 @@ async def tell_superusers(content: Content, who: str) -> bool:
 
 HEYBOX_IMPORT = "/导入小黑盒 小黑盒ID"  # 一次补两款游戏
 HEYBOX_HINT = f"官方接口只提供近期记录，如果你在小黑盒有更早的抽卡记录，可发送 {HEYBOX_IMPORT} 补全"
+OLDER_PULLS = f"。更早的记录可发送 {HEYBOX_IMPORT} 补全"  # 接在“记录里没有……”后面，已经导入过的不说
 HEYBOX_GAP_DAYS = 30  # 建号之后这么久还没有一条官方记录，才算可能缺了早期的抽卡（新玩家建号当天就会抽新手池）
 HEYBOX_HINT_TIMES = 3  # 每个角色最多提醒几次：没用过小黑盒的老玩家不会一直被提醒
 HEYBOX_HINT_VIEW = 600  # 秒：提醒过以后这么久之内接着看同一个角色（菜单、选卡池、翻页）算同一次，不再说、不再计

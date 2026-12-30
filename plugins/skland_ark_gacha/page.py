@@ -22,12 +22,13 @@ from operator import itemgetter
 
 from plugins import ark_theme
 from plugins.ark_tables import DEFAULT_ODDS, KERNEL, Odds, PoolRule, gacha_table_data
-from plugins.skland.services.gacha import ARK_SIX, ArkPool, Pull
-from plugins.skland_ef_theme.gacha import Part, Sheet, paginate
+from plugins.skland.services.gacha import ARK_SIX, ArkPool, Pull, ark_ups
+from plugins.skland_ef_theme.gacha import Part, Sheet, Tally, paginate
 
 CN = timezone(timedelta(hours=8))
 FIVE = 4  # 官方的稀有度从 0 算起
-KINDS = (("limited", "限定池"), ("standard", "常驻池"), ("kernel", "中坚池"))
+LIMITED_KEY = "limited"
+KINDS = ((LIMITED_KEY, "限定池"), ("standard", "常驻池"), ("kernel", "中坚池"))
 TITLES = dict(KINDS)
 SHARED_NOTE = "{}的保底在各期之间继承"
 SINGLE_NOTE = "{}的保底每期单独计算，卡池结束清零"
@@ -482,6 +483,15 @@ def numbers(kind: KindSummary) -> str:
     )
 
 
+def tallied(sheet: Sheet) -> str:
+    """只看一位 UP 时的统计数字。"""
+    tally = sheet.tally
+    return (
+        '<div class="sum">' + _tile(f"{sheet.title}的限定池", tally.pools, "个") + _tile("抽数", tally.pulls, "抽") + _tile("抽到", tally.got, "个")
+        + _tile("歪", tally.spooks, "个") + _tile("平均抽到 1 个", "-" if tally.average is None else f"{tally.average:.1f}", "抽") + "</div>"
+    )
+
+
 def note(summary: Summary, kind: KindSummary) -> str:
     if not summary.since:
         return ""
@@ -515,7 +525,7 @@ def page_html(
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{RARITY_VARS}{CSS}</style></head><body class="ak"><div class="page">'
         + head(summary, sheet, avatar_url=avatar_url, level=level, nickname=nickname, server=server, uid=uid)
-        + (note(summary, kind) + numbers(kind) if sheet.number == 1 else "")
+        + (note(summary, kind) + (tallied(sheet) if sheet.tally else numbers(kind)) if sheet.number == 1 else "")
         + "".join(pool_block(part, avatar, now) for part in sheet.parts)
         + ark_theme.foot(f"数据来源 森空岛 · 生成时间 {datetime.fromtimestamp(now, CN):%Y-%m-%d %H:%M}")
         + "</div></body></html>"
@@ -537,3 +547,20 @@ def sheets(kind: KindSummary) -> list[Sheet]:
     """一类卡池的各张图。"""
     pages = paginate([Part(pool, timeline(pool)) for pool in kind.pools], FIRST_HEAD, LATER_HEAD, POOL_HEAD)
     return [Sheet(kind.title, parts, number, len(pages)) for number, parts in enumerate(pages, 1)]
+
+
+def limited_ups() -> set[str]:
+    """当过限定池 UP 的六星：限定寻访和联动寻访。和限定干员同期 UP 的常驻干员也在里面。"""
+    kinds = {pool.gachaPoolId: gacha_table_data.rules.get(pool.gachaPoolId, pool.gachaRuleType).kind for pool in gacha_table_data.gacha_table}
+    return {char_id for pool_id, ups in ark_ups().items() if kinds.get(pool_id) == LIMITED_KEY for char_id in ups}
+
+
+def sheets_of(kind: KindSummary, char_id: str, name: str) -> list[Sheet]:
+    """限定池里 UP 有他的那几个，各张图；没抽过时是空的。"""
+    pools = [pool for pool in kind.pools if char_id in pool.up_six]
+    if not pools:
+        return []
+    got = sum(1 for pool in pools for six in pool.sixes if six.char_id == char_id)
+    tally = Tally(len(pools), sum(pool.pulls for pool in pools), got, sum(pool.spooks for pool in pools))
+    pages = paginate([Part(pool, timeline(pool)) for pool in pools], FIRST_HEAD, LATER_HEAD, POOL_HEAD)
+    return [Sheet(name, parts, number, len(pages), tally) for number, parts in enumerate(pages, 1)]

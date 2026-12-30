@@ -4,7 +4,7 @@
 glues 放行紧贴着的选项（"/卫3"、"/zmd开盒-r 2"）；alone 和 with_role 更严，后面什么都不能有，或者只能有角色序号，
 多写了别的就当没发这条指令，不回应。"角色2" 在认指令之前已经换成 "-r 2"。
 
-两款游戏的抽卡记录写法相同，由 asks_pulls 放行、pulls_asked 读出来：卡池类型、第几页、角色序号，@群友，
+两款游戏的抽卡记录写法相同，由 asks_pulls 放行、pulls_asked 读出来：卡池类型或者当过 UP 的干员、第几页、角色序号，@群友，
 或者看群友记录时按钮发的"武器池 第2页 #1234"。按钮里放不了真的 @，编号（code_for）记着是在看谁。
 """
 
@@ -15,6 +15,7 @@ import re
 import time
 from collections.abc import Collection
 from dataclasses import dataclass
+from typing import NoReturn
 
 from priestess import answers
 from priestess.commands import Asked, Rule
@@ -26,9 +27,16 @@ TYPED_MENTION = re.compile(r"[@＠]")  # 半角、全角都算，后面有没有
 MENTION_NOT_SEEN = "无法识别 @ 的是谁，请输入 @ 后从成员列表里点选群友，手打或复制的名字我认不出来。"
 AT_TO_VIEW = "看群友的记录请 @ 对方（不能直接写号码）"
 CODE_EXPIRED = "按钮已过期，请重新 @ 对方查一次"
-KIND_PAGE = r"(限定池|武器池|其他卡池|常驻池|中坚池)(?:\s*第\s*(\d+)\s*页)?"  # 两款游戏的卡池类型，可带页码
-KIND_CODE = re.compile(KIND_PAGE + r"\s*#(\d+)")
-KIND_ROLE = re.compile(rf"(?:{KIND_PAGE}(?=\s|$)\s*)?{ROLE_OPTION.pattern}")
+NAME_NOT_FOUND = "没找到叫「{}」的{}"
+NOT_LIMITED = "{}没当过限定 UP，没有单独的卡池可以看"
+WORD = r"(?!-)[^\s#@＠]+?"
+# 看什么（卡池类型，或者一个名字，外文名里可以有空格）和第几页，然后是角色序号，或者按钮带的编号
+PULLS = re.compile(rf"(?:({WORD}(?:(?<=[A-Za-z]) {WORD})*?)(?:\s*第\s*(\d+)\s*页)?(?=[\s#]|$)\s*)?(?:{ROLE_OPTION.pattern}|#(\d+))")
+ROLE_FIRST = re.compile(r"^((?:-r|--role)\s*\d+)\s+(.+)")  # 角色序号写在前面的
+BEFORE_POOL = re.compile(r"\s+(?=专武|专属武器|UP\s*卡?池|卡池)", re.I)  # “庄方宜 专武”“庄方宜的 UP 卡池”中间的空格
+KIND_WORD = re.compile(r"(限定|武器|常驻|中坚|角色|其他|)(?:卡?池)?")  # 两款游戏里叫得出来的卡池类型，“池”可以不写
+OWN_POOL = re.compile(r"的?(?:UP)?(?:限定|武器)?卡?池子?$", re.I)  # “庄方宜的卡池”：名字后面的这一截
+MAX_NAME = 32
 CODE_SECONDS = 3600  # 按钮里的编号最后一次用到之后这么久有效（群里的按钮 90 秒没人按就撤回了，私聊里的留着）
 CODE_LIMIT = 1000  # 同时有效的编号最多这么多，满了丢掉最久没用的（四位数的编号不会挑不出来）
 
@@ -121,6 +129,13 @@ def code_for(game: str, person: str, role: int | None) -> str:
     return number
 
 
+def ending(game: str, wanted: PullsAsked) -> str:
+    """按钮指令的结尾。按钮里放不了真的 @：看群友的记录时带编号，编号记着是谁、哪个角色。"""
+    if wanted.at is not None:
+        return f" #{code_for(game, wanted.at, wanted.role)}"
+    return f" 角色{wanted.role}" if wanted.role is not None else ""
+
+
 def member_of(game: str, number: str) -> tuple[str, int | None] | None:
     """编号对应的（被查的人，角色序号），用到就续期；过期的、别的群或别的游戏的、不认识的是 None。"""
     code = _codes.get(number)
@@ -138,37 +153,58 @@ class PullsAsked:
 
     at: str | None = None  # 被 @ 的群友；看自己的是 None
     kind: str | None = None
+    name: str | None = None  # 只看谁的 UP 卡池：不是卡池类型的那个词，是不是真有这个人由各游戏自己认
     page: int | None = None
     role: int | None = None
     refusal: str = ""  # 认不出要看谁时该回的话
 
 
 def pulls_asked(asked: Asked, game: str, kinds: Collection[str]) -> PullsAsked | None:
-    """读出抽卡记录指令后面写的内容；写了别的什么是 None。
+    """读出抽卡记录指令后面写的内容；读不懂时是 None。kind 可能是另一款游戏的，或者根本没有的卡池类型。
 
     game 是编号所属的游戏，kinds 是它的卡池类型。@ 自己、点别人看自己的那张图的按钮，都是看自己的。
     """
-    def other(person: str) -> str | None:
-        return person if person != asked.sender.id else None
-
-    if (member := about_member(asked)) is not None:
-        return PullsAsked(at=other(member[0]), role=member[1])
-    text = only_text(asked)
-    if text is not None and (button := KIND_CODE.fullmatch(text)) is not None:
-        if (member := member_of(game, button[3])) is None:
-            return PullsAsked(refusal=CODE_EXPIRED)
-        return PullsAsked(at=other(member[0]), kind=button[1], page=_number(button[2]), role=member[1])
-    if typed_mention(asked):
+    person = asked.mentions[0].id if asked.mentions else None
+    if person is None and typed_mention(asked):
         return PullsAsked(refusal=MENTION_NOT_SEEN)
-    if text is not None and TYPED_NUMBER.fullmatch(text):
-        return PullsAsked(refusal=AT_TO_VIEW)
-    own = KIND_ROLE.fullmatch(text) if text is not None else None
-    if own is None or (own[1] is not None and own[1] not in kinds):
+    if asked.message.files:
         return None
-    return PullsAsked(kind=own[1], page=_number(own[2]), role=_number(own[3]))
+    if person is None and TYPED_NUMBER.fullmatch(asked.text):
+        return PullsAsked(refusal=AT_TO_VIEW)
+    if (found := PULLS.fullmatch(ROLE_FIRST.sub(r"\2 \1", BEFORE_POOL.sub("", asked.text)))) is None:
+        return None
+    what, page, role, code = found.groups()
+    if what and not _could_be_name(what):
+        return None
+    if code is not None:
+        if person is not None or what is None:
+            return None
+        if (member := member_of(game, code)) is None:
+            return PullsAsked(refusal=CODE_EXPIRED)
+        person, role = member
+    kind, name = _kind_or_name(what, kinds) if what else (None, None)
+    return PullsAsked(at=person if person != asked.sender.id else None, kind=kind, name=name, page=_number(page), role=_number(role))
 
 
-def _number(text: str | None) -> int | None:
+def _kind_or_name(what: str, kinds: Collection[str]) -> tuple[str | None, str | None]:
+    """（卡池类型，名字），只有一个有。这款游戏没有的类型照样返回，好告诉他有哪几类。"""
+    if (word := KIND_WORD.fullmatch(what)) is None:
+        return None, OWN_POOL.sub("", what)
+    named = what if what.endswith("池") else f"{what}池"
+    return next((kind for kind in kinds if word[1] and kind.startswith(word[1])), named), None
+
+
+def _could_be_name(word: str) -> bool:
+    """有字、不太长的才当名字去认；符号、一位数字、只写着第几页的当没发这条指令。外号有全是数字的，没人叫这个时由各游戏不回应。"""
+    return len(word) <= MAX_NAME and re.search(r"[^\W_]", word) is not None and not re.fullmatch(r"第.*页|\d|更新", word)
+
+
+async def name_not_found(name: str, of: str) -> NoReturn:
+    """没有叫这个名字的（of：干员，干员或武器）。只写了一个数字的多半不是在说名字，不回应。"""
+    await answers.finish(None if name.isdigit() else NAME_NOT_FOUND.format(TYPED_NUMBER.sub("<id>", name), of), reply_to=True)
+
+
+def _number(text: str | int | None) -> int | None:
     return int(text) if text else None
 
 

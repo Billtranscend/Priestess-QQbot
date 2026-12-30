@@ -368,6 +368,29 @@ def group_ef_gacha_records(pulls: Iterable[Pull]) -> EfRecord:
     return EfRecord(**{place: _newest_first(pools) for place, pools in places.items()})
 
 
+def up_pools(record: EfRecord, item_id: str) -> list[EfPool]:
+    """当期 UP 是它的卡池，最近抽过的在前。复刻池阵容里带着的别的限定干员不算：那不是他们的池。"""
+    def current(pool: EfPool) -> list[str]:
+        table = ef_gacha_pool_data.get_pool(pool.pool_id)
+        return table.up_six_char_ids if table else pool.up_six
+
+    return [pool for pool in (*record.limited, *record.weapon) if item_id in current(pool)]
+
+
+def limited_ups() -> set[str]:
+    """当过限定 UP 的干员和武器，照卡池表。常设武器池的也在里面：常驻干员的专武只在那里出。"""
+    weapons = (table.up_six_char_ids for table in ef_gacha_pool_data.pool_table.values() if table.pool_gacha_type == WEAPON)
+    return set().union(*_listed_ups(), *weapons)
+
+
+def _listed_ups() -> list[list[str]]:
+    """表里各个角色池的 UP。不知道 UP 编号的辉光庆典不算：它的 up_six 里也有常驻的。"""
+    return [
+        table.up_six_char_ids for table in ef_gacha_pool_data.pool_table.values()
+        if table.pool_gacha_type == "char" and (table.up_ids or table.pool_type != "extra")
+    ]
+
+
 def mark_ups(record: EfRecord) -> None:
     """填好各卡池的 UP 六星。卡池表里还没有的卡池，用已经填在 up_six 里的（记录页会先去问游戏的卡池页）。
 
@@ -388,12 +411,5 @@ def mark_ups(record: EfRecord) -> None:
 
 
 def _limited_operators(record: EfRecord) -> set[str]:
-    """限定干员：各个角色池的 UP。这个角色抽过的卡池也算上，它可能还没进卡池表。
-
-    不知道 UP 编号的辉光庆典不算：它的 up_six 里也有常驻的。
-    """
-    listed = [
-        table.up_six_char_ids for table in ef_gacha_pool_data.pool_table.values()
-        if table.pool_gacha_type == "char" and (table.up_ids or table.pool_type != "extra")
-    ]
-    return set().union(*listed, *(pool.up_six for pool in record.limited if pool.kind != "extra"))
+    """限定干员：各个角色池的 UP。这个角色抽过的卡池也算上，它可能还没进卡池表。"""
+    return set().union(*_listed_ups(), *(pool.up_six for pool in record.limited if pool.kind != "extra"))

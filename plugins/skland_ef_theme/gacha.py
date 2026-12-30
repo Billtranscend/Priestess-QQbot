@@ -2,7 +2,8 @@
 
   /zmd抽卡记录        显示已保存的记录（快，不请求游戏服务器）；
   /zmd抽卡记录更新    先拉取新的官方记录（读法和每晚的同步相同，plugins/skland_auto_gacha），再显示；
-  /zmd抽卡记录 武器池  只看一类卡池（限定池、武器池、其他卡池）。
+  /zmd抽卡记录 武器池  只看一类卡池（限定池、武器池、其他卡池）；
+  /zmd抽卡记录 庄方宜  只看一位限定干员（或者一把专武，常驻干员的也行）的 UP 卡池，复刻的也在里面。
 
 页面上还有抽数里程碑的赠礼、免费十连和记录开始的日期。记录属于某个角色（`character_id`）：
 成员的默认角色，或者用「角色2」选的角色。
@@ -42,9 +43,9 @@ import httpx
 from playwright.async_api import TimeoutError as PageTimeout
 
 from plugins import ef_theme
-from plugins.command_words import PullsAsked, asks_pulls, code_for, pulls_asked, role_index, with_role
+from plugins.command_words import NOT_LIMITED, PullsAsked, asks_pulls, ending, name_not_found, pulls_asked, role_index, with_role
 from plugins.members import MemberId, member_id
-from plugins.shared import heybox_hint, heybox_hints_left
+from plugins.shared import OLDER_PULLS, heybox_hint, heybox_hints_left
 from plugins.skland import render
 from plugins.skland.api import SklandAPI
 from plugins.skland.db_handler import keep_renewed
@@ -53,7 +54,7 @@ from plugins.skland.replies import OTHER_RESCAN, check_user_character, refused
 from plugins.skland.schemas.account import CRED
 from plugins.skland.services.auth import CredentialState, refresh_credentials
 from plugins.skland.services.gacha import (
-    EF_SIX, Carried, EfPool, EfRecord, Pull, ef_pulls_to_up, group_ef_gacha_records, mark_ups, read_pulls,
+    EF_SIX, Carried, EfPool, EfRecord, Pull, ef_pulls_to_up, group_ef_gacha_records, limited_ups, mark_ups, read_pulls, up_pools,
 )
 from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data, record_page
 from priestess import Asked, AsyncSession, answer, command, escaped, finish, logger, send_buttons
@@ -76,6 +77,8 @@ FETCHED = "已拉取最新记录，新增 {} 条"
 SYNC_FAILED = "抽卡记录拉取失败，请稍后再试。如果一直失败，可能是登录凭证过期了，重新发送 /skl绑定 扫码即可"
 NOT_DRAWN = "抽卡记录图片生成失败，请稍后再试"
 NOT_ON_RECORD = "没有「{}」的抽卡记录，可以看的有：{}"
+WEAPON_ONLY = "{}没当过限定 UP，专武{}有自己的武器池"  # 常驻干员的专武只在各自的常设武器池里出
+NOT_PULLED, OTHER_NOT_PULLED = "记录里没有{}的 UP 卡池", "对方的记录里没有{}的 UP 卡池"
 
 
 # ── 时间线上的各行 ─────────────────────────────────────────────
@@ -210,14 +213,30 @@ class Part(NamedTuple):
     rows: list
 
 
+@dataclass(slots=True, frozen=True)
+class Tally:
+    """只看一位 UP 时的统计数字：在他的几个卡池里抽了多少，抽到几个。"""
+
+    pools: int
+    pulls: int
+    got: int
+    spooks: int
+    free: int = 0  # 抽到的里面有几个是免费十连出的：没花抽数，算平均时不算
+
+    @property
+    def average(self) -> float | None:
+        return self.pulls / (self.got - self.free) if self.got > self.free else None
+
+
 @dataclass(slots=True)
 class Sheet:
     """一张图。"""
 
-    title: str
+    title: str  # 哪一类卡池，或者只看的是谁
     parts: list[Part]
     number: int = 1
     total: int = 1
+    tally: Tally | None = None  # 只看一位 UP 时才有
 
     @property
     def part(self) -> str:
@@ -381,25 +400,31 @@ def kinds_of(record: EfRecord) -> list[str]:
     return list(_by_kind(record))
 
 
-def plan(record: EfRecord, kind: str, gifts: dict[str, dict[int, list[dict]]]) -> list[Sheet]:
-    """这一类卡池的图；没抽过这一类时是空的。gifts：卡池 id -> 第几抽触发了哪些赠礼。"""
-    parts = [Part(pool, timeline(pool, gifts.get(pool.pool_id, {}))) for pool in _by_kind(record).get(kind, [])]
+def plan(record: EfRecord, kind: str, gifts: dict[str, dict[int, list[dict]]], item_id: str = "") -> list[Sheet]:
+    """这一类卡池的图；没抽过这一类时是空的。gifts：卡池 id -> 第几抽触发了哪些赠礼。item_id：只看它的 UP 卡池，kind 是它的名字。"""
+    pools = up_pools(record, item_id) if item_id else _by_kind(record).get(kind, [])
+    parts = [Part(pool, timeline(pool, gifts.get(pool.pool_id, {}))) for pool in pools]
     pages = paginate(parts) if parts else []
-    return [Sheet(kind, shown, number, len(pages)) for number, shown in enumerate(pages, 1)]
+    tally = _tally(pools, item_id) if item_id else None
+    return [Sheet(kind, shown, number, len(pages), tally) for number, shown in enumerate(pages, 1)]
+
+
+def _tally(pools: list[EfPool], item_id: str) -> Tally:
+    got = [pull for pool in pools for pull in pool.pulls if pull.item_id == item_id]
+    return Tally(len(pools), sum(pool.paid for pool in pools), len(got), sum(pool.spooks for pool in pools), sum(pull.is_free for pull in got))
 
 
 async def render_one(
-    record: EfRecord, *, kind: str, page: int | None, avatar_url: str, nickname: str, role_id: str,
-) -> tuple[Sheet, bytes, int, int] | None:
-    """只画所选的一页，返回排版、图片、实际页码和总页数；没抽过这一类时是 None。"""
+    record: EfRecord, *, kind: str, page: int | None, avatar_url: str, nickname: str, role_id: str, item_id: str = "",
+) -> tuple[Sheet, bytes, int, int]:
+    """只画所选的一页，返回排版、图片、实际页码和总页数。这一类里得有卡池。"""
     try:
         rules = _gift_rules()
         gifts = {pool.pool_id: gifts_of(rules.get(pool.pool_id, []), pool.paid) for pool in record.pools}
     except Exception as e:  # 页面照样渲染，只是没有赠礼那几行
         logger.warning(f"Endfield gacha page: gifts unavailable: {type(e).__name__}")
         gifts = {}
-    if not (sheets := plan(record, kind, gifts)):
-        return None
+    sheets = plan(record, kind, gifts, item_id)
     sheet = sheets[min(max(page or 1, 1), len(sheets)) - 1]
     image = await render.template_to_pic(
         LOCAL_DIR, TEMPLATE, width=PAGE_WIDTH, scale=SCALE, filters=FILTERS,
@@ -421,6 +446,44 @@ def kind_menu(
     if fetched is None and own:
         rows.append([("拉取最新记录", f"/zmd抽卡记录更新{suffix}")])
     return f"**抽卡记录** {said}选一个卡池查看", rows
+
+
+async def _wanted_up(wanted: PullsAsked) -> tuple[str, str]:
+    """（干员或武器的正式名字，编号）；认不出、没当过限定 UP 的说明原因，到此为止。常驻干员的专武有自己的武器池时给个按钮过去。"""
+    from plugins import endfield_wiki  # 用到时才导入：不依赖插件的加载顺序
+
+    name = wanted.name
+    if (found := endfield_wiki.resolve_query(name)) is None or name.isdigit() and not found[0].exact:
+        await name_not_found(name, "干员或武器")
+    result, label = found
+    if result.kind == "candidates":
+        await finish(endfield_wiki.LOOKUP_CANDIDATES.format(names="、".join(result.candidates)), reply_to=True)
+    if result.id in (ups := limited_ups()):
+        return label, result.id
+    weapon, its_name = _counterpart(result.id)
+    if result.kind != "operator" or weapon not in ups:
+        await finish(NOT_LIMITED.format(label or name), reply_to=True)
+    said, there = WEAPON_ONLY.format(label, its_name), f"/zmd抽卡记录 {its_name}{ending('endfield', wanted)}"
+    await send_buttons(escaped(said), [[(f"{its_name}的卡池", there)]], fallback=f"{said}：{there}")
+    await finish()
+
+
+def _counterpart(item_id: str) -> tuple[str, str]:
+    """这位干员的专武，或者这把武器是谁的专武：编号和名字，没有时都是空的。"""
+    from plugins import endfield_wiki  # 用到时才导入：不依赖插件的加载顺序
+
+    index = endfield_wiki._index() or {}
+    operators, weapons = index.get("operators") or {}, index.get("weapons") or {}
+    if item_id in operators:
+        weapon = operators[item_id].get("signature_weapon") or ""
+        return weapon, weapons.get(weapon, {}).get("name", "")
+    return next(((one_id, one["name"]) for one_id, one in operators.items() if one.get("signature_weapon") == item_id), ("", ""))
+
+
+def _partner(item_id: str, record: EfRecord) -> str:
+    """只看一位 UP 时，图后面的按钮去谁那里：干员去他的专武，武器去它的干员。那一边的 UP 卡池没抽过时是空的。"""
+    other, name = _counterpart(item_id)
+    return name if other and up_pools(record, other) else ""
 
 
 async def _fill_pools(record: EfRecord, server_id: str) -> None:
@@ -525,7 +588,9 @@ async def _pull_new(owner_id: int, role: SimpleNamespace, login: CredentialState
 
 async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, update: bool) -> None:
     """自己的、群友的记录都一次只显示一类卡池。没说看哪类的，先回答可选的类型：选中之前什么都不画，也用不到卡池图和头像。"""
-    own, kind = wanted.at is None, wanted.kind
+    own, kind, item_id = wanted.at is None, wanted.kind, ""
+    if wanted.name:
+        kind, item_id = await _wanted_up(wanted)
     target_id = viewer_id if own else await member_id(wanted.at)
     selected = await check_user_character(target_id, viewer_id, session, app_code="endfield", role_index=wanted.role)
     if selected is None:  # 原因已经发给成员了
@@ -548,7 +613,13 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, up
     await session.rollback()
     if not (kinds := kinds_of(record)):
         await finish(NONE_FETCHED if update else NO_RECORDS if own else OTHER_NO_RECORDS, reply_to=True)
-    menu = kind is None
+    if not (menu := kind is None):
+        if not item_id and kind not in kinds:
+            await finish(NOT_ON_RECORD.format(kind, "、".join(kinds)), reply_to=True)
+        await _fill_pools(record, server_id)
+        if item_id and not up_pools(record, item_id):
+            missing = OTHER_NOT_PULLED if not own else NOT_PULLED if record.imported else NOT_PULLED + OLDER_PULLS
+            await finish(missing.format(kind), reply_to=True)
     # 小黑盒提醒只对看自己记录的人说，还没说满次数时要看建号时间（角色卡上，取到过就记着）
     hinting = own and not record.imported and heybox_hints_left(character_id)
     role_card = functools.partial(
@@ -559,9 +630,7 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, up
     card = await _avatar_of(role_card, key, fresh=menu) if not menu or (hinting and created is None) else None
     avatar_url, created = card or ("", created)
     hint = heybox_hint(record.since, created, character_id) if hinting else ""
-    role_words = f" 角色{wanted.role}" if wanted.role is not None else ""
-    # 按钮里放不了真的 @：看群友的记录时按钮带编号，编号记着是谁、哪个角色
-    suffix = role_words if own else f" #{code_for('endfield', wanted.at, wanted.role)}"
+    suffix = ending("endfield", wanted)
     characters, weapons = (sum(pool.total for pool in pools) for pools in (record.chars, record.weapon))
     if kind is None:
         title, rows = kind_menu(kinds, suffix, record.paid, new_count, own=own)
@@ -572,15 +641,13 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, up
         kind = kinds[0]
         if card is None:
             avatar_url, _ = await _avatar_of(role_card, key)
-    await _fill_pools(record, server_id)
-    picture = await render_one(
-        record, kind=kind, page=wanted.page, avatar_url=avatar_url, nickname=nickname, role_id=role_id)
-    if picture is None:
-        await finish(NOT_ON_RECORD.format(kind, "、".join(kinds)), reply_to=True)
-    sheet, image, number, total = picture
+        await _fill_pools(record, server_id)
+    sheet, image, number, total = await render_one(
+        record, kind=kind, page=wanted.page, avatar_url=avatar_url, nickname=nickname, role_id=role_id, item_id=item_id)
     await answer(image, at_sender=own, reply_to=not own)
     try:  # 图已经发出去了：后面补的一句和按钮发不出时只记一条，不再说“生成失败”
-        await _follow_picture(kinds, sheet.title, number, total, suffix, hint, None if own else target_id)
+        partner = _partner(item_id, record) if item_id else ""
+        await _follow_picture(kinds, sheet.title, number, total, suffix, hint, None if own else target_id, partner)
     except Exception as e:
         logger.warning(f"Endfield gacha: what follows the picture not sent: {type(e).__name__}")
     logger.info(
@@ -591,9 +658,10 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, up
 
 
 async def _follow_picture(
-    kinds: list[str], shown: str, number: int, total: int, suffix: str, hint: str, other: int | None,
+    kinds: list[str], shown: str, number: int, total: int, suffix: str, hint: str, other: int | None, partner: str = "",
 ) -> None:
-    """图后面的翻页、其他卡池和拉取按钮。other：看的是哪位群友，他的登录过期了就先说一句（记录停在过期之前）。"""
+    """图后面的翻页、其他卡池和拉取按钮。other：看的是哪位群友，他的登录过期了就先说一句（记录停在过期之前）。
+    partner：只看一位 UP 时，他的专武，或者这把武器是谁的专武。"""
     if other is not None:
         from plugins import skland_auto_gacha  # 用到时才导入：不依赖插件的加载顺序
 
@@ -605,6 +673,9 @@ async def _follow_picture(
     if rows:
         title += PAGE_POSITION.format(number, total)
         said.append(PAGE_COMMANDS + "　".join(command for _, command in rows[0]))
+    if partner:
+        rows.append([(f"{partner}的卡池", f"/zmd抽卡记录 {partner}{suffix}")])
+        said.append(f"{partner}的卡池：{rows[-1][0][1]}")
     others = [(name, f"/zmd抽卡记录 {name}{suffix}") for name in kinds if name != shown]
     if others:
         rows.append(others)

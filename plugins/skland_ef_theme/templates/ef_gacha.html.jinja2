@@ -193,7 +193,15 @@ u.av { display: flex; align-items: center; justify-content: center; font-size: 1
 </div>
 {% if view.number == 1 %}
 <div class="note"><b>记录自 {{ record.since | day }} 起</b>，{% if record.imported %}含小黑盒导入 {{ record.imported }} 抽（只记六星、五星与抽数）{% else %}官方接口不提供更早的记录，此前的抽数未计入，各池第一个六星的抽数可能偏少；发送 <span>/导入小黑盒</span> 可补全{% endif %}。每个卡池从上往下，由新到旧{% if view.title == "武器池" and record.weapon_up_average is not none %}。UP平均含旧池未出 UP 的抽数，与小黑盒口径不同{% endif %}</div>
-{% if view.title == "限定池" %}
+{% if view.tally %}
+<div class="sum">
+    {{ tile(view.title ~ "的 UP 卡池", view.tally.pools, "个") }}
+    {{ tile("抽数", view.tally.pulls) }}
+    {{ tile("抽到", view.tally.got, "个", ["免费十连出了 " ~ view.tally.free] if view.tally.free else []) }}
+    {{ tile("歪", view.tally.spooks, "个") }}
+    {{ tile("平均抽到 1 个", number(view.tally.average)) }}
+</div>
+{% elif view.title == "限定池" %}
 <div class="sum">
     {{ counted("限定池", record.limited) }}
     {{ sixes(record.limited, record.limited_spooks) }}
