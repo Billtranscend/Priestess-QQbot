@@ -703,7 +703,7 @@ def operator_html(
     return _page(head, body, foot)
 
 
-SOON_WEAPONS, SOON_OWN = "可用武器和基质", "要专门攒的材料"
+SOON_WEAPONS, SOON_OWN = "可用武器和基质", "专精和突破需求"
 SOON_OWN_NOTE = "练满要的数量，每位干员都要的没列"
 SOON_POINTS = "基质淤积点：{}"
 SOON_NO_POINT, SOON_NO_TERM = "三条都有的地方现在还没有", "词条还没公布全，暂时算不出去哪刷"
