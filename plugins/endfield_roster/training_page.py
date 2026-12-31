@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import astuple
 from html import escape
 
 from plugins import endfield_wiki as wiki
@@ -29,6 +30,7 @@ RULES = (
     "天赋不算基建的；基质最高 {etching}，潜能加的不算",
     "精锻不算进练度，单独统计六星的；装备上的{abilities}只看干员的主、副能力",
 )
+UNOWNED_RULE = "没有的干员按 0 算；"  # 接在第一句前面
 SANITY_LEFT = "全部练满还差"
 SANITY_RULE = SANITY + "：材料都按刷本算，白送的也算；基质按平均要喂几个算；装备和刷不到的{crown}不算"
 
@@ -173,9 +175,10 @@ def _badge(one: Training, width: float, thick: float, place: str = "") -> str:
     return f'<div class="hx" style="{place}">{picture}{size}{_ring(one.parts, width, thick)}</svg></div>'
 
 
-def _whole(trained: list[Training]) -> str:
-    """整个账号的大徽章：六条边旁边写着各练到多少，中间是平均。"""
-    parts, width = mean_parts(trained), 268.0
+def _whole(trained: list[Training], unowned: int) -> str:
+    """整个账号的大徽章：六条边旁边写着各练到多少，中间是平均，下面是有几位、一共几位。"""
+    parts, width = mean_parts(trained, unowned), 268.0
+    count = f"{len(trained)} / {len(trained) + unowned}" if unowned else len(trained)
     tall = width * 2 / math.sqrt(3)
     labels, middle = [], (width / 2, tall / 2)
     for n, name in enumerate(EDGES):
@@ -191,8 +194,8 @@ def _whole(trained: list[Training]) -> str:
     return (
         f'<div class="big"><svg width="470" height="352" viewBox="{left:.1f} {top:.1f} 470 352">'
         f'{_ring(parts, width, 17, even=True)}<g text-anchor="middle"><text class="all" x="{middle[0]}" y="{middle[1] + 22:.1f}">'
-        f'{percent(average(one.total for one in trained))}</text><text class="cap" x="{middle[0]}" y="{middle[1] + 60:.1f}">'
-        f'{len(trained)} 位干员</text></g>{"".join(labels)}</svg></div>'
+        f'{percent(average(astuple(parts)))}</text><text class="cap" x="{middle[0]}" y="{middle[1] + 60:.1f}">'
+        f'{count} 位干员</text></g>{"".join(labels)}</svg></div>'
     )
 
 
@@ -275,20 +278,21 @@ def _todo(trained: list[Training], filtered: bool) -> str:
     return title("Operators", "干员", ALL_DONE) if trained and not unfinished else ""
 
 
-def _rules(most: Limits, said: dict[str, str], priced: bool) -> list[str]:
+def _rules(most: Limits, said: dict[str, str], unowned: int, priced: bool) -> list[str]:
     """最下面的几句说明。"""
     facts = {"etching": digits(most.etching), "abilities": "、".join(said[name] for name in ATTRIBUTES.values()), "crown": said["存续的痕迹"]}
-    return [rule.format(**facts) for rule in (*RULES, *([SANITY_RULE] if priced else []))]
+    first, *others = RULES
+    return [rule.format(**facts) for rule in (f"{UNOWNED_RULE if unowned else ''}{first}", *others, *([SANITY_RULE] if priced else []))]
 
 
-def training_html(card: EndfieldCard, trained: list[Training], summary: str) -> str:
-    """trained 练得好的在前；summary 是筛选词，没筛时是空的。"""
+def training_html(card: EndfieldCard, trained: list[Training], unowned: int, summary: str) -> str:
+    """trained 练得好的在前；unowned 是还有几位没有；summary 是筛选词，没筛时是空的。"""
     sanity, index = _sanity(trained), wiki._index()
     most, said = limits(index), words(index)
-    rules = "".join(f'<p class="rule">{escape(rule)}</p>' for rule in _rules(most, said, bool(sanity)))
+    rules = "".join(f'<p class="rule">{escape(rule)}</p>' for rule in _rules(most, said, unowned, bool(sanity)))
     head = hero(card.base, f'{escape(said["权限等阶"])}<strong>{card.base.level}</strong>', TRAINING, summary)
     body = (
-        f'<style>{CSS}</style>{head}<div class="top">{_whole(trained)}{_sums(trained, most)}</div>{sanity}'
+        f'<style>{CSS}</style>{head}<div class="top">{_whole(trained, unowned)}{_sums(trained, most)}</div>{sanity}'
         f'{title("All Operators", "全部干员", LEGEND)}{_hive(trained)}{_todo(trained, bool(summary))}{rules}'
     )
     return page_html(body, "", taken_at(card))

@@ -131,11 +131,15 @@ async def _owned_weapons(session: AsyncSession, user: SkUser, character: Charact
         return None
 
 
+async def _missing_operators(card: EndfieldCard, query: OperatorQuery) -> list[missing.MissingOperator]:
+    """群友持有的名单要读一个大文件，不占着事件循环。"""
+    return await asyncio.to_thread(missing.list_missing, {char.charData.name for char in card.chars}, query)
+
+
 async def _find_missing(card: EndfieldCard, query: OperatorQuery, weapons: ReadWeapons) -> missing.Missing:
     if not card.chars:  # 隐藏了名片的人一位都读不到，不能说成全都没有
         return missing.Missing([])
-    # 群友持有的名单要读一个大文件，不占着事件循环
-    operators = await asyncio.to_thread(missing.list_missing, {char.charData.name for char in card.chars}, query)
+    operators = await _missing_operators(card, query)
     if query.about_operators:
         return missing.Missing(operators)
     owned = await weapons()
@@ -203,9 +207,11 @@ async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bo
     logger.info(f"Endfield roster: {len(card.chars)} operators, "
                 f"skill levels matched {sum(level is not None for level in levels)}/{len(levels)}")
 
+    unowned = len(await _missing_operators(card, query)) if request.training else 0
+
     def draw() -> str:
         if request.training:
-            return training_page.training_html(card, rank(found), query.summary)
+            return training_page.training_html(card, rank(found), unowned, query.summary)
         if request.home:
             return page.home_html(card, shown, total)
         count = COUNT.format(len(found))

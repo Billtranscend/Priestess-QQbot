@@ -204,9 +204,10 @@ def rank(chars: Iterable[TrainedOperator]) -> list[Training]:
     return sorted((_train(char, library) for char in chars), key=lambda one: one.grade, reverse=True)
 
 
-def mean_parts(trained: list[Training]) -> Parts:
-    """六样各自的平均。"""
-    return Parts(**{field.name: average(getattr(one.parts, field.name) for one in trained) for field in fields(Parts)})
+def mean_parts(trained: list[Training], unowned: int) -> Parts:
+    """六样各自的平均。游戏里有、他还没有的 unowned 位按 0 算：新抽到一位还没练的，不会把平均拉低。"""
+    nobody = [0.0] * unowned if trained else []
+    return Parts(**{field.name: average([getattr(one.parts, field.name) for one in trained] + nobody) for field in fields(Parts)})
 
 
 def tally(trained: list[Training], most: Limits = Limits()) -> list[tuple[str, int, int]]:
