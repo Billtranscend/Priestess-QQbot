@@ -8,7 +8,7 @@
 /活动通知预览 [明日方舟]  （超级用户）        下一个将开放活动的通知，只发到当前会话
 
 每分钟看一次两边的日历：开放时间已过的活动，会在每个群发一张带截止时间的通知图。
-所有时间均为 Asia/Shanghai。夜间开放的活动等免打扰时段结束后再通知。
+几点开放就几点通知，半夜也一样。所有时间均为 Asia/Shanghai。
 
 两款游戏都读游戏内的官方公告，再加上解包的游戏数据：终末地用图鉴索引里的日历，明日方舟用 arknights.py 读的数据表。
 明日方舟最下面列出「制作组通讯」里写着、还没有日子的活动（services/ark_ahead.py），正式的公告出来就移走。
@@ -90,7 +90,6 @@ ARKNIGHTS_REFRESH_MINUTES = 30
 NOTICES_SECONDS = 60  # 多久看一次方舟的公告列表；一次只有几 KB，新的、改过的才取正文
 LATE_LIMIT = timedelta(hours=24)  # 晚于这个时间才发现的开放（停机、数据来迟）不再通知
 MAINTENANCE = timedelta(days=1)  # 限时活动停服前结束，转成常驻的那一份开服才开始：隔着的不到这么久
-QUIET_HOURS = (0, 8)  # 北京时间 [起, 止) 小时：这段时间内的开放等时段结束再通知；None 表示立即通知
 UPCOMING_DAYS = 14  # 日历往后看多少天
 NOTICE_DAYS = 7  # 开放通知里只写这么近的
 LONG_WINDOW = timedelta(days=7)  # 持续一年的明日方舟模式（集成战略、生息演算、卫戍协议·规程）只在开放前后这么长时间内显示
@@ -691,10 +690,6 @@ def due(items: list[dict], announced: set[str], now: datetime) -> tuple[list[dic
     return fresh, {key for a in known for key in a["keys"]} - announced
 
 
-def _quiet(now: datetime) -> bool:
-    return QUIET_HOURS is not None and QUIET_HOURS[0] <= now.hour < QUIET_HOURS[1]
-
-
 _check_lock = asyncio.Lock()
 _resting: dict[str, datetime] = {}  # 游戏 → 上一轮有群没发成，到这时再补
 
@@ -719,7 +714,7 @@ async def _check_game(game: Game, state: dict[str, dict], now: datetime) -> None
         announced |= stale
         state["announced"][game.key] = sorted(announced)
         _save_state(state)
-    if not fresh or _quiet(now) or now < _resting.get(game.key, now) or not bot.online:
+    if not fresh or now < _resting.get(game.key, now) or not bot.online:
         return
     if record and record.get("sent"):  # 重启前已经送达了一些群：只发那一轮的活动，已经发过的群跳过
         fresh = [a for a in fresh if a["keys"] & set(record["keys"])]

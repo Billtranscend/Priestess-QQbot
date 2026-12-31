@@ -2,7 +2,7 @@
 
 每关每个难度只保存最佳记录的编队（干员 id、等级、潜能）和增辉标记，
 按成员编号（plugins/members）存放，一个人只有一份。退出统计的群友不会被拉取，已存数据里也会删除。
-存下的成绩只会变快：森空岛只给一部分赛季，它不再给的留着。
+存下的成绩只会变快：森空岛只给最近六个赛季，它不再给的留着。
 采集时还读取名片，为 builds.py 保存干员配装和有哪些干员。
 """
 
@@ -15,7 +15,7 @@ import os
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from itertools import batched
@@ -248,7 +248,10 @@ class EchoStore:
         return lists.read(self.optout_file)
 
     def frozen(self) -> dict[tuple[int, str], dict]:
-        """手写的冻结清单：（成员编号，关卡）-> 记录。member 写 o<成员编号>；有误的那条跳过，别的照用。"""
+        """手写的冻结清单：（成员编号，关卡）-> 记录，怎么用见 _with_frozen。有误的那条跳过，别的照用。
+
+        member 写 o<成员编号>；at 要和它顶掉的那条在同一个赛季里。
+        """
         try:
             entries = json.loads(self.frozen_file.read_text("utf-8"))
             if not isinstance(entries, list):
@@ -441,10 +444,11 @@ class EchoStore:
                 records = _extract(echoes["warEchoes"])
                 await asyncio.sleep(gap)
                 monument = await _fetch(INDIE_HARD_URL, user, role)
-                records.update(_extract_monument(monument["indieHard"]))
+                records.update(monuments := _extract_monument(monument["indieHard"]))
                 if not stats["ok"]:  # 对每位群友都一样：每轮取一份就够了
                     self.save_layout(extract_layout(monument["indieHard"]))
-                records = _keep_faster(records, _comparable(data, owner, role)) | self._frozen_for(owner)
+                records = _keep_faster(records, _comparable(data, owner, role))
+                records = _with_frozen(records, self._frozen_for(owner), monuments, _oldest_season(echoes["warEchoes"]))
                 snapshot = {"ts": time.time(), "character_id": role.id, "records": records}
                 break
             except Exception as e:
@@ -651,6 +655,18 @@ def _keep_faster(new: dict[str, dict], old: dict[str, dict]) -> dict[str, dict]:
     """这次没给的关、比这次给的快的，留以前的。以前那条没有用时就比不出快慢，用新的。"""
     return new | {key: record for key, record in old.items()
                   if key not in new or record["time"] is not None and _faster(record, new[key])}
+
+
+def _oldest_season(echoes: dict) -> int:
+    """森空岛还在给的赛季里，最早那个是什么时候开始的；没给赛季、没写时间的是 0。"""
+    return min((int(start) if (start := str(season.get("startTs"))).isdigit() else 0 for season in echoes.get("seasons") or []), default=0)
+
+
+def _with_frozen(records: dict[str, dict], frozen: dict[str, dict], monuments: Collection[str], oldest: int) -> dict[str, dict]:
+    """冻结的记录顶掉森空岛给的。它那个赛季森空岛不再给了，就没有要顶的了：从此是一条普通成绩，更快的可以替换。
+    丰碑不分赛季，森空岛一直给，所以一直冻结。"""
+    held = {key: record for key, record in frozen.items() if key in monuments or record["at"] >= oldest}
+    return _keep_faster(records, frozen) | held
 
 
 def _record(best: dict, plus: bool = False) -> dict:
