@@ -4,6 +4,7 @@
     /mrfz抽卡记录更新     请求游戏、保存所选角色新增的记录，再像上面一样显示
     /mrfz抽卡记录 限定池   只看一类卡池：限定池、常驻池、中坚池
     /mrfz抽卡记录 维什戴尔  只看一位限定干员的 UP 卡池
+    /mrfz抽卡记录 将雪投火  只看叫这个名字的卡池，写一部分也行
 
 图是本项目自己画的（page.py：明日方舟终端风格，版式照 /zmd抽卡记录）。和 /zmd抽卡记录 一样，
 记录一次只看一类：不带参数的指令不画图，回答记录里每类卡池一个按钮，另有一个拉取最新记录的
@@ -36,7 +37,7 @@ from sqlalchemy import select
 import plugins.skland_activity as activity
 from plugins import ef_theme, skland_ark_assets
 from plugins import skland_exits as exits
-from plugins.command_words import NOT_LIMITED, PullsAsked, asks_pulls, ending, name_not_found, pulls_asked, role_index, with_role
+from plugins.command_words import NOT_LIMITED, PullsAsked, asks_pulls, ending, name_not_found, pools_called, pulls_asked, role_index, with_role
 from plugins.members import MemberId, member_id
 from plugins.shared import OLDER_PULLS, begin_write, heybox_hint, heybox_hints_left, insert_new, retry_deadlock
 from plugins.skland.api import SklandAPI, SklandLoginAPI
@@ -140,29 +141,32 @@ async def show(owner: int, session: AsyncSession, wanted: PullsAsked, *, fetched
         await answer(NOT_DRAWN, reply_to=True)
 
 
-async def _wanted_up(name: str) -> tuple[str, str]:
-    """（干员的正式名字，编号）；认不出、没当过限定 UP 的说明原因，到此为止。一个名字有好几位的（异格、阿米娅），只看当过限定 UP 的。"""
+async def _wanted_up(name: str) -> tuple[str, str, str]:
+    """（干员的正式名字，编号，""）。认不出、没当过限定 UP 的是（"", "", 原因）：先看有没有叫这个的卡池，没有才说。
+    一个名字有好几位的（异格、阿米娅），只看当过限定 UP 的。只写了一个数字、又没人叫这个的不回应，到此为止。"""
     from plugins.arknights_wiki import services  # 用到时再取：不依赖插件的加载顺序
 
     resolver = services.resolver()
     found = resolver.resolve(name, named=not name.isdigit()).choices if resolver else ()  # 数字只认一字不差的外号
     if not found:
-        await name_not_found(name, "干员")
+        if name.isdigit():
+            await finish()
+        return "", "", name_not_found(name, "干员")
     limited = layout.limited_ups()
     ups = [choice for choice in found if choice.cid in limited]
     ups = [choice for choice in ups if choice.name == name] or ups  # 凯尔希：本人的名字也是几位共用的名字
     if len(ups) > 1:
         await finish(WHICH.format(name, "、".join(choice.name for choice in ups)), reply_to=True)
     if not ups:
-        await finish(NOT_LIMITED.format("、".join(choice.name for choice in found)), reply_to=True)
-    return ups[0].name, ups[0].cid
+        return "", "", NOT_LIMITED.format("、".join(choice.name for choice in found))
+    return ups[0].name, ups[0].cid, ""
 
 
 async def _picture(
     summary: layout.Summary, key: str, card: ArkCard | None, nickname: str, channel: str, uid: str, page: int | None,
     server_name: str = "", sheets: list[Sheet] | None = None,
 ) -> tuple[Sheet, bytes, int, int]:
-    """返回所选页的排版、图片、实际页码和总页数。sheets：只看一位 UP 时他的那几张，不写是这一类卡池的。"""
+    """返回所选页的排版、图片、实际页码和总页数。sheets：只看一位 UP、只看几个卡池时的那几张，不写是这一类卡池的。"""
     sheets = sheets or layout.sheets(summary.kinds[key])
     sheet = sheets[min(max(page or 1, 1), len(sheets)) - 1]
     await skland_ark_assets.ensure_avatars(layout.avatar_ids(sheet))
@@ -179,9 +183,9 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, fetch
 
     一次一类：没说看哪类的，先回答每类卡池一个按钮（不画图；要提醒小黑盒时才取角色卡），
     选中的那一类画出来，其他类的按钮跟在后面。看别人的记录引用指令回复，按钮带编号（见 command_words.code_for）。"""
-    own, kind, char_id = wanted.at is None, wanted.kind, ""
+    own, kind, char_id, reason = wanted.at is None, wanted.kind, "", ""
     if wanted.name:
-        kind, char_id = await _wanted_up(wanted.name)
+        kind, char_id, reason = await _wanted_up(wanted.name)
     target_id = viewer_id if own else await member_id(wanted.at)
     selected = await check_user_character(target_id, viewer_id, session, app_code="arknights", role_index=wanted.role)
     if selected is None:  # 原因已经发给成员了
@@ -194,12 +198,16 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, fetch
     summary = layout.summarize(group_gacha_records(pulls), time.time())
     titles = [layout.TITLES[key] for key in summary.kinds]
     sheets, key = None, next((key for key in summary.kinds if layout.TITLES[key] == kind), None)
-    if char_id:
+    older = "" if summary.imported or not own else OLDER_PULLS
+    if reason:
+        kind, picked = await pools_called(
+            wanted.name, summary.pools, lambda pool: (pool.name, pool.policy.label), layout.pool_names(), reason=reason, own=own, older=older)
+        sheets, key = layout.sheets_picked(picked, kind), picked[0].kind
+    elif char_id:
         key = layout.LIMITED_KEY
         sheets = layout.sheets_of(summary.kinds[key], char_id, kind) if key in summary.kinds else []
         if not sheets:
-            missing = OTHER_NOT_PULLED if not own else NOT_PULLED if summary.imported else NOT_PULLED + OLDER_PULLS
-            await finish(missing.format(kind), reply_to=True)
+            await finish((NOT_PULLED if own else OTHER_NOT_PULLED).format(kind) + older, reply_to=True)
     elif kind is not None and key is None:
         await finish(NOT_ON_RECORD.format(kind, "、".join(titles)), reply_to=True)
     hinting = own and not summary.imported and heybox_hints_left(character.id)  # 小黑盒提醒只对看自己记录的人说

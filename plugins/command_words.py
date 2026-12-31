@@ -4,7 +4,7 @@
 glues 放行紧贴着的选项（"/卫3"、"/zmd开盒-r 2"）；alone 和 with_role 更严，后面什么都不能有，或者只能有角色序号，
 多写了别的就当没发这条指令，不回应。"角色2" 在认指令之前已经换成 "-r 2"。
 
-两款游戏的抽卡记录写法相同，由 asks_pulls 放行、pulls_asked 读出来：卡池类型或者当过 UP 的干员、第几页、角色序号，@群友，
+两款游戏的抽卡记录写法相同，由 asks_pulls 放行、pulls_asked 读出来：卡池类型、当过 UP 的干员或者卡池的名字，第几页，角色序号，@群友，
 或者看群友记录时按钮发的"武器池 第2页 #1234"。按钮里放不了真的 @，编号（code_for）记着是在看谁。
 """
 
@@ -13,9 +13,8 @@ from __future__ import annotations
 import random
 import re
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
-from typing import NoReturn
 
 from priestess import answers
 from priestess.commands import Asked, Rule
@@ -27,8 +26,9 @@ TYPED_MENTION = re.compile(r"[@＠]")  # 半角、全角都算，后面有没有
 MENTION_NOT_SEEN = "无法识别 @ 的是谁，请输入 @ 后从成员列表里点选群友，手打或复制的名字我认不出来。"
 AT_TO_VIEW = "看群友的记录请 @ 对方（不能直接写号码）"
 CODE_EXPIRED = "按钮已过期，请重新 @ 对方查一次"
-NAME_NOT_FOUND = "没找到叫「{}」的{}"
+NAME_NOT_FOUND = "没找到叫「{}」的{}，记录里也没有这个卡池"
 NOT_LIMITED = "{}没当过限定 UP，没有单独的卡池可以看"
+NOT_PULLED_IN = "记录里没有「{}」这个卡池"
 WORD = r"(?!-)[^\s#@＠]+?"
 # 看什么（卡池类型，或者一个名字，外文名里可以有空格）和第几页，然后是角色序号，或者按钮带的编号
 PULLS = re.compile(rf"(?:({WORD}(?:(?<=[A-Za-z]) {WORD})*?)(?:\s*第\s*(\d+)\s*页)?(?=[\s#]|$)\s*)?(?:{ROLE_OPTION.pattern}|#(\d+))")
@@ -153,7 +153,7 @@ class PullsAsked:
 
     at: str | None = None  # 被 @ 的群友；看自己的是 None
     kind: str | None = None
-    name: str | None = None  # 只看谁的 UP 卡池：不是卡池类型的那个词，是不是真有这个人由各游戏自己认
+    name: str | None = None  # 不是卡池类型的那个词：只看谁的 UP 卡池，或者哪个卡池，由各游戏自己认
     page: int | None = None
     role: int | None = None
     refusal: str = ""  # 认不出要看谁时该回的话
@@ -199,9 +199,46 @@ def _could_be_name(word: str) -> bool:
     return len(word) <= MAX_NAME and re.search(r"[^\W_]", word) is not None and not re.fullmatch(r"第.*页|\d|更新", word)
 
 
-async def name_not_found(name: str, of: str) -> NoReturn:
-    """没有叫这个名字的（of：干员，干员或武器）。只写了一个数字的多半不是在说名字，不回应。"""
-    await answers.finish(None if name.isdigit() else NAME_NOT_FOUND.format(TYPED_NUMBER.sub("<id>", name), of), reply_to=True)
+def name_not_found(name: str, of: str) -> str:
+    """没有叫这个名字的（of：干员，干员或武器），也没有这样的卡池。"""
+    return NAME_NOT_FOUND.format(TYPED_NUMBER.sub("<id>", name), of)
+
+
+def _plain(text: str) -> str:
+    """名字里的标点、空格、大小写都不看。"""
+    return re.sub(r"[\W_]+", "", text).casefold()
+
+
+def _one_off(word: str, name: str) -> bool:
+    """只写错了一个字。差一个字就是另一个卡池的不算：期数那样的数字，联合寻访和联动寻访那样的种类。"""
+    wrong = [pair for pair in zip(word, name) if pair[0] != pair[1]]
+    return len(word) == len(name) >= 4 and len(wrong) == 1 and not any(map(str.isdigit, wrong[0])) and not name.endswith("寻访")
+
+
+def called(word: str, names: Iterable[str]) -> set[str]:
+    """哪些卡池叫这个：一字不差的；没有就找名字里有这个词的；再没有就找只写错一个字的。"""
+    word, plain = _plain(word), {name: _plain(name) for name in names}
+    for fits in (word.__eq__, lambda name: len(word) > 1 and word in name, lambda name: _one_off(word, name)):
+        if found := {name for name, text in plain.items() if fits(text)}:
+            return found
+    return set()
+
+
+async def pools_called[P](
+    word: str, pools: Sequence[P], names_of: Callable[[P], Sequence[str]], listed: Iterable[str], *, reason: str, own: bool, older: str,
+) -> tuple[str, list[P]]:
+    """（图的标题，记录里叫这个名字的卡池）。pools 是记录里的，先后不变；names_of 是它的名字，和它这种卡池的叫法；listed 是游戏里有过的。
+
+    记录里没有时到此为止：游戏里有这个卡池的说记录里没有，后面接上 older；连这样的卡池都没有的说 reason。
+    """
+    if not (names := called(word, {*listed, *(name for pool in pools for name in names_of(pool))})):
+        await answers.finish(reason, reply_to=True)
+    found = [pool for pool in pools if not names.isdisjoint(names_of(pool))]
+    shown = {names_of(pool)[0] for pool in found} or names
+    title = "".join(shown.pop().split()) if len(shown) == 1 else _plain(word)  # 按钮的指令里也用它，中间不能有空格
+    if not found:
+        await answers.finish(("" if own else "对方的") + NOT_PULLED_IN.format(title) + older, reply_to=True)
+    return title, found
 
 
 def _number(text: str | int | None) -> int | None:

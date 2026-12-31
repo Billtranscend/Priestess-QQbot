@@ -14,11 +14,13 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from html import escape
 from operator import itemgetter
+from typing import Any
 
 from plugins import ark_theme
 from plugins.ark_tables import DEFAULT_ODDS, KERNEL, Odds, PoolRule, gacha_table_data
@@ -472,11 +474,11 @@ def rule_note(kind: KindSummary) -> str:
     return "；".join(notes)
 
 
-def numbers(kind: KindSummary) -> str:
-    """这一类卡池的统计数字。"""
+def numbers(kind: KindSummary, label: str = "") -> str:
+    """这一类卡池的统计数字。label：只看几个卡池时抽数前面写什么，空的写这一类的名字。"""
     spooks = f'<small>/</small> <span{" class=red" if kind.spooks else ""}>{kind.spooks}</span>' if kind.has_up else ""
     return (
-        '<div class="sum">' + _tile(kind.title, kind.pulls, "抽")
+        '<div class="sum">' + (_tile("卡池", len(kind.pools), "个") if label and len(kind.pools) > 1 else "") + _tile(label or kind.title, kind.pulls, "抽")
         + _tile("6★ / 歪" if kind.has_up else "6★", f"{len(kind.sixes)}{spooks}")
         + _tile("6★平均", "-" if kind.average is None else kind.average, "抽")
         + "".join(_pity_tile(pity) for pity in kind.pity) + "</div>"
@@ -492,13 +494,13 @@ def tallied(sheet: Sheet) -> str:
     )
 
 
-def note(summary: Summary, kind: KindSummary) -> str:
+def note(summary: Summary, kinds: Iterable[KindSummary]) -> str:
     if not summary.since:
         return ""
     since = datetime.fromtimestamp(summary.since, CN).strftime("%Y-%m-%d")
     more = (f"含小黑盒导入 {summary.imported} 抽（只记六星、五星和抽数）" if summary.imported
             else "官方接口只提供最近几个月的记录，更早的抽数没有计入，第一个六星的抽数可能偏少；发送 /导入小黑盒 可补全")
-    return (f'<div class="note"><b>记录自 {since} 起</b>，{more}。每个卡池从上往下，由新到旧。{escape(rule_note(kind))}</div>')
+    return (f'<div class="note"><b>记录自 {since} 起</b>，{more}。每个卡池从上往下，由新到旧。{escape('；'.join(map(rule_note, kinds)))}</div>')
 
 
 def head(
@@ -521,11 +523,14 @@ def page_html(
     summary: Summary, key: str, sheet: Sheet, *, avatar, avatar_url: str, level, nickname: str, server: str, uid: str, now: float,
 ) -> str:
     """一张图。`key` 是 KINDS 的键。"""
-    kind = summary.kinds[key]
+    kinds, counted = [summary.kinds[key]], ""
+    if sheet.picked:  # 只看几个卡池时，他们是哪几类就写哪几类的保底规则
+        kinds = [KindSummary(one, [pool for pool in sheet.picked if pool.kind == one], []) for one in dict.fromkeys(pool.kind for pool in sheet.picked)]
+        counted = numbers(KindSummary(key, sheet.picked, []), "抽数")
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{RARITY_VARS}{CSS}</style></head><body class="ak"><div class="page">'
         + head(summary, sheet, avatar_url=avatar_url, level=level, nickname=nickname, server=server, uid=uid)
-        + (note(summary, kind) + (tallied(sheet) if sheet.tally else numbers(kind)) if sheet.number == 1 else "")
+        + (note(summary, kinds) + (counted or (tallied(sheet) if sheet.tally else numbers(*kinds))) if sheet.number == 1 else "")
         + "".join(pool_block(part, avatar, now) for part in sheet.parts)
         + ark_theme.foot(f"数据来源 森空岛 · 生成时间 {datetime.fromtimestamp(now, CN):%Y-%m-%d %H:%M}")
         + "</div></body></html>"
@@ -543,10 +548,26 @@ def avatar_ids(sheet: Sheet) -> set[str]:
     return ids
 
 
+def _sheets(title: str, pools: list[PoolView], **only: Any) -> list[Sheet]:
+    pages = paginate([Part(pool, timeline(pool)) for pool in pools], FIRST_HEAD, LATER_HEAD, POOL_HEAD)
+    return [Sheet(title, parts, number, len(pages), **only) for number, parts in enumerate(pages, 1)]
+
+
 def sheets(kind: KindSummary) -> list[Sheet]:
     """一类卡池的各张图。"""
-    pages = paginate([Part(pool, timeline(pool)) for pool in kind.pools], FIRST_HEAD, LATER_HEAD, POOL_HEAD)
-    return [Sheet(kind.title, parts, number, len(pages)) for number, parts in enumerate(pages, 1)]
+    return _sheets(kind.title, kind.pools)
+
+
+def sheets_picked(pools: list[PoolView], title: str) -> list[Sheet]:
+    """只看这几个卡池的各张图。"""
+    return _sheets(title, pools, picked=pools)
+
+
+def pool_names() -> set[str]:
+    """游戏表里写得出名字的卡池和各种寻访的叫法。多数标准、中坚寻访在表里是同一句通用的话，不算。"""
+    rules = gacha_table_data.rules
+    kinds = {name for rule in rules.by_id.values() for name in (rule.label, rule.selection)}
+    return (kinds | {pool.gachaPoolName for pool in gacha_table_data.gacha_table}) - {rules.generic, ""}
 
 
 def limited_ups() -> set[str]:
@@ -562,5 +583,4 @@ def sheets_of(kind: KindSummary, char_id: str, name: str) -> list[Sheet]:
         return []
     got = sum(1 for pool in pools for six in pool.sixes if six.char_id == char_id)
     tally = Tally(len(pools), sum(pool.pulls for pool in pools), got, sum(pool.spooks for pool in pools))
-    pages = paginate([Part(pool, timeline(pool)) for pool in pools], FIRST_HEAD, LATER_HEAD, POOL_HEAD)
-    return [Sheet(name, parts, number, len(pages), tally) for number, parts in enumerate(pages, 1)]
+    return _sheets(name, pools, tally=tally)
