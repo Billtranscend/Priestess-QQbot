@@ -5,15 +5,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import get_close_matches
 from typing import TypeVar
 
 from plugins.command_words import code_for, member_of
-from priestess import Asked, logger, send_buttons
-from priestess.buttons import PAGE_COMMANDS, PAGE_LABEL, PAGE_POSITION, PER_ROW, Rows, page_row, rows_of
+from plugins.skland.errors import SklandUnreachable
+from plugins.skland.model import SkUser
+from plugins.skland.schemas.account import CRED
+from plugins.skland.services.auth import CredentialState
+from priestess import Asked, AsyncSession, logger, send_buttons
+from priestess.buttons import PAGE_COMMANDS, PAGE_LABEL, PAGE_POSITION, PER_ROW, Rows, page_row, rows_fit, rows_of
 
 Item = TypeVar("Item")
 
@@ -25,6 +30,11 @@ UNOWNED = "未拥有"
 UNOWNED_WORDS = (UNOWNED, "未持有", "缺失", "缺干员", "unowned")
 TRAINING = "养成统计"
 TRAINING_WORDS = (TRAINING, "统计", "练度统计", "养成")  # "练度" 是方舟开盒的排序词
+ONE = "养成 {}"  # 只看这一位的写法
+ONE_TITLE = "**养成统计** 单个干员"
+ALL_TITLE = "**养成统计** 全部干员"
+OTHERS = "想看别的干员，写上名字，比如 {}"
+ONES, ONES_ROWS = 6, 4  # 最多放几位、占几排：名字都很长时少放几位，连回整页的那排也在一条消息里
 NOTHING = "-"
 NEARLY = "快练满的"
 LACKING = "还差什么"
@@ -44,6 +54,7 @@ SIMILAR = "；可能是：{}"
 
 ROLE = re.compile(r"(?<!\S)(?:-r|--role)\s*(\d+)(?!\S)", re.I)
 PAGE_WORD = re.compile(r"第\s*(\d+)\s*页")
+BAG_SECONDS = 8  # 背包读不到照样出图，不能让成员等满三次重试
 SEPARATORS = re.compile(r"[,，\s]+")
 RARITY_WORD = re.compile(r"(.+?)(?:星级|星|★)")
 CHINESE_DIGITS = str.maketrans("一二三四五六七八九", "123456789")
@@ -132,13 +143,17 @@ class Box:
                     role = saved_role
         return CardRequest(person, role, words, page)
 
-    def buttons(self, request: CardRequest, number: int, total: int, own: bool) -> tuple[str, Rows]:
-        """翻页的一行，加上还没写的筛选词。点一个是换成这个条件，不是再加上去。"""
+    def buttons(
+        self, request: CardRequest, number: int, total: int, own: bool, near: Sequence[str] = (), others: Sequence[str] = (),
+    ) -> tuple[str, Rows]:
+        """翻页的一行，加上还没写的筛选词。点一个是换成这个条件，不是再加上去。养成统计的是几位干员，见 _ones。"""
         if own or request.person is None:
             suffix = ROLE_SUFFIX.format(request.role) if request.role is not None else ""
         else:
             # 按钮只能发送纯文字，编号代替 @ 并保留被查人的角色序号。
             suffix = f" #{code_for(self.code, request.person, request.role)}"
+        if request.training:
+            return self._ones(request, suffix, near, others)
         title = TITLE
         rows: Rows = []
         if total > 1:
@@ -149,14 +164,31 @@ class Box:
             title += f"\n{self.hint}"
         rows += rows_of([
             (word, f"{self.command} {word}{suffix}") for word in self.filters
-            if word not in request.words and not (word == TRAINING and request.training)
-        ], self.per_row)
+            if word not in request.words], self.per_row)
         return title, rows
 
-    async def offer(self, request: CardRequest, number: int, total: int, own: bool) -> None:
+    def _ones(self, request: CardRequest, suffix: str, near: Sequence[str], others: Sequence[str]) -> tuple[str, Rows]:
+        """养成统计的整页放最接近练满的几位，再拿别的一位举例怎么写名字；筛过的、只看一位的能回整页。"""
+        def one(name: str) -> str:
+            return f"{self.command} {ONE.format(name)}{suffix}"
+
+        names = list(dict.fromkeys(near))[:ONES] if len({*others}) > 1 else []
+        rows = rows_fit([(name, one(name)) for name in names])[:ONES_ROWS]
+        title = ONE_TITLE if rows else ALL_TITLE
+        if rows and (other := next((name for name in (*near, *others) if name not in names), "")):
+            title += f"\n{OTHERS.format(one(other))}"
+        if request.filters:
+            rows.append([(TRAINING, f"{self.command} {TRAINING}{suffix}")])
+        return title, rows
+
+    async def offer(
+        self, request: CardRequest, number: int, total: int, own: bool, near: Sequence[str] = (), others: Sequence[str] = (),
+    ) -> None:
         """图发出以后挂按钮。发不出也不影响已经发出的图。"""
         try:
-            title, rows = self.buttons(request, number, total, own)
+            title, rows = self.buttons(request, number, total, own, near, others)
+            if not rows:  # 全练满了的整页
+                return
             said = ""
             if self.pages_in_words and total > 1:
                 said = PAGE_COMMANDS + "　".join(command for _, command in rows[0])
@@ -205,9 +237,49 @@ def amount(value: float) -> str:
     return f"{value / 10000:.1f} 万" if value >= 10000 else f"{value:,.0f}"
 
 
+def quantity(value: int, *, compact: bool = False) -> str:
+    """材料的件数。方舟的格子更窄，一万起就缩写，省去小数末尾的零。"""
+    if value < (10000 if compact else 100000):
+        return f"{value:,}"
+    if compact and value >= 10 ** 8:
+        return f"{value / 10 ** 8:.1f} 亿"
+    said = f"{value / 10000:,.{0 if value >= 9999500 else 1}f}"  # 带小数就写成 1,000.0 万，格子放不下
+    return f"{said.removesuffix('.0') if compact else said} 万"
+
+
+def rounded_price(value: float, large: bool = False) -> float:
+    """理智写到十位，一千起到百位，写成万的大数到千位。"""
+    if value < 1:
+        return 0
+    return max(round(value, -3 if large and value >= 10000 else -2 if value >= 1000 else -1), 10)
+
+
 def price(left: float) -> str:
     """还差的材料约多少理智：一千以上写到百位，不到的写到十位；不差材料时是空的。"""
-    return f"约 {max(round(left, -2 if left >= 1000 else -1), 10):,.0f} 理智" if left >= 1 else ""
+    return f"约 {rounded_price(left):,.0f} 理智" if left >= 1 else ""
+
+
+async def inventory_login(session: AsyncSession, user: SkUser) -> CredentialState:
+    """角色卡刚提交过，重新取出凭证后释放连接，读背包和武器时不占用会话。"""
+    await session.refresh(user)
+    login = CredentialState(user.access_token, user.cred, user.cred_token)
+    await session.rollback()
+    return login
+
+
+async def read_bag[T](
+    session: AsyncSession, user: SkUser, game: str, fetch: Callable[[CRED], Awaitable[T]],
+) -> T | None:
+    """背包只补充养成统计，读不到仍发角色卡上的练度和材料全价。"""
+    try:
+        login = await inventory_login(session, user)
+        async with asyncio.timeout(BAG_SECONDS):
+            return await fetch(CRED(cred=login.cred, token=login.cred_token))
+    except SklandUnreachable:  # 请求层在最后一次重试后已经记过警告。
+        return None
+    except Exception as e:
+        logger.warning(f"{game} roster: bag not read ({type(e).__name__})")
+        return None
 
 
 # ── 筛选词 ───────────────────────────────────────────────────────

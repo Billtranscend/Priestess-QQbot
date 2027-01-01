@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from plugins import ef_theme, endfield_wiki
 from plugins.endfield_wiki.data import opens_at
 from plugins.skland.services.gacha import EF_SIX, EfPool, Pull, group_ef_gacha_records, mark_ups
-from plugins.skland_pools import ef_gacha_pool_data
+from plugins.skland_pools import ef_gacha_pool_data, record_page
 
 from .pictures import Look
 from .ranking import MIN_UP, Board, Recent, RecentPool, Shown, average_of
@@ -69,14 +69,20 @@ RECENT_WEAPONS = replace(WEAPONS, avg=lambda e: e.recent_weapon_avg, count=lambd
 
 
 def pools_key() -> str:
-    """卡池表所认定的 UP、保底带不带到下一期的指纹；还没加载时为空。"""
+    """卡池、UP、概率和保底的指纹；卡池表还没加载时为空。"""
     tables = ef_gacha_pool_data.pool_table
     if not tables:
         return ""
-    said = sorted(
-        (pool_id, str(table.pool_type), str(table.up6_name or ""), sorted(table.up_six_char_ids), bool(table.rule and table.rule.shared))
-        for pool_id, table in tables.items())
-    return hashlib.sha256(json.dumps(said, ensure_ascii=False).encode()).hexdigest()[:16]
+    # 缺省项会按池种补齐，显式提供的同名字段可能覆盖不同的保底次数。
+    said = {
+        pool_id: (
+            table.pool_gacha_type, table.pool_type, table.up6_name, sorted(table.up_six_char_ids), bool(table.up_ids),
+            table.rule.model_dump(exclude_unset=True, exclude={"name"}) if table.rule else None,
+        )
+        for pool_id, table in tables.items()
+    }
+    data = json.dumps((said, record_page().numbers), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(data.encode()).hexdigest()[:16]
 
 
 # ---------------------------------------------------------------- 近期榜算哪些池

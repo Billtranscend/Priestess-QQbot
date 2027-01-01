@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from plugins import endfield_wiki as wiki
+from plugins.endfield_wiki.costs import skland_number
 from plugins.endfield_wiki.data import char_icon_url, weapon_icon_url
 
 from .query import OperatorQuery, entry_kinds
@@ -103,11 +103,6 @@ def list_missing(owned: Collection[str], query: OperatorQuery) -> list[MissingOp
         if entry["name"] in released and query.allows(entry["rarity"], entry["name"], entry_kinds(entry))
     ]
     return sorted(found, key=lambda each: (each.stars, first.get(each.name, datetime.max), each.id), reverse=True)
-
-
-def skland_number(weapon_id: str) -> str:
-    """森空岛的武器编号，是游戏里的编号算出来的。"""
-    return hashlib.md5(weapon_id.encode(), usedforsecurity=False).hexdigest()
 
 
 def usual_stars() -> list[int]:

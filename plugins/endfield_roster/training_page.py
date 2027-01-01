@@ -1,6 +1,7 @@
 """/zmd开盒 养成统计 的图：一位干员一枚六角徽章，六条边是六样，练到多少亮多少，满了的更粗更亮。
 
-最上面的大徽章是整个账号，旁边是几个总数，底下的理智条是材料折合多少理智；再下面是全部干员按属性拼成的蜂巢，和最接近练满的几位还差什么。
+最上面的大徽章是整个账号，旁边是几个总数，底下的理智条是材料折合多少理智；查自己的时候列出扣掉背包还缺的材料；
+再下面是全部干员按属性拼成的蜂巢，和最接近练满的几位还差什么。只剩一名干员时出他自己的一页（operator_page.py）。
 """
 
 from __future__ import annotations
@@ -11,18 +12,18 @@ from html import escape
 
 from plugins import endfield_wiki as wiki
 from plugins.endfield_wiki.facts import Limits, limits, words
-from plugins.open_box import NOTHING, SANITY, TRAINING, amount, average, lacking, lacking_title, percent, price
+from plugins.open_box import LACKING, NOTHING, SANITY, TRAINING, amount, average, lacking_title, percent, price
 from plugins.skland.schemas.ef_card import EndfieldCard
+from plugins.skland.schemas.ef_training import Backpack
 
-from .page import PLAIN_COLOR, _img, element_icon, hero, page_html, taken_at, title
+from . import operator_page
+from .page import PLAIN_COLOR, _img, element_icon, hero, page_html, skills, taken_at, title
 from .query import ELEMENTS
-from .sanity import KINDS
-from .training import ATTRIBUTES, Parts, Training, digits, mean_parts, tally
+from .sanity import KINDS, Supplies, supplies
+from .training import ATTRIBUTES, Parts, Training, closest, digits, mean_parts, tally
 
 EDGES = ("等级", "技能", "专精", "天赋", "武器", "基质")  # 从右上那条边起顺时针
 KIND_COLOR = dict(zip(KINDS, ("#e4dc5c", "#f0a92e", "#d9702c", "#f4f4f4", "#b5b5b5", "#7d7d7d"), strict=True))
-CLOSEST = 12
-WORTH = 0.6  # 练到这么多才列出还差什么：刚开始练的样样都差，说不出重点
 ALL_DONE = "全部练满了"
 LEGEND = "练度影响边框，镀层需求全满"
 # 空着的几处写游戏现在的上限和叫法
@@ -32,6 +33,10 @@ RULES = (
 )
 UNOWNED_RULE = "没有的干员按 0 算；"  # 接在第一句前面
 SANITY_LEFT = "全部练满还差"
+TO_FARM = "还要刷"
+MATERIALS = "还缺的材料"
+MATERIAL_RULE = "已扣掉背包里的，黄条是已有多少"
+CHEST_RULE = "；自选箱没扣"
 SANITY_RULE = SANITY + "：材料都按刷本算，白送的也算；基质按平均要喂几个算；装备和刷不到的{crown}不算"
 
 WALL = 940  # 蜂巢的宽，两边各留 6
@@ -77,6 +82,17 @@ CSS = """
 .sanity .kinds i { display: inline-block; width: 14px; height: 14px; margin-right: 8px; background: var(--c); }
 .sanity .kinds b { margin-left: 6px; font: 600 20px/26px var(--ef-num); color: #f4f4f0; }
 
+.sanity .bar u.bag { flex: 0 1 var(--w);
+  background: repeating-linear-gradient(-45deg, #7f7a33 0 6px, #5c5926 6px 12px); }
+.sanity .bar u.farm { flex: 0 1 var(--w); }
+.sanity .more { display: flex; gap: 26px; margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--ef-line);
+  font-size: 22px; line-height: 34px; }
+.sanity .more b { margin-left: 8px; font: 700 30px/34px var(--ef-num); color: #f4f4f0; }
+.sanity .more span:not(:last-child)::before { content: ""; display: inline-block; width: 14px; height: 14px;
+  margin-right: 8px; background: repeating-linear-gradient(-45deg, #7f7a33 0 4px, #5c5926 4px 8px); }
+.sanity .more span:last-child { margin-left: auto; }
+.sanity .more span:last-child b { color: var(--ef-yellow); }
+
 .hive { position: relative; margin-top: 9px; background: var(--ef-panel); }
 .hx { position: absolute; width: var(--hex); height: calc(var(--hex) * 1.1547); }
 .hx > img { position: absolute; inset: 12% 6% auto; width: 88%;  /* 裁成的六角形比徽章小一圈，不伸到边外 */
@@ -103,16 +119,22 @@ CSS = """
 
 .todo { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--ef-line); border: 1px solid var(--ef-line);
   border-top: 3px solid var(--ef-chip); }
-.todo div { display: flex; align-items: center; gap: 12px; padding: 7px 12px; background: var(--ef-panel); }
-.todo .hx { position: relative; flex: none; width: 62px; height: 71.6px; }
+.todo > div { display: flex; align-items: flex-start; gap: 14px; padding: 11px 14px 12px; background: var(--ef-panel); }
+.todo > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.todo .hx { position: relative; flex: none; width: 78px; height: 90px; margin-top: 2px; }
 .todo section { flex: 1; min-width: 0; }
-.todo p { display: flex; align-items: baseline; font-size: 27px; line-height: 32px; font-weight: 900; }
+.todo p { display: flex; align-items: baseline; font-size: 28px; line-height: 34px; font-weight: 900; }
+.todo p span { min-width: 0; overflow-wrap: anywhere; }
 .todo p b { margin-left: 9px; font: 700 25px var(--ef-num); color: var(--ef-sub); }
-.todo p em { margin-left: auto; font: 700 23px/28px var(--ef-num); font-style: normal; color: var(--ef-yellow); white-space: nowrap; }
-.todo small { display: block; font-size: 20px; line-height: 25px; }
-.todo small span { white-space: nowrap; }
-.todo small.more { color: var(--ef-sub); }
-.todo div:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.todo p em { margin-left: auto; font: 700 23px/28px var(--ef-num); color: var(--ef-yellow); white-space: nowrap; }
+.todo .sks { justify-content: flex-start; height: 42px; }
+.todo .sk { width: 25%; }
+.todo .sk img, .todo .sk .ph { width: 42px; height: 42px; padding: 4px; }
+.todo .sk svg { width: 34px; height: 37px; margin-left: 6px; }
+.todo .sk .on { stroke: none; }
+.todo .sk b { margin-left: 6px; font: 700 24px/42px var(--ef-num); color: #f4f4f0; white-space: nowrap; }
+.todo .sk b i { font-size: 18px; color: var(--ef-sub); }
+.todo .sk.done { opacity: .38; }
 .rule { margin-top: 9px; font-size: 20px; color: var(--ef-sub); }
 .rule + .rule { margin-top: 2px; }
 """
@@ -206,7 +228,20 @@ def _sums(trained: list[Training], most: Limits) -> str:
     return f'<div class="sum">{cells}</div>'
 
 
-def _sanity(trained: list[Training]) -> str:
+def _coverage(stock: Supplies, left: float, whole: float) -> tuple[str, str]:
+    covered = stock.saved
+    farm = max(left - covered, 0)
+    bar = f'<u class="bag" style="--w:{covered / whole:.2%}"></u>' if covered else ""
+    if farm >= 1:
+        bar += f'<u class="farm" style="--w:{farm / whole:.2%}"></u>'
+    line = (
+        f'<div class="more">{operator_page.savings(stock, team=True)}'
+        f'<span>{TO_FARM}<b>{amount(farm)}</b></span></div>'
+    )
+    return bar, line
+
+
+def _sanity(trained: list[Training], stock: Supplies | None) -> str:
     """理智条：练到现在的材料折合多少理智、各样占多少，全部练满还差多少。资料库里没有价钱时不画。"""
     worths = [one.worth for one in trained if one.worth]
     if not worths:
@@ -219,10 +254,21 @@ def _sanity(trained: list[Training]) -> str:
     kinds = "".join(
         f'<span style="--c:{KIND_COLOR[kind]}"><i></i>{kind}<b>{amount(value)}</b></span>' for kind, value in spent.items())
     rest = f"<span>{SANITY_LEFT}<b>{amount(left)}</b></span>" if left >= 1 else ""
+    tail = "<u></u>" if rest else ""
+    more = ""
+    if rest and stock and stock.with_bag:
+        tail, more = _coverage(stock, left, done + left)
     return (
         f'<div class="sanity"><p>{SANITY}<b>{amount(done)}</b>{rest}</p>'
-        f'<div class="bar">{bar}{"<u></u>" if rest else ""}</div><div class="kinds">{kinds}</div></div>'
+        f'<div class="bar">{bar}{tail}</div><div class="kinds">{kinds}</div>{more}</div>'
     )
+
+
+def _materials(stock: Supplies | None) -> str:
+    if not stock or not stock.missing:
+        return ""
+    note = MATERIAL_RULE + (CHEST_RULE if stock.chests else "")
+    return operator_page.materials(stock, MATERIALS, note, shortage=True)
 
 
 def _kind(element: str, count: int, place: str) -> str:
@@ -257,25 +303,26 @@ def _hive(trained: list[Training]) -> str:
     return f'<div class="hive{" dense" if dense else ""}" style="--hex:{hexagon:.1f}px;height:{height:.0f}px">{_plate()}{"".join(drawn)}</div>'
 
 
-def _lacks(one: Training) -> str:
-    """一位干员还差什么：名字后面是折合多少理智；精锻不算练度，另起一行单独写。"""
+def _lacks(one: Training, most: Limits, stock: Supplies | None) -> str:
     left = price(sum(one.worth.left)) if one.worth else ""
     left = f"<em>{left}</em>" if left else ""
-    missing = f"<small>{lacking(one.missing)}</small>" if one.missing else ""
-    apart = f'<small class="more">{lacking(one.apart)}</small>' if one.apart else ""
+    more = operator_page.tags((*one.missing, *one.apart))
+    items = operator_page.icons(stock, one.worth.needed) if stock and one.worth and one.worth.needed else ""
     return (
-        f"<div>{_badge(one, 62, 6)}<section>"
-        f"<p>{escape(one.char.charData.name)}<b>{percent(one.total)}</b>{left}</p>{missing}{apart}</section></div>"
+        f"<div>{_badge(one, 78, 7)}<section>"
+        f"<p><span>{escape(one.char.charData.name)}</span><b>{percent(one.total)}</b>{left}</p>"
+        f"{skills(one.char, most, training=True)}{more}{items}</section></div>"
     )
 
 
-def _todo(trained: list[Training], filtered: bool) -> str:
-    """最接近练满的几位。写了筛选词就是要看这几位，练得再少、只剩精锻的也列。"""
-    unfinished = [one for one in trained if not one.full or filtered and one.apart]
-    if near := [one for one in unfinished if filtered or one.total >= WORTH][:CLOSEST]:
-        heading = title("In Progress", *lacking_title(filtered, near[0].worth is not None))
-        return f'{heading}<div class="todo">{"".join(map(_lacks, near))}</div>'
-    return title("Operators", "干员", ALL_DONE) if trained and not unfinished else ""
+def _todo(trained: list[Training], filtered: bool, most: Limits, stock: Supplies | None) -> str:
+    if near := closest(trained, filtered):
+        label, note = lacking_title(filtered, near[0].worth is not None)
+        if stock and stock.with_bag:
+            note = operator_page.ENOUGH if filtered else f"{LACKING}；{operator_page.ENOUGH}"
+        heading = title("In Progress", label, note)
+        return f'{heading}<div class="todo">{"".join(_lacks(one, most, stock) for one in near)}</div>'
+    return title("Operators", "干员", ALL_DONE) if trained and all(one.full for one in trained) else ""
 
 
 def _rules(most: Limits, said: dict[str, str], unowned: int, priced: bool) -> list[str]:
@@ -285,14 +332,34 @@ def _rules(most: Limits, said: dict[str, str], unowned: int, priced: bool) -> li
     return [rule.format(**facts) for rule in (f"{UNOWNED_RULE if unowned else ''}{first}", *others, *([SANITY_RULE] if priced else []))]
 
 
-def training_html(card: EndfieldCard, trained: list[Training], unowned: int, summary: str) -> str:
+def _written(rules: list[str]) -> str:
+    return "".join(f'<p class="rule">{escape(rule)}</p>' for rule in rules)
+
+
+def training_html(
+    card: EndfieldCard, trained: list[Training], unowned: int, summary: str, bag: Backpack | None = None,
+) -> str:
     """trained 练得好的在前；unowned 是还有几位没有；summary 是筛选词，没筛时是空的。"""
-    sanity, index = _sanity(trained), wiki._index()
+    index = wiki._index() or {}
+    table = (index.get("training_costs") or {}).get("materials")
+    stock = supplies((one.worth for one in trained if one.worth), table, bag) if table else None
     most, said = limits(index), words(index)
-    rules = "".join(f'<p class="rule">{escape(rule)}</p>' for rule in _rules(most, said, unowned, bool(sanity)))
-    head = hero(card.base, f'{escape(said["权限等阶"])}<strong>{card.base.level}</strong>', TRAINING, summary)
+    styles = f'<style>{CSS}{operator_page.SHARED_CSS}</style>'
+    facts = f'{escape(said["权限等阶"])}<strong>{card.base.level}</strong>'
+    if len(trained) == 1 and stock and (worth := trained[0].worth) and worth.needed is not None:
+        one = trained[0]
+        head = hero(card.base, facts, TRAINING, one.char.charData.name)
+        badge = (_plate() if one.full else "") + _badge(one, 132, 11)
+        body = operator_page.details(one, worth, stock, most, badge)
+        rules = _written([SANITY_RULE.format(crown=said["存续的痕迹"])]) if any(worth.left) else ""
+        return page_html(styles + head + body + rules, "", taken_at(card))
+
+    head = hero(card.base, facts, TRAINING, summary)
+    sanity = _sanity(trained, stock)
+    rules = _written(_rules(most, said, unowned, bool(sanity)))
     body = (
-        f'<style>{CSS}</style>{head}<div class="top">{_whole(trained, unowned)}{_sums(trained, most)}</div>{sanity}'
-        f'{title("All Operators", "全部干员", LEGEND)}{_hive(trained)}{_todo(trained, bool(summary))}{rules}'
+        f'<div class="top">{_whole(trained, unowned)}{_sums(trained, most)}</div>'
+        f'{sanity}{_materials(stock)}{title("All Operators", "全部干员", LEGEND)}{_hive(trained)}'
+        f'{_todo(trained, bool(summary), most, stock)}{rules}'
     )
-    return page_html(body, "", taken_at(card))
+    return page_html(styles + head + body, "", taken_at(card))

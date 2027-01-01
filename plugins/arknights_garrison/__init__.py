@@ -71,6 +71,7 @@ DETAIL = re.compile(r"^(?:详情|第)\s*(\d+)?\s*局?$")
 PAGE = re.compile(r"^第\s*(\d+)\s*页$")
 CODE = re.compile(r"#(\d{4})")  # 看群友时按钮带的编号
 CODES = "garrison"  # 编号是哪几条指令共用的
+MENU_PER_ROW = 4  # 单局详情的下一级，一行放几局
 BADGE_WORDS = ("标识", "彩标", "策略标识")
 USAGE = "用法：/卫，后面可加 全部（翻页：第2页）、收藏、标识、第几局（如 /卫 3）；看群友的在最后 @ 他，看别的角色加 角色序号（如 /卫 角色2）"
 NO_GAMES = "还没有{}的记录"
@@ -209,23 +210,21 @@ def _page_buttons(number: int, total: int, *, favored: bool, whose: str = "") ->
     return page_row(number, total, lambda i: _command("收藏" if favored else "", f"第{i}页", whose=whose))
 
 
-def _page_total(view: View) -> int:
-    return max(1, -(-len(view.games) // render.PAGE_RECORDS))
-
-
-def _page_of(view: View, page: int) -> list[Record]:
-    return view.records((page - 1) * render.PAGE_RECORDS, page * render.PAGE_RECORDS)
+def _records_on(view: View, days: list[render.Day]) -> list[Record]:
+    """一张图上的各局；days 是排在这一张上的。"""
+    return view.records(days[0].start, days[-1].stop) if days else []
 
 
 def _detail_menu(view: View, page: int, *, whose: str = "") -> tuple[str, Rows, str]:
-    """「单局详情」的下一级：和全部记录同样分页。按钮是每局的编号和策略，最后一行翻页；
-    叠了层的盟约放不进按钮，写在上方的文字里，一局一行（行首不能是 #，QQ 会当成标题）。
+    """「单局详情」的下一级：和全部记录同样分页。按钮是每局的编号和奖杯涨跌，最后一行翻页；
+    策略和叠了层的盟约放不进按钮，写在上方的文字里，一局一行（行首不能是 #，QQ 会当成标题）。
     返回 (文字, 按钮, 按钮发不出时的文字菜单：同样的各局，不用 markdown，末尾写明怎么选、怎么翻页)；
     没有对局时按钮为空，文字是一句说明。"""
-    total = _page_total(view)
+    pages = render.paginate(view.games)
+    total = len(pages)
     page = min(max(page, 1), total)
     command = partial(_command, "收藏" if view.favored else "", whose=whose)
-    games = _page_of(view, page)
+    games = _records_on(view, pages[page - 1])
     if not games:
         nothing = "没有收藏的对局" if view.favored else "没有对局记录"
         return nothing, [], nothing
@@ -234,13 +233,15 @@ def _detail_menu(view: View, page: int, *, whose: str = "") -> tuple[str, Rows, 
     for r in games:
         layered = " · ".join(f"{c.name} {c.layer}" for c in r.covenants if c.layer)  # 层数高的已经在前
         lines.append((f"{r.index:02d}", r.strategy.name, layered or "没有叠层的盟约"))
-    buttons = [(f"#{r.index:02d} {r.strategy.name[:6]}", command(f"{r.index}")) for r in games]
+    rows = rows_of([(f"#{r.index:02d} {render.signed(r.trophy_change)}", command(f"{r.index}")) for r in games], MENU_PER_ROW)
     turns = [("上一页", command("详情", f"第{page - 1}页"))] if page > 1 else []
     turns += [("下一页", command("详情", f"第{page + 1}页"))] if page < total else []
+    if turns:
+        rows.append(turns)
     how = f"发送 /卫 加编号查看，例如 {command(str(games[0].index))}" + ("；" + "，".join(f"{label} {line}" for label, line in turns) if turns else "")
     text = "\n".join([head] + [f"{number} **{name}**：{bonds}" for number, name, bonds in lines])
     words = "\n".join([head] + [f"{number} {name}：{bonds}" for number, name, bonds in lines] + [how])
-    return text, rows_of(buttons, 2) + ([turns] if turns else []), words
+    return text, rows, words
 
 
 def _next_steps(
@@ -272,24 +273,25 @@ async def _avatars(records: Iterable[Record]) -> dict[str, str]:
     return avatars
 
 
-async def _page(view: View, number: int | None, page: int | None, total: int, badges: bool) -> str:
+async def _page(view: View, number: int | None, page: int | None, pages: list[list[render.Day]], badges: bool) -> str:
     """要画的那一张：策略标识，第 number 局，全部记录的第 page 页，都没写是概览。"""
     if badges:
         return render.badges_page(view)
     if number is not None:
         [record] = view.records(number - 1, number)
         return render.detail(view, record, await _avatars([record]))
-    if page is not None:
-        records = _page_of(view, page)
-        return render.records_page(view, records, await _avatars(records), page=page, page_total=total, now=time.time())
-    records = view.records(0, render.SUMMARY_RECORDS)
-    return render.summary(view, records, await _avatars(records))
+    days = render.recent(view.games) if page is None else pages[page - 1]
+    records = _records_on(view, days)
+    avatars = await _avatars(records)
+    if page is None:
+        return render.summary(view, days, records, avatars)
+    return render.records_page(view, days, records, avatars, page=page, page_total=len(pages), now=time.time())
 
 
-async def _drawn(page: Awaitable[str]) -> bytes:
-    """画好的图。画不出来时说一句，指令到此为止。"""
+async def _drawn(page: Awaitable[str], height: int) -> bytes:
+    """画好的图，至少有 height 高。画不出来时说一句，指令到此为止。"""
     try:
-        return await ef_theme.render_page(await page, render.WIDTH, scale=render.SCALE, quality=render.QUALITY)
+        return await ef_theme.render_page(await page, render.WIDTH, height=height, scale=render.SCALE, quality=render.QUALITY)
     except Exception as e:
         logger.opt(exception=e).warning(f"Arknights stronghold card failed: {type(e).__name__}")
         await finish(NOT_DRAWN)
@@ -301,7 +303,7 @@ async def _offer_games(view: View, page: int, whose: str, about_other: bool) -> 
     if rows:
         await send_buttons(text, rows, fallback=words)
     else:  # 没有可选的对局
-        await answer(text, at_sender=not about_other, reply_to=about_other)
+        await answer(words, at_sender=not about_other, reply_to=about_other)
 
 
 async def _asked_view(session: AsyncSession, user: SkUser, character: Character, own: bool, **choice) -> View:
@@ -357,14 +359,17 @@ async def show_games(asked: Asked, asker: MemberId, session: AsyncSession) -> No
     if menu:
         await _offer_games(view, page or 1, whose, about_other)
         return
-    number, total = choice.get("record_index"), _page_total(view)
-    shown = min(max(page or 1, 1), total) if show_all else None
-    picture = await _drawn(_page(view, number, shown, total, badges))
+    number = choice.get("record_index")
+    timeline = show_all and number is None and not badges  # 还写了第几局、标识的，画的是那一张
+    pages = render.paginate(view.games) if timeline else []
+    shown = min(max(page or 1, 1), len(pages)) if timeline else None
+    # 时间线可能只有一两局，照内容的高度画，下面不留空白
+    picture = await _drawn(_page(view, number, shown, pages, badges), height=1 if timeline else 800)
     await answer(picture, at_sender=not about_other, reply_to=about_other)
     logger.info(f"Arknights stronghold: a picture, {len(picture) // 1024} KB")
     if number is None or badges:  # 单局详情后面没有下一步
         # 无文字兜底：图后附带的下一步，按钮发不出就算了
-        await send_buttons(*_next_steps(favored=view.favored, whose=whose, show_all=show_all, page=shown, total=total, badges=badges))
+        await send_buttons(*_next_steps(favored=view.favored, whose=whose, show_all=timeline, page=shown, total=len(pages), badges=badges))
 
 
 # ---------------------------------------------------------------- /卫戍榜

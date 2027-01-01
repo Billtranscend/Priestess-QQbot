@@ -14,6 +14,7 @@ import time
 from collections.abc import Awaitable, Callable, Container, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
@@ -38,7 +39,7 @@ from .core import DAY_STARTS, FULL_CHECK_DAYS, TZ, Queue, full_check_turn, login
 # 要十万次以上请求、8 小时以上，而新增的抽卡只有几百次。所以每个卡池从最新一页
 # 往回读，读到第一条已存的记录为止。一个角色的记录在所有卡池都读完后一次性保存，所以存下的
 # 始终是从最新往旧、连续完整的一段。
-# 兜底：每个成员每 30 天有一天（full_check_turn）完整读一遍，读到的超出最新那一段的记录记为 `missed`（不为 0 时记 WARNING）。
+# 兜底核对覆盖上次核对以来的记录，多看五天以免两晚同步时刻不同留下空隙。最新一段以外的漏行记为 missed。
 WORKERS = 10  # 同时同步的成员数，每个出口各这么多；问森空岛的速度由 skland_exits 封顶
 REQUEST_GAP = 2  # 同一个 worker 两个成员之间的秒数
 PAUSE_SECONDS = 300  # 队列写不进去（磁盘满等）时歇这么久：每 10 秒重来一次，只会反复同步排在最前面的那几个人
@@ -57,8 +58,10 @@ def newest_stretch(records, known: Container) -> list:
     return stretch
 
 
-async def new_ef_gacha_records(pool, server_id: str, role_token: str, known: Container) -> list:
-    """从最新一页往回翻，直到某页含有 known 里的行（或记录到头）；known 为空就是读全部。
+async def new_ef_gacha_records(
+    pool: str, server_id: str, role_token: str, known: Container, *, before: int | None = None,
+) -> list:
+    """从最新一页翻到有已存行的那页，核对时只在遇到早于 before 的已存行时停。没有已存行就读到底。
 
     下一页从这一页过滤前的最后一条往下读（page.next_seq）：一整页都是被过滤掉的非抽卡条目时
     （寻访情报书、保底赠送的武器），照样翻到下一页，而不是当成到头了。没有下一页的位置、或者位置不往下走时报错。
@@ -67,10 +70,16 @@ async def new_ef_gacha_records(pool, server_id: str, role_token: str, known: Con
     while True:
         page = await SklandAPI.get_ef_gacha_history(pool, server_id, role_token, seq_id)
         rows = [r for r in page.gacha_list if seq_id is None or r.seq_id_int < int(seq_id)]
-        fresh = [r for r in rows if (r.gacha_ts_sec, r.seq_id_int) not in known]
-        found.extend(fresh)
+        if before is None:
+            fresh = [r for r in rows if (r.gacha_ts_sec, r.seq_id_int) not in known]
+            found.extend(fresh)
+            stop = len(fresh) < len(rows)
+        else:
+            # 停下的这一页也要保留已存行，才能区分新增和中间漏掉的行，并补齐卡池期次。
+            found.extend(rows)
+            stop = any(r.gacha_ts_sec < before and (r.gacha_ts_sec, r.seq_id_int) in known for r in rows)
         following = page.next_seq
-        if len(fresh) < len(rows) or not page.hasMore:
+        if stop or not page.hasMore:
             return found
         if not following or (seq_id is not None and int(following) >= int(seq_id)):
             raise RequestException("获取终末地抽卡记录失败：分页游标未前进")
@@ -145,14 +154,18 @@ async def read_pools(read: Callable[[str], Awaitable[list]], gap: float) -> list
         raise
 
 
-async def read_role(role, grant: str, known: Stored, full: bool = False, gap: float = POOL_GAP) -> tuple[dict, dict]:
+async def read_role(
+    role: Any, grant: str, known: Stored, full: bool = False, gap: float = POOL_GAP,
+    *, check_days: int = FULL_CHECK_DAYS,
+) -> tuple[dict, dict]:
     """读一个角色的记录，返回（没存过的行，要补卡池期次的已存行）。
 
-    每个卡池从最新一页读到第一条已存的为止；full（每 FULL_CHECK_DAYS 天一次）或还没存过官方行时读全部。
+    核对时回看上次成功以来的记录，首次同步没有官方行时各池都读到底。
     """
     role_token = await SklandLoginAPI.get_role_token_by_uid(role.uid, grant)
-    until = {} if full else known
-    pools = await read_pools(lambda pool: new_ef_gacha_records(pool, role.channel_master_id, role_token, until), gap)
+    before = int(time.time()) - (check_days + 5) * 86400 if full else None
+    pools = await read_pools(
+        lambda pool: new_ef_gacha_records(pool, role.channel_master_id, role_token, known, before=before), gap)
     records, versions, missed = {}, {}, 0
     for fetched in pools:
         if full and known:
@@ -188,6 +201,9 @@ async def sync_user(owner_id: int) -> tuple[str, int]:
     "partial"：部分角色已同步，至少一个失败。所有角色都失败时抛出错误，交给队列处理：
     有不是登录过期的就抛那一个（会重试），全是登录过期才抛登录过期。
     """
+    today = datetime.now(TZ).date()
+    full = full_check_turn(owner_id, today)
+    check_days = _queue.full_check_span(owner_id, today) if full and _queue else FULL_CHECK_DAYS
     # 在短会话里读取凭据；HTTP 请求期间不持有事务。
     async with get_session() as session:
         accounts = (await session.execute(select(SkUser.id, SkUser.access_token).where(SkUser.owner_id == owner_id))).all()
@@ -198,7 +214,6 @@ async def sync_user(owner_id: int) -> tuple[str, int]:
             .join(Character.account).where(SkUser.owner_id == owner_id, Character.app_code == "endfield")
             .order_by(Character.account_id, Character.id))).all()
     tokens = dict(accounts)
-    full = full_check_turn(owner_id, datetime.now(TZ).date())
     # 一个森空岛账号可能带有第二个终末地绑定，里面没有角色。抽卡记录 API 会拒绝它
     # （"Token is invalid"），不先去掉它，成员真正的角色也会一起判为失败。
     roles = [role for role in roles if role.role_id]
@@ -214,7 +229,8 @@ async def sync_user(owner_id: int) -> tuple[str, int]:
             token = tokens[role.account_id]
             if role.account_id not in grants:
                 grants[role.account_id] = await SklandLoginAPI.get_grant_code(token, 1)
-            records, versions = await read_role(role, grants[role.account_id], stored.get(role.id, {}), full)
+            records, versions = await read_role(
+                role, grants[role.account_id], stored.get(role.id, {}), full, check_days=check_days)
         except asyncio.CancelledError:
             raise
         except RoleGone:  # 不算失败：重试也没有用，绑定后的报告也不等它
@@ -233,6 +249,8 @@ async def sync_user(owner_id: int) -> tuple[str, int]:
         return "no_endfield_character", 0
     if not synced and not total:
         raise next((e for e in errors if not login_expired(e)), errors[0])
+    if full and _queue and not errors:
+        _queue.finish_full_check(owner_id, today)
     return ("partial" if errors else "success"), total
 
 

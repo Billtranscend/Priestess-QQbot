@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
@@ -32,7 +34,7 @@ from . import arknights, endfield
 from .pictures import render_overview
 from .ranking import Game, NotReady, entries_of
 
-COLD_START_DELAY = 90  # 启动后多少秒做第一次计算（此时还没有保存的数字）
+COLD_START_DELAY = 90  # 启动后留给卡池表加载的秒数
 CHOICE = "你要看哪个游戏的榜？"
 LEAVE, COME_BACK = "退出", "加入"
 RECENT = "近期"
@@ -93,33 +95,36 @@ GAMES = (ENDFIELD, ARKNIGHTS)
 
 
 @scheduler.scheduled_job("cron", hour=0, minute=30, timezone="Asia/Shanghai", id="skland_gacha_rank_recount", misfire_grace_time=3600)
-async def _recount() -> None:
-    """每晚把所有人重算一次：什么算 UP 取决于卡池表，而卡池表随游戏更新变化。"""
+@scheduler.scheduled_job("interval", minutes=10, id="skland_gacha_rank_pools", kwargs={"pools_only": True})
+async def _recount(*, pools_only: bool = False) -> None:
+    """每晚核对新记录，白天也检查卡池，周一全算以覆盖只删没加的记录。"""
+    everyone = not pools_only and datetime.now(ZoneInfo("Asia/Shanghai")).weekday() == 0
     for game in GAMES:
         try:
             async with game.lock:
-                await game.refresh(everyone=True)
-        except NotReady:  # 那就等有人查询时再算
+                await game.refresh(everyone=everyone, pools_only=pools_only)
+        except NotReady:
             pass
         except Exception as e:  # 一款游戏出错不耽误另一款
-            logger.warning(f"{game.log}: the nightly recount failed: {type(e).__name__}: {e}")
+            logger.warning(f"{game.log}: scheduled recount failed: {type(e).__name__}")
 
 
 async def _first_count(game: Game) -> None:
     await asyncio.sleep(COLD_START_DELAY)
     try:
-        await game.stats()
+        async with game.lock:
+            await game.refresh(pools_only=bool(game.kept))
     except NotReady:
-        logger.info(f"{game.log}: the pool tables are not loaded yet; the first count waits for a command")
+        logger.info(f"{game.log}: pool tables are not loaded yet")
     except Exception as e:
-        logger.warning(f"{game.log}: the first count failed, the next command tries again: {type(e).__name__}: {e}")
+        logger.warning(f"{game.log}: first count failed: {type(e).__name__}")
 
 
 @on_start
-async def _count_where_nothing_is_kept() -> None:
+async def _count_at_start() -> None:
     for game in GAMES:
-        if not game.kept:  # 这个版本第一次启动：在有人查询之前先把耗时的计算做完
-            in_background(_first_count(game), f"{game.log}: the first count")
+        # 即使有快照，停机期间也可能开了新池。
+        in_background(_first_count(game), f"{game.log}: the first count")
 
 
 # ---------------------------------------------------------------- 谁上榜，用什么名字

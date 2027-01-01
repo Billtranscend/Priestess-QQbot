@@ -225,7 +225,7 @@ class View:
     titles: dict[str, list[Title]]
     ratings: dict[str, int | None]
     favored: bool
-    games: list[GarrisonRecord]  # 要看的对局：全部或收藏
+    games: list[GarrisonRecord]  # 要看的对局，由新到旧：全部或收藏
     favorites: set[str]
     resources: GarrisonResources
 
@@ -251,7 +251,9 @@ def build(
 ) -> View:
     """kept 是本赛季记录到的对局（season.History）。只看第 record_index 局时，没有这一局就抛 ValueError，文字给成员看。"""
     current, career, player = resources.current, data.career, data.gameUserInfo
-    games = data.history.favourRecords if favored else data.history.records
+    games = data.history.records
+    if favored:  # 收藏的不一定按打的先后给；编号和按天分段都照由新到旧的顺序
+        games = sorted(data.history.favourRecords, key=lambda game: game.gameEndTs, reverse=True)
     if record_index is not None and not 1 <= record_index <= len(games):
         raise ValueError(NO_SUCH_GAME.format(FAVORED_GAMES if favored else ALL_GAMES, total=len(games)))
     version = current.versionInfo if record_index is None else _version(games[record_index - 1], resources)

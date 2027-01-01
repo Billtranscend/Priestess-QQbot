@@ -25,8 +25,12 @@ from .sanity import Worth, worth
 
 SLOTS = ("bodyEquip", "armEquip", "firstAccessory", "secondAccessory")
 NUMERALS = "零一二三四五六七八九"
-SKILL_NAMES = {"普通攻击": "普攻", "连携技": "连携", "终结技": "终结"}  # 其余照游戏里的叫法
+MASTERED = "专{}技能"
+ESSENCE = "基质"
+NO_ESSENCE = "没装基质"
 REFINED_STARS = 6  # 精锻只统计这个星级的干员
+CLOSEST = 12  # 列出几位还没练满的
+WORTH = 0.6  # 练到这么多才列出还差什么：刚开始练的样样都差，说不出重点
 ATTRIBUTES = {"equip_attr_str": "力量", "equip_attr_agi": "敏捷", "equip_attr_wisd": "智识", "equip_attr_will": "意志"}  # facts.WORDS 里的
 ENDMIN_IDS = (ENDMIN, *ENDMIN_BY_GENDER)
 
@@ -82,6 +86,7 @@ class Training:
     refined: int  # 其中几件的有效词条都锻满了
     missing: tuple[str, ...]  # 离练满还差什么，本体的在前
     apart: tuple[str, ...]  # 单独说的装备：六星还没满时穿着几件金装、精锻了几次
+    essence: tuple[str, str] | None
     worth: Worth | None  # 材料折合多少理智；资料库里没有价钱时是 None
     avatar: str  # 头像的地址
 
@@ -142,30 +147,11 @@ def _avatar(char: TrainedOperator, ids: dict[str, str]) -> str:
     return char_icon_url(char_id) if char_id else data.avatarSqUrl
 
 
-def mastery(level: int, most: Limits) -> str:
-    """专一、专二、专三。"""
-    return f"专{NUMERALS[level - most.mastery_from + 1]}"
-
-
-def _unmastered(skills: list[tuple[str, int]], count: int, most: Limits) -> str:
-    """哪几个技能没专到头。只差一两个时写明练到哪了，正好没开始专精的不用写。count 是一共几个技能。"""
-    left = [(SKILL_NAMES.get(name, name), level) for name, level in skills if level < most.skill]
-    highest = mastery(most.skill, most)
-    if len(left) >= count:
-        return f"技能都没{highest}"
-    said = [
-        name if len(left) > 2 or level == most.mastery_from - 1
-        else f"{name}（{mastery(level, most) if level >= most.mastery_from else f'{level} 级'}）"
-        for name, level in left
-    ]
-    return f"{'、'.join(said)}没{highest}" if said else ""
-
-
 def _train(char: TrainedOperator, library: Library) -> Training:
     data, weapon, most, costs = char.charData, char.weapon, library.most, library.costs
     (lit, talents), (etched, etchable) = _talents(char), _etched(weapon, most.etching)
     held, count, usual = char.userSkills, max(len(data.skills), 1), most.mastery_from - 1
-    skills = [(skill.type.value, held[skill.id].level) for skill in data.skills if skill.id in held]
+    skills = [held[skill.id].level for skill in data.skills if skill.id in held]
     worn = [equip for slot in SLOTS if (equip := getattr(char, slot))]
     gear = [_refining(equip, data.name, library) for equip in worn if equip.equipData.canEnhance]
     refining = rarity_of(data.rarity.key) == REFINED_STARS
@@ -173,27 +159,28 @@ def _train(char: TrainedOperator, library: Library) -> Training:
     highest = most.level, library.weapons.get(weapon.weaponData.name) or most.level
     parts = Parts(
         level=min(char.level / highest[0], 1.0),  # 游戏提高了上限、资料库还没跟上的时候，多的不能补别处缺的
-        skills=sum(min(level, usual) for _, level in skills) / (usual * count),
-        mastery=sum(min(max(level, usual), most.skill) - usual for _, level in skills) / ((most.skill - usual) * count),
+        skills=sum(min(level, usual) for level in skills) / (usual * count),
+        mastery=sum(min(max(level, usual), most.skill) - usual for level in skills) / ((most.skill - usual) * count),
         talents=lit / talents if talents else 1.0,
         weapon=min(weapon.level / highest[1], 1.0),
         essence=sum(map(min, etched, etchable)) / sum(etchable),
     )
+    essence = (digits(etched), digits(etchable)) if weapon.gem else None
     missing = (
         f"等级 {char.level}/{highest[0]}" if parts.level < 1 else "",
-        _unmastered(skills, count, most),
         f"天赋 {lit}/{talents}" if parts.talents < 1 else "",
         f"武器 {weapon.level}/{highest[1]}" if parts.weapon < 1 else "",
-        "" if parts.essence >= 1 else f"基质 {digits(etched)}/{digits(etchable)}" if weapon.gem else "没装基质",
+        "" if parts.essence >= 1 else f"{ESSENCE} {essence[0]}/{essence[1]}" if essence else NO_ESSENCE,
     )
     apart = (
         f"金装 {len(gear)}/{len(SLOTS)}" if refining and len(gear) < len(SLOTS) else "",
         f"精锻 {done}/{possible}" if refining and done < possible else "",
     )
     return Training(
-        char, parts, mastered=sum(level >= most.skill for _, level in skills), refining=refining, refinable=len(gear),
+        char, parts, mastered=sum(level >= most.skill for level in skills), refining=refining, refinable=len(gear),
         refined=sum(times >= all_of_it for times, all_of_it in gear), missing=tuple(filter(None, missing)),
-        apart=tuple(filter(None, apart)), worth=worth(char, costs, etched, highest, library.flawless) if costs else None,
+        apart=tuple(filter(None, apart)), essence=essence,
+        worth=worth(char, costs, etched, highest, library.flawless, (lit, talents), most) if costs else None,
         avatar=_avatar(char, library.faces),
     )
 
@@ -202,6 +189,12 @@ def rank(chars: Iterable[TrainedOperator]) -> list[Training]:
     """练得好的在前。"""
     library = Library.load()
     return sorted((_train(char, library) for char in chars), key=lambda one: one.grade, reverse=True)
+
+
+def closest(trained: list[Training], filtered: bool) -> list[Training]:
+    """最接近练满的几位。写了筛选词就是要看这几位，练得再少、只剩精锻的也列。"""
+    unfinished = (one for one in trained if not one.full or filtered and one.apart)
+    return [one for one in unfinished if filtered or one.total >= WORTH][:CLOSEST]
 
 
 def mean_parts(trained: list[Training], unowned: int) -> Parts:
@@ -213,9 +206,10 @@ def mean_parts(trained: list[Training], unowned: int) -> Parts:
 def tally(trained: list[Training], most: Limits = Limits()) -> list[tuple[str, int, int]]:
     """图上的总数：名字、有几个、最多几个。"""
     count, refining = len(trained), [one for one in trained if one.refining]
+    mastered = MASTERED.format(NUMERALS[most.skill - most.mastery_from + 1])
     return [
         ("满级干员", sum(one.parts.level >= 1 for one in trained), count),
-        (f"{mastery(most.skill, most)}技能", sum(one.mastered for one in trained), sum(len(one.char.charData.skills) for one in trained)),
+        (mastered, sum(one.mastered for one in trained), sum(len(one.char.charData.skills) for one in trained)),
         ("点满天赋", sum(one.parts.talents >= 1 for one in trained), count),
         ("本体练满", sum(one.body for one in trained), count),
         ("满级武器", sum(one.parts.weapon >= 1 for one in trained), count),

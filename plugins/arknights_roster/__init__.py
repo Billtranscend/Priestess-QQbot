@@ -4,7 +4,9 @@
 
     operators.py      画列表页
     training.py       养成统计的数字
+    materials.py      养成材料和背包抵扣
     training_page.py  画养成统计
+    operator_page.py  画一位干员的养成明细
     query.py          筛选词
     roster.py         列出哪些干员、按什么顺序
     rogue.py          肉鸽战绩（/树海肉鸽 等指令）
@@ -16,15 +18,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from collections import Counter
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import timedelta
+from functools import partial
 from html import escape
 
 from plugins import ark_theme, ef_theme
 from plugins.ark_tables import BADGE, OperatorCatalog, OperatorCatalogEntry, gacha_table_data, numeral
 from plugins.command_words import CODE_EXPIRED, MENTION_NOT_SEEN, glues, typed_mention
 from plugins.members import MemberId, member_id
-from plugins.open_box import NO_OPERATORS, PAGE, CardRequest, page_of
+from plugins.open_box import NO_OPERATORS, PAGE, CardRequest, page_of, read_bag
 from plugins.skland.api import SklandAPI
 from plugins.skland.db_handler import keep_tokens
 from plugins.skland.errors import RequestException, SklandException
@@ -32,11 +37,12 @@ from plugins.skland.model import Character, SkUser
 from plugins.skland.replies import check_user_character, refused, request_failed
 from plugins.skland.schemas.account import CRED
 from plugins.skland.schemas.ark_card import ArkCard, AssistChar, Recruit
+from plugins.skland.schemas.ark_training import ArkBackpack
 from plugins.skland.services.auth import refresh_credentials
 from priestess import Asked, AsyncSession, answer, command, finish, logger
 from priestess.qq.outbox import NotSent
 
-from . import operators, rogue, training, training_page  # noqa: F401  加载时注册肉鸽战绩的指令
+from . import operator_page, operators, rogue, training, training_page  # noqa: F401  加载时注册肉鸽战绩的指令
 from .query import OperatorOwnership, OperatorQuery, read_query
 from .roster import OperatorCard, list_operators
 from .tiles import (
@@ -307,8 +313,16 @@ async def _prepare_avatars(cards: list[OperatorCard], home_card: ArkCard | None)
         logger.warning(f"Arknights operator avatars unavailable: {type(e).__name__}")
 
 
+def _names(some: list[training.Training], catalog: OperatorCatalog) -> list[str]:
+    """按钮和例子里怎么写这几位：几位共用的名字带上职业；图鉴还没收录的新干员写了也认不出，不放。"""
+    shared = Counter(entry.name for entry in catalog.entries)
+    entries = (one.card.entry for one in some)
+    return [f"{one.profession} {one.name}" if shared[one.name] > 1 else one.name for one in entries if shared[one.name]]
+
+
 async def _send_page(
     card: ArkCard, catalog: OperatorCatalog, query: OperatorQuery, request: CardRequest, own: bool,
+    inventory: Callable[[], Awaitable[ArkBackpack | None]],
 ) -> None:
     try:
         found = list_operators(catalog, card, query)
@@ -320,11 +334,21 @@ async def _send_page(
             message = NO_OPERATORS.format(len(card.chars), query.summary)
             await finish(message, at_sender=own, reply_to=not own)
         cards, number, total = page_of(found, request.page, operators.OPERATORS_PER_PAGE)
-        width = WIDTH
+        width, trained, near = WIDTH, [], []
         if request.training:
             number, total, width = 1, 1, training_page.WIDTH
             await _prepare_avatars(found, None)  # 新干员的立绘要晚一天才有，先用头像
-            html = training_page.training_html(card, training.rank(found), query.summary if request.filters else "")
+            trained = await asyncio.to_thread(training.rank, found)
+            costs = trained[0].limits.costs
+            bag = await inventory() if own and costs.get("materials") else None
+            # 按名字找同名形态时只看练得最高的；按职业或星级筛时仍可并列。
+            same_name = bool(query.name) and len({one.card.entry.name for one in trained}) == 1
+            if (len(trained) == 1 or same_name) and costs.get("materials"):
+                html = await asyncio.to_thread(operator_page.operator_html, card, trained[0], bag)
+            else:
+                summary = query.summary if request.filters else ""
+                html = await asyncio.to_thread(training_page.training_html, card, trained, summary, bag)
+                near = [one for one in training.shown(trained, bool(summary)) if one.missing]  # 刚开始练的图上不列，按钮照放
         else:
             await _prepare_avatars(cards, card if request.home else None)
             known = catalog.by_id | {one.entry.char_id: one.entry for one in found}  # 图鉴还没收录的新干员也要有星级
@@ -338,7 +362,7 @@ async def _send_page(
             raise
         logger.warning(f"Arknights operator page failed: {type(e).__name__}")
         await finish(CARD_FAILED if request.home or request.training else operators.OPERATORS_FAILED, at_sender=own, reply_to=not own)
-    await operators.box(catalog).offer(request, number, total, own)
+    await operators.box(catalog).offer(request, number, total, own, _names(near, catalog), _names(trained, catalog))
 
 
 def by_class(asked: Asked) -> bool:
@@ -364,7 +388,7 @@ async def show_card(asked: Asked, owner: MemberId, session: AsyncSession) -> Non
         catalog = gacha_table_data.operator_catalog
         if not catalog.entries:
             catalog = gacha_table_data.load_operator_catalog()
-        query = read_query(catalog, request.filters)
+        query = read_query(catalog, request.filters, request.training)
     except (RequestException, ValueError) as e:
         await finish(str(e), at_sender=True)
 
@@ -373,5 +397,7 @@ async def show_card(asked: Asked, owner: MemberId, session: AsyncSession) -> Non
     selected = await check_user_character(target, owner, session, app_code="arknights", role_index=request.role)
     if selected is None:  # 原因已经发出
         return
-    card = await load_card(session, *selected, own, home=request.home)
-    await _send_page(card, catalog, query, request, own)
+    user, role = selected
+    fetch = partial(SklandAPI.ark_bag, uid=role.uid)  # 取卡提交以后不能再读角色对象。
+    card = await load_card(session, user, role, own, home=request.home)
+    await _send_page(card, catalog, query, request, own, partial(read_bag, session, user, "Arknights", fetch))

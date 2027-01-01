@@ -108,7 +108,9 @@ def _prices(index: dict) -> list[str]:
     costs = index.get("training_costs")
     if not costs:
         return ["养成的材料表读不懂了，养成统计里没有折合理智"]
+    chests = costs.get("materials", {}).get("chests")
     return [
+        *(["高阶培养自选箱读不懂了，养成统计里没有算它"] if chests == {} else []),
         *(f"没有本给「{item}」，折合理智没有算它" for item in costs.get("unpriced", [])),
         *(f"有一类要花理智的本（{kind}）没有算进折合理智的价钱" for kind in costs.get("other_stages", [])),
     ]

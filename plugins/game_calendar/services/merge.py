@@ -18,6 +18,12 @@ KINDS = (  # 公告里的一条是哪一种，先看标题里有没有这些词�
     ("作战演练", "试用"), ("网页", "网页"), ("理智补给", "理智"),
 )
 SAID = {"叙事": "干员", "引入": "探索"}  # 标题自己写的类型 -> 解包收进来以后日历上的标签，免得同一个活动前后两个样
+# 终末地活动 id 的开头 -> 简短的类型标签；没有的用游戏表里的标签。
+ID_KINDS = (
+    ("activity_high_difficulty", "高难"), ("activity_stamina", "理智"), ("activity_checkin", "签到"), ("activity_char_trial", "试用"),
+    ("characterguide", "干员"), ("web_", "网页"), ("activity_map", "探索"), ("activity_limited_formula", "制造"),
+    ("activity_submit", "物资"), ("activity_contingency", "合约"), ("activity_seasontower", "回响"), ("activity_puzzle", "解谜"),
+)
 POOL_KINDS = {"operator": "角色", "arsenal": "武器"}  # 和解包卡池行的类别一样
 UPDATE_KIND = "更新"
 NEW_LEVEL = "·新关卡"
@@ -45,10 +51,20 @@ def normalize(name: str) -> str:
     return re.sub(r"(?:新关卡|特别篇.+|新空间组.+)$", "", name)
 
 
+def kind_of(activity_id: str, tag: str) -> str:
+    lowered = activity_id.lower()
+    return next((label for prefix, label in ID_KINDS if lowered.startswith(prefix)), tag)
+
+
 def horizon(data: dict, now: datetime, days: int) -> datetime:
     """日历列到什么时候。知道本版哪天结束就列到那时：下一版的要等它的公告，解包里提前写着的时间不准。"""
     end = data.get("version_end")
     return end if end and now < end else now + timedelta(days=days)
+
+
+def reopens(version: Version | None, guess: datetime | None) -> datetime | None:
+    """最近一次换版几点开服：版本说明写着的最准；它还没出来、解包先到了的，照解包推算的。"""
+    return version.startsAt if version and (not guess or version.startsAt.date() >= guess.date()) else guess
 
 
 @dataclass

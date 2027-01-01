@@ -8,8 +8,8 @@
 统计所有人意味着要读每一条保存的记录（成员多时有上百万行），一条指令根本吃不消。所以每个成员的
 数字会保存下来（插件数据目录里每款游戏一个文件，以及内存里），连同算出它们所依据的东西：角色、
 记录条数、最新一条记录。一条指令只向数据库要每个成员的这三项，只重算有变化的人。什么算 UP 取决于
-卡池表，而卡池表随游戏更新变化：保存的数字带着卡池表的指纹，指纹不同时所有人都重算（而且每晚
-无论如何重算一次）；卡池表没加载时什么都不算。近期榜算哪几个池也在指纹里，新池一开就换。
+卡池表，而卡池表随游戏更新变化：保存的数字带着卡池表的指纹，指纹不同时和每周保底核对时所有人都重算。
+卡池表没加载时什么都不算。近期榜算哪几个池也在指纹里，新池一开就换。
 """
 
 from __future__ import annotations
@@ -193,14 +193,16 @@ class Game:
             .where(CharacterDefault.app_code == self.app_code)
         )
 
-    async def refresh(self, everyone: bool = False) -> None:
-        """让保存的数字跟上保存的记录；`everyone` 为真时所有成员都重算。调用时须持有 lock。"""
+    async def refresh(self, everyone: bool = False, *, pools_only: bool = False) -> None:
+        """持有 lock 时核对记录。everyone 要求全算，pools_only 只在卡池指纹变化时核对。"""
         pools = self.pools_key()
         if not pools:
             raise NotReady
         recent = self.recent_pools()
         pools = " ".join([pools, *(f"{pool.id}@{pool.since}" for chosen in recent.values() for pool in chosen)])
         everyone = everyone or pools != self.kept_pools
+        if pools_only and not everyone:
+            return
         async with get_session() as session:
             roles = dict((await session.execute(
                 select(CharacterDefault.owner_id, CharacterDefault.character_id)

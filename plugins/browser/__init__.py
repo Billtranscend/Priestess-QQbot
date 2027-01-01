@@ -1,7 +1,7 @@
 """机器人的浏览器：所有的图和要打开的网页（小黑盒）共用一个 Chromium，随机器人启动，停机时关掉。
 
     new_page(**options)   开一页，用完就关；options 是 Playwright 的 browser.new_page 的参数
-    draw(html, …)         画自己拼好的一页，返回整页 PNG；插件画图用 ef_theme.render_page，由它来调
+    draw(html, …)         画自己拼好的一页，返回整页的图；插件画图用 ef_theme.render_page，由它来调
 
 页面上的外站游戏图片（一页几十张图标和头像）先从磁盘取，没有才下载，见 cache.py；图片的字节完全相同，出图不会变。
 每页记一行用了多久、有几张图片来自磁盘，以便看出缓存的效果。
@@ -28,6 +28,7 @@ from playwright.async_api import Page, Playwright, PlaywrightContextManager
 from playwright.async_api import TimeoutError as PageTimeout
 from playwright.async_api import ViewportSize
 
+from plugins.ef_theme import WEBP_MAX_SIDE
 from plugins.shared import find_browsers
 from priestess.app import on_start, on_stop
 from priestess.paths import cache_dir
@@ -283,20 +284,20 @@ class Sheet:
     uses: int = 0
     failed: bool = False  # 截图出过错，不再留着用
 
-    async def draw(self, html: str, base: str, timeout: float) -> tuple[bytes, bool]:
+    async def draw(self, html: str, base: str, timeout: float, quality: int | None = None) -> tuple[bytes, bool]:
         if self.base != base:
             await self.page.goto(base)
             self.base = base
         await self.page.set_content(html, wait_until="load")
         complete = await asyncio.wait_for(self.page.evaluate(_READY), timeout / 1000)
-        return await self.screenshot(timeout), complete
+        return await self.screenshot(timeout, quality), complete
 
-    async def screenshot(self, timeout: float) -> bytes:
-        """整页 PNG：用浏览器的快速模式截，出了错才用 Playwright 自己的，慢一点。"""
+    async def screenshot(self, timeout: float, quality: int | None = None) -> bytes:
+        """整页的图：用浏览器的快速模式截，出了错才用 Playwright 自己的，慢一点，只出 PNG。"""
         try:
             async with asyncio.timeout(timeout / 1000):
                 try:
-                    return await self._capture()
+                    return await self._capture(quality)
                 except (PageTimeout, TimeoutError):
                     raise
                 except Exception as e:
@@ -306,15 +307,18 @@ class Sheet:
         except TimeoutError as e:
             raise PageTimeout("Full page screenshot timed out") from e
 
-    async def _capture(self) -> bytes:
+    async def _capture(self, quality: int | None) -> bytes:
         size = await self.page.evaluate(_SIZE)
+        picture: dict[str, Any] = {"format": "png"}
+        if quality is not None and max(size.values()) * self.scale <= WEBP_MAX_SIDE:
+            picture = {"format": "webp", "quality": quality}
         if self.session is None:
             self.session = await self.page.context.new_cdp_session(self.page)
         # 仅放大 clip 会使部分字体偏移。与 Playwright 一样在会话中模拟设备，避免二次放大。
         await self._emulate()
         viewport = self.page.viewport_size
         result = await self.session.send("Page.captureScreenshot", {
-            "format": "png", "optimizeForSpeed": True,
+            **picture, "optimizeForSpeed": True,
             "captureBeyondViewport": size["width"] > viewport["width"] or size["height"] > viewport["height"],
             "clip": {"x": 0, "y": 0, **size, "scale": 1},
         })
@@ -404,8 +408,11 @@ async def _sheet(scale: float, viewport: ViewportSize, *, reuse: bool) -> AsyncI
 
 async def draw(
     html: str, viewport: ViewportSize, scale: float, base: str, timeout: float, *, scripted: bool = False,
+    quality: int | None = None,
 ) -> tuple[bytes, bool]:
-    """画自己拼好的一页，返回整页 PNG，和图片是不是都加载成功了。
+    """画自己拼好的一页，返回整页的图，和图片是不是都加载成功了。
+
+    没写 quality 时是 PNG。写了由浏览器直接压成 WebP，长页省下三分之一的时间；放不进 WebP 的长页、快速模式出了错时仍是 PNG。
 
     base 是页面打开的地址，相对路径从它算起，file:// 的页面才能用本地的字体和图片。timeout 是毫秒：等字体和图片、
     截图各自的上限；页面本身 30 秒没加载完（外站图片一直不来）也算超时。scripted：页面里有脚本。脚本写的全局变量
@@ -414,11 +421,11 @@ async def draw(
     页面的进程、浏览器或者驱动中途没了，另开一页再画一次；超时的不再画，多半还是超时。
     要图的人中途走了也画完：丢在半路的页面没人关，一直占着内存。
     """
-    return await asyncio.shield(_start(_draw(html, viewport, scale, base, timeout, scripted)))
+    return await asyncio.shield(_start(_draw(html, viewport, scale, base, timeout, scripted, quality)))
 
 
 async def _draw(
-    html: str, viewport: ViewportSize, scale: float, base: str, timeout: float, scripted: bool,
+    html: str, viewport: ViewportSize, scale: float, base: str, timeout: float, scripted: bool, quality: int | None,
 ) -> tuple[bytes, bool]:
     stats = PageStats()
     html = html.replace("<head>", "<head>" + _NO_FRAMES, 1)
@@ -432,7 +439,7 @@ async def _draw(
         async with _guard(), _sheet(scale, viewport, reuse=reuse) as sheet:
             with _counted(stats):
                 async with _cached_pictures(sheet.page, stats) if outside else contextlib.nullcontext():
-                    return await sheet.draw(html, base, timeout)
+                    return await sheet.draw(html, base, timeout, quality)
 
     async with _slots[outside]:  # 排队的时间不算在 timeout 里，也不算画了多久
         stats.started = time.monotonic()

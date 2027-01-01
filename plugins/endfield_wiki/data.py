@@ -51,7 +51,7 @@ IMAGE_BASE = f"{DATA_BASE}/public/images/assets/beyond/dynamicassets/gameplay/ui
 USER_AGENT = "QQBot-EndfieldWiki/1.0 (non-commercial group bot; data from AKEData)"
 ESSENCE_TABLES = ("GemTable", "GemTagKeyToWeaponTable", "WorldEnergyPointGroupTable", "WorldEnergyPointTable")
 COST_TABLES = ("CharBreakTable", "CharLevelUpTable", "ExpItemDataMap", "GameMechanicTable", "GemConst", "GemEnhanceTable", "ShopGoodsTable",
-               "WeaponBreakThroughTemplateTable", "WeaponExpItemTable")
+               "WeaponBreakThroughTemplateTable", "WeaponExpItemTable", "UsableItemChestTable")
 # 名字、颜色和上限（facts.py）：缺了哪张，那几样用 maps.json 和代码里的
 LOOK_TABLES = ("CharTypeTable", "CharProfessionTable", "SpaceshipRoomTypeTable", "DomainDataTable", "CharacterConst", "GlobalConst")
 QUOTA_TABLES = ("CharGachaConst",)  # 角色池抽到各星级送多少武库配额
@@ -96,7 +96,7 @@ TABLES = (
     "GachaWeaponPoolContentTable",
     "RewardTable",
 )
-INDEX_SCHEMA = 40  # 索引结构变化时加一以强制重建（40：游戏提前放出来的下个版本的干员和武器；39：头目敌人，敌人加成里属性的叫法，武器自己的被动，角色池在游戏邮件里的横幅；38：理智恢复速度，活动自己的标签，卡池的规则 rule 和 UP 的编号 up_ids，收录启程寻访、基础寻访和没见过的种类，上限、叫法、词条的写法、属性的颜色和图标都照游戏的表，折合理智记下没计价的材料和没算进来的本，日历的版本起止 versions、认不出的阶段、缺的加成文件、敌人的分类和挑战的名字；37：技能图标的底色 colour；36：游戏文字换成配深色页面的颜色；35：基质蚀刻折合的理智；34：养成折合的理智；33：装备数值两位小数，天赋按游戏内顺序，管理员用公用条目的文字；32：基质词条和重度能量淤积点；31：还没定结束时间的限定武器池；30：复刻武器池按角色复刻池的时间开放；29：日历记下手写的活动名 named；28：分级的影拓丰碑，同名系列合成一个丰碑、每关按级排列；27：复刻武器池沿用其角色池的时间窗口，link；26：常驻活动的新关卡；25：活动结束时间取游戏内日历的关卡，shop_close；18：领袖敌人，19：后勤技能，20：散件装备，21：卡池，22：增辉条件，23：游戏富文本颜色和术语图标，24：来自 HyperlinkTextTable 的 <#term> 样式）
+INDEX_SCHEMA = 41  # 索引结构变动时加一，同一游戏版本也要重建。
 ENDMIN = "chr_9000_endmin"  # 管理员的公用条目，游戏现在的文字和数值在这里
 ENDMIN_BY_GENDER = ("chr_0002_endminm", "chr_0003_endminf")
 EXTRA_GOAL_FILES = ("GameplayConfig/SubGameInstanceDataTable.json", "GameplayConfig/ScriptTaskExtraInfoTable.json")
@@ -1495,7 +1495,8 @@ def unread_attributes(table_dir: Path, maps: dict) -> list[str]:
 def training_costs(load: Callable[[str], Any], text: Callable[[Any], str]) -> dict:
     """养成折合的理智（costs.py）。只有养成统计用：材料表换了写法就空着，不能因此拦下整份索引。"""
     try:
-        costs = build_costs(cache(load))  # 商店的一千多件东西各查一次奖励表，每次都重读要一分钟
+        load = cache(load)  # 商店的一千多件东西各查一次奖励表，每次都重读要一分钟
+        costs = build_costs(load, text)
         items = load("ItemTable") if costs["unpriced"] else {}
         return costs | {"unpriced": [text((items.get(item) or {}).get("name")) or item for item in costs["unpriced"]]}
     except (OSError, LookupError, TypeError, ValueError, AttributeError) as e:

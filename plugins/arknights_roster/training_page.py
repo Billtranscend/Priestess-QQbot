@@ -1,6 +1,8 @@
 """/mrfz开盒 养成统计 的图：每个职业一层舱室，每位干员一扇门，练得越好门开得越大，练满的有镀层。
 
 上面是各星级练成了几个，下面是最接近练满的几位还差什么。写了筛选词时画选出来的干员，没写时画六星。
+读到自己的背包时，舱室上面多一块「还缺的材料」：画出来的这些干员一共还差多少，已经扣掉背包里有的和能合成的。
+只选中一位时不画这张图，画 operator_page.py 的单人页；材料格、小图标和页头页脚两种页共用，都在这里。
 """
 
 from __future__ import annotations
@@ -10,11 +12,16 @@ import time
 from html import escape
 
 from plugins import ark_theme
-from plugins.ark_tables import gacha_table_data, numeral
-from plugins.open_box import BESIDES, NOTHING, SANITY, TRAINING, amount, lacking, lacking_title, percent, price
+from plugins.ark_tables import PROFESSION_NAMES, gacha_table_data, numeral
+from plugins.open_box import (
+    BESIDES, NOTHING, SANITY, TRAINING, amount, lacking, lacking_title, percent, price, quantity, rounded_price,
+)
 from plugins.skland.schemas.ark_card import ArkCard
+from plugins.skland.schemas.ark_training import ArkBackpack
 
-from .sanity import KINDS, SUPPLEMENTS
+from . import tiles
+from .materials import CATALYST, Need, Workshop, chip
+from .sanity import KINDS, LEVEL, MASTERY, MODULE, SKILL, SUPPLEMENTS, Block, total
 from .tiles import PROFESSION_ICON, _avatar, _half_body, _img, foot, profession_icon
 from .training import Training, closest, limits, shown, table
 
@@ -32,6 +39,26 @@ FREE_FALLBACK = ("电弧", "机械师")
 SOURCE = "森空岛、企鹅物流"
 KIND_COLOR = dict(zip(KINDS, ("#1fa3e6", "#7fd0f7", "#e8e8ea", "#8d9099", "#5d6069"), strict=True))
 ALL_DONE = "全部练满了"
+
+LACKS = "还缺的材料"
+LACKS_NOTE = "紫、金折成蓝，已扣背包；两块各按理智从多到少；黄条是背包抵掉的"
+NEAR_NOTE = "亮的是还要练的；黄字：背包里够，含能合成的；理智已扣背包"
+ENOUGH = "背包够练"
+COVERED = "背包能抵"
+STILL = "抵完还差"
+ONLY = "只缺{}"  # 剩下的都没有价钱时
+COMMON = "龙门币、经验、数据块"
+MATERIALS = "材料"
+ALL_OF = "，都是{}"
+MORE = "另 {} 种"
+AFTER_BAG = "还差 {:,.0f} 理智"
+PUBLIC_NOTE = "亮的是还要练的"
+CHIP_GROUPS = (("芯片组", 4), ("芯片", 3), ("芯片助剂", None))
+DOUBLE_TIP = "双芯片已拆开"
+WHOLE_RULE = "还缺的材料算了加工站合成，合成费在龙门币里，副产物没算；作战记录、技巧概要都折成最高一级的"
+CHIP_JOBS = ("PIONEER", "WARRIOR", "TANK", "SNIPER", "CASTER", "MEDIC", "SUPPORT", "SPECIAL")
+JOBS = {f"32{n}": PROFESSION_NAMES[job] for n, job in enumerate(CHIP_JOBS, 1)}
+LONG_NAME = 5
 
 WIDTH = 1000
 SIGN = 104  # 职业牌的宽
@@ -131,6 +158,69 @@ td:first-child { border-left: 6px solid var(--c); color: var(--c); }
 .rule + .rule { margin-top: 1px; }
 .ak-foot { font-size: 19px; }
 """ % {"width": WIDTH, "sign": SIGN, "gap": GAP, "gold": GOLD}
+
+
+MATERIAL_CSS = """
+.sanity .more { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--ak-line-2); white-space: nowrap; }
+.sanity .more { gap: 8px; }
+.sanity .more b { font-size: 26px; }
+.sanity .more b.last { font-size: 36px; }
+.sanity .more .gap { width: 12px; margin: 0; }
+
+.bag { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 1px; padding: 1px;
+  background: var(--ak-line); }
+.bag + .bag { margin-top: 7px; }
+.bag > div { display: grid; grid-template-columns: 48px minmax(0, 1fr); column-gap: 7px; align-content: center;
+  align-items: center; padding: 8px 7px 10px; background: var(--ak-panel); }
+.bag img { width: 48px; height: 48px; }
+.bag p { overflow: hidden; font-size: 20px; line-height: 27px; color: #d0d0d5; white-space: nowrap; }
+.bag b { display: block; font: 700 29px/34px var(--ak-num); color: #fff; white-space: nowrap; }
+.bag .ok b { color: var(--ak-yellow); }
+.bag small { display: block; font-size: 20px; line-height: 26px; color: var(--ak-sub); white-space: nowrap; }
+.bag small i { margin: 0 5px 0 3px; font: 600 21px/26px var(--ak-num); color: #d6d6da; }
+.bag > div > i { grid-column: 1 / -1; height: 6px; margin-top: 7px;
+  background: linear-gradient(90deg, var(--ak-yellow) var(--h), #8c7a2c var(--h) var(--c), #46474c var(--c)); }
+.bag.top > div { padding: 7px 9px 10px 11px; }
+.bag.top section { display: contents; }
+.bag.top p { grid-column: 1 / -1; }
+.bag.top img { grid-row: 2; }
+.bag.top b { grid-row: 2; font-size: 30px; }
+.bag.top.strip { grid-template-columns: repeat(var(--n), auto); }
+.under { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; padding: 8px 14px;
+  background: var(--ak-panel);
+  border: 1px solid var(--ak-line); border-top: 0; font-size: 20px; line-height: 40px; color: var(--ak-sub); }
+.under .tip { margin-left: auto; }
+.under u { display: flex; gap: 5px; text-decoration: none; white-space: nowrap; }
+.under em { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-right: 14px;
+  font-style: normal; color: #d0d0d5; }
+
+.m { display: inline-flex; align-items: center; gap: 4px; font: 700 22px/36px var(--ak-num); color: #fff;
+  white-space: nowrap; }
+.m img { width: 34px; height: 34px; } .m.ok { color: var(--ak-yellow); }
+
+.near { gap: 7px; }
+.near .op { min-height: 168px; padding: 7px 12px 13px 124px; }
+.near .op > img, .near .op > .ph { top: -52px; width: 124px; height: 248px; }
+.near .op p { flex-wrap: wrap; row-gap: 0; }
+.near .op p em.ok { color: var(--ak-yellow); font: 700 22px/28px var(--ak-cjk); }
+.near .op p s { font-size: 21px; text-decoration: none; }
+.near .row { display: flex; gap: 7px; margin: 5px 0 4px; }
+.near .mats { display: flex; flex-wrap: wrap; gap: 0 14px; }
+.near .mats .more { color: var(--ak-sub); font: 400 20px/36px var(--ak-cjk); }
+
+.sk { flex: none; display: block; width: 46px; background: #121214; border: 1px solid var(--ak-line-2); }
+.sk img, .sk .ph { width: 44px; height: 44px; }
+.sk u, .op .sk u { position: static; background: none; display: grid;
+  place-items: center; height: 44px; font-size: 20px; text-decoration: none; color: #d6d6da; }
+.sk b { display: block; font: 700 20px/25px var(--ak-num); text-align: center; color: #c0c0c6;
+  background: var(--ak-panel-2); }
+.sk.on b { color: #fff; background: var(--ak-blue-2); }
+.sk.wide { width: 64px; }
+.sk.wide img { margin: 0 auto; }
+.sk.off { opacity: .4; }
+
+.sanity .more .ok { color: var(--ak-yellow); }
+"""
 
 
 def _of(done: int, possible: int) -> str:
@@ -239,7 +329,160 @@ def _ship(members: list[Training]) -> str:
     return f'<div class="{css}">{"".join(_deck(name, held, full, room) for name, held in decks.items())}</div>'
 
 
-# ── 下面的两块 ─────────────────────────────────────────────────
+def title(name: str, note: str = "") -> str:
+    return f"<h3>{escape(name)}<small>{escape(note)}</small></h3>"
+
+
+def _icon(shop: Workshop, key: str) -> str:
+    return _img(f'{tiles.ASSETS}item_icon/{shop.items[key]["icon"]}.png')
+
+
+def count(n: int) -> str:
+    return quantity(n, compact=True)
+
+
+def material(shop: Workshop, key: str, n: int, ok: bool = False) -> str:
+    return f'<span class="m{" ok" if ok else ""}">{_icon(shop, key)}{count(n)}</span>'
+
+
+def cell(
+    shop: Workshop, key: str, n: int, more: str = "", bar: tuple[float, float] | None = None, ok: bool = False,
+) -> str:
+    line = f'<i style="--h:{bar[0]:.1%};--c:{min(sum(bar), 1):.1%}"></i>' if bar else ""
+    css = ' class="ok"' if ok else ""
+    name = escape(shop.items[key]["name"])
+    return f"<div{css}>{_icon(shop, key)}<section><p>{name}</p><b>{count(n)}</b>{more}</section>{line}</div>"
+
+
+def grid(cells: list[str], columns: tuple[int, ...] = (5, 4, 3), css: str = "") -> str:
+    """先让行数最少，再让最后一行的空格最少。"""
+    if not cells:
+        return ""
+    size = len(cells)
+    best = size if size < min(columns) else min(columns, key=lambda n: (math.ceil(size / n), -size % n))
+    holes = "<div></div>" * (-size % best)
+    return f'<div class="bag {css}" style="--n:{best}">{"".join(cells)}{holes}</div>'
+
+
+def _only(need: Need) -> str:
+    items = need.shop.items
+    return ONLY.format("、".join(f"{escape(items[k]['name'].removeprefix('数据'))} {count(n)}"
+                                for k, n in need.balance.short.items()))
+
+
+def deducted(need: Need) -> tuple[str, str, str]:
+    """先取整两端，再相减得到中间的数，让成员看到的数字能加回去。"""
+    large = need.sanity >= 100000
+
+    def say(value: float) -> str:
+        return amount(value) if large else f"{value:,.0f}"
+
+    balance = need.balance
+    whole, left = rounded_price(need.sanity, large), rounded_price(balance.left, large)
+    covered = f"{COVERED}<b>{say(whole - left)}</b>"
+    if not balance.short:
+        return say(whole), covered, f'<strong class="ok">{ENOUGH}</strong>'
+    if not left:
+        return say(whole), covered, f"<strong>{_only(need)}</strong>"
+    common = min(rounded_price(sum(balance.worth.get(k, 0) for k in need.shop.common), large), left)
+    parts = [(name, n) for name, n in ((MATERIALS, left - common), (COMMON, common)) if n]
+    if len(parts) > 1:
+        said = "＝" + "＋".join(f"{name}<b>{say(n)}</b>" for name, n in parts)
+    elif len({k in need.shop.common for k in balance.worth}) > 1:
+        said = ""  # 另一块也缺，只是取整成了 0，不能写都是这一块
+    else:
+        said = ALL_OF.format(parts[0][0])
+    return say(whole), covered, f'{STILL}<b class="last">{say(left)}</b>{said}'
+
+
+def tile(picture: str, text: str, css: str = "") -> str:
+    return f'<span class="sk {css}">{picture}<b>{escape(text)}</b></span>'
+
+
+def track_tile(one: Training, block: Block, *, dim: bool = False) -> str:
+    css = "on" if block.now else ""
+    if dim and (not block.steps or not block.counted):
+        css += " off"
+    entry = one.card.entry
+    if block.kind == MASTERY:
+        picture = tiles._skill_icon(block.key, entry.char_id)
+        level = tiles.MASTERY.format(block.now) if block.now else tiles.NO_MASTERY
+    else:
+        kind = next(m.type_icon for m in entry.modules if m.id == block.key)
+        picture = f"{tiles.ASSETS}uniequip_direction/{kind.lower()}.png"
+        level = tiles.module_label(kind, block.now)
+    return tile(_img(picture), level, css)
+
+
+def skill_tile(one: Training, block: Block) -> str:
+    return tile(f"<u>{SKILL}</u>", f"{block.now}/{one.limits.skill}", "wide")
+
+
+def level_tile(one: Training, block: Block) -> str:
+    phase = one.card.character.evolvePhase
+    cap = one.limits.caps[one.stars][phase]
+    return tile(_img(tiles.rank_icon("elite", phase)), f"{block.now}/{cap}", "wide")
+
+
+def _chips(need: Need) -> str:
+    shop = need.shop
+    chips = {key: n for key, n in need.balance.short.items() if chip(key)}
+    rows = []
+    for name, tier in CHIP_GROUPS:
+        keys = [k for k in chips if (None if k == CATALYST else shop.tier(k)) == tier]
+        if keys:
+            named = "".join(f"<u>{JOBS.get(k[:3], '')}{material(shop, k, chips[k])}</u>"
+                            for k in sorted(keys, key=lambda k: (-chips[k], k)))
+            rows.append(f"<span>{name}</span><em>{named}</em>")
+    if need.doubled():
+        rows.append(f'<span class="tip">{DOUBLE_TIP}</span>')
+    return f'<div class="under">{"".join(rows)}</div>' if rows else ""
+
+
+def _lacks(need: Need, whose: str) -> str:
+    shop = need.shop
+    first = shop.deduct(need.raw, empty=True).short
+    common, mats = [], []
+    for key in need.balance.ordered():
+        if chip(key):
+            continue
+        n = need.balance.short[key]
+        row = common if key in shop.fixed else mats
+        row.append(cell(shop, key, n, bar=(1 - n / max(first[key], 1), 0)))
+    return (title(whose + LACKS, LACKS_NOTE) + grid(common, (len(common),), "top strip")
+            + grid(mats, (6, 5, 4), "top") + _chips(need))
+
+
+def _near(one: Training, shop: Workshop) -> str:
+    worth = one.worth
+    if not worth:
+        return _tile(one)
+    need = Need(worth.needed(alone=True), shop)
+    name = escape(one.card.entry.name)
+    if len(one.card.entry.name) > LONG_NAME:
+        name = f"<s>{name}</s>"
+    left, css = price(worth.alone), ""
+    if shop.with_bag:
+        if not need.balance.short:
+            left, css = ENOUGH, ' class="ok"'
+        elif need.balance.left >= 1 and not need.only_fee:
+            left = AFTER_BAG.format(rounded_price(need.balance.left))
+        else:
+            left = _only(need)
+    states = [track_tile(one, b, dim=True) for b in worth.of(MASTERY)]
+    states.extend(track_tile(one, b, dim=True) for b in worth.of(MODULE) if b.counted)
+    states.extend(level_tile(one, b) for b in worth.of(LEVEL))
+    states.extend(skill_tile(one, b) for b in worth.of(SKILL))
+    shown = need.brief()
+    mats = "".join(material(shop, k, need.items[k], need.ready(k)) for k in shown)
+    if hidden := len(need.items) - len(shown):
+        mats += f'<span class="more">{MORE.format(hidden)}</span>'
+    return (
+        f'<div class="op">{_picture(one)}<p>{name}<b>{percent(one.total)}</b><em{css}>{left}</em></p>'
+        f'<div class="row">{"".join(states)}</div><div class="mats">{mats}</div>'
+        f'<u style="--w:{one.total:.0%}"></u></div>'
+    )
+
 
 def _tile(one: Training) -> str:
     """一位还没练满的：名字后面是材料折合多少理智，折合不出来的另起一行。"""
@@ -255,10 +498,13 @@ def _tile(one: Training) -> str:
     )
 
 
-def _closest(members: list[Training], filtered: bool) -> str:
+def _closest(members: list[Training], filtered: bool, shop: Workshop | None) -> str:
     if near := closest(members, filtered):
         name, note = lacking_title(filtered, any(one.worth for one in near))
-        return f'<h3>{name}<small>{note}</small></h3><div class="near">{"".join(map(_tile, near))}</div>'
+        if shop:
+            note = NEAR_NOTE if shop.with_bag else PUBLIC_NOTE
+        rows = "".join(_near(one, shop) if shop else _tile(one) for one in near)
+        return f'{title(name, note)}<div class="near">{rows}</div>'
     return f"<h3>{ALL_DONE}</h3>" if members and not any(one.missing for one in members) else ""
 
 
@@ -273,7 +519,7 @@ def _rarities(trained: list[Training]) -> str:
     return f'<table><tr><th></th>{names}</tr>{"".join(rows)}</table>'
 
 
-def _sanity(trained: list[Training], members: list[Training], filtered: bool) -> str:
+def _sanity(trained: list[Training], members: list[Training], filtered: bool, need: Need | None) -> str:
     """理智条：全部干员的材料折合多少理智、各样占多少，图上画着的这些离练满还差多少。资料库里没有价钱时不画。"""
     worths = [one.worth for one in trained if one.worth]
     if not worths:
@@ -282,27 +528,51 @@ def _sanity(trained: list[Training], members: list[Training], filtered: bool) ->
     left = sum(sum(one.worth.left) for one in members if one.worth)
     top = trained[0].limits.top
     whose = "" if filtered or any(one.stars != top for one in members) else STAR_TITLE.format(numeral(top))
-    rest = f"<span>{whose}{SANITY_LEFT}<b>{amount(left)}</b></span>" if left >= 1 else ""
     bar = "".join(f'<i style="--v:{value:.0f};--c:{KIND_COLOR[kind]}"></i>' for kind, value in spent.items() if value)
     kinds = "".join(f'<span style="--c:{KIND_COLOR[kind]}"><i></i>{kind}<b>{amount(value)}</b></span>' for kind, value in spent.items())
+    full, more = amount(left), ""
+    if need and need.items:
+        full, covered, still = deducted(need)
+        more = f'<p class="more">{covered}<span class="gap"></span>{still}</p>'
+    rest = f"<span>{whose}{SANITY_LEFT}<b>{full}</b></span>" if left >= 1 else ""
     return (
         f'<div class="sanity"><p>{"" if filtered else WHOLE}{SANITY}<b>{amount(sum(spent.values()))}</b>{rest}</p>'
-        f'<div class="bar">{bar}</div><div class="kinds">{kinds}</div></div>'
+        f'<div class="bar">{bar}</div><div class="kinds">{kinds}</div>{more}</div>'
     )
 
 
-def training_html(card: ArkCard, trained: list[Training], summary: str) -> str:
+def page_html(card: ArkCard, summary: str, body: str, rules: list[str], css: str) -> str:
+    notes = "".join(f'<p class="rule">{escape(rule)}</p>' for rule in rules)
+    return (
+        f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{CSS}{css}</style></head>'
+        f'<body class="ak">{_head(card, summary)}{body}{notes}{foot(time.time(), SOURCE)}</body></html>'
+    )
+
+
+def training_html(
+    card: ArkCard, trained: list[Training], summary: str, bag: ArkBackpack | None = None,
+) -> str:
     """trained 练得好的在前；summary 是筛选词，没筛时是空的。"""
     filtered = bool(summary)
     members = shown(trained, filtered)
     caps = trained[0].limits if trained else limits()
-    title = STAR_TITLE.format(numeral(caps.top)) if all(one.stars == caps.top for one in members) else OPERATORS
+    shop = Workshop(indexed, bag) if (indexed := caps.costs.get("materials")) else None
+    stars = {one.stars for one in members}
+    whose = OPERATORS
+    if len(stars) == 1 and (shop or stars == {caps.top}):
+        whose = STAR_TITLE.format(numeral(members[0].stars))
+    need = None
+    if shop and shop.with_bag:
+        need = Need(total(one.worth.needed() for one in members if one.worth), shop)
+    lacks = _lacks(need, whose) if need and need.balance.short else ""
     finished = sum(not one.missing for one in members)
     legend = FINISHED.format(finished) if finished else LEGEND
-    sanity = _sanity(trained, members, filtered)
+    sanity = _sanity(trained, members, filtered, need)
     notes = [RULE.format(caps.skill, numeral(caps.mastery), numeral(caps.module), numeral(caps.elite))]
     if sanity:
         notes.append(SANITY_RULE)
+        if lacks:
+            notes.append(WHOLE_RULE)
         skipped = []
         materials = [name for key, name in caps.costs.get("supplements", SUPPLEMENTS).items() if key in SUPPLEMENTS]
         if materials:
@@ -311,9 +581,8 @@ def training_html(card: ArkCard, trained: list[Training], summary: str) -> str:
             skipped.append(FREE.format("、".join(names)))
         if skipped:
             notes.append("；".join(skipped))
-    rules = "".join(f'<p class="rule">{escape(rule)}</p>' for rule in notes)
-    return (
-        f'<!doctype html><html><head><meta charset="utf-8"><style>{ark_theme.css()}{CSS}</style></head><body class="ak">'
-        f"{_head(card, summary)}{_rarities(trained)}{sanity}<h3>{title}<b>{len(members)}</b><small>{legend}</small></h3>"
-        f'{_ship(members)}{_closest(members, filtered)}{rules}{foot(time.time(), SOURCE)}</body></html>'
+    body = (
+        f"{_rarities(trained)}{sanity}{lacks}<h3>{whose}<b>{len(members)}</b><small>{legend}</small></h3>"
+        f"{_ship(members)}{_closest(members, filtered, shop)}"
     )
+    return page_html(card, summary, body, notes, MATERIAL_CSS if shop else "")

@@ -309,9 +309,25 @@ def _mastery(lit: int) -> str:
     return f'<svg viewBox="3 4 23 25">{hexagons}</svg>'
 
 
-def _skill(icon: str, level: int | None, mastery_from: int) -> str:
-    shown = _mastery(level - mastery_from + 1) if level and level >= mastery_from else f"<b>{'?' if level is None else level}</b>"
-    return f'<div class="sk">{_img(icon)}{shown}</div>'
+def skill_mark(level: int | None, most: Limits, *, training: bool = True) -> str:
+    usual = most.mastery_from - 1
+    if level is None:
+        return "<b>?</b>"
+    if level >= most.mastery_from or training and level == usual:
+        return _mastery(level - usual)
+    return f"<b>{level}<i>/{usual}</i></b>" if training else f"<b>{level}</b>"
+
+
+def _skill(icon: str, level: int | None, most: Limits, training: bool) -> str:
+    shown = skill_mark(level, most, training=training)
+    done = " done" if training and level is not None and level >= most.skill else ""
+    return f'<div class="sk{done}">{_img(icon)}{shown}</div>'
+
+
+def skills(char: Operator, most: Limits, *, training: bool = False) -> str:
+    """练度卡和养成统计共用四个技能，养成统计调暗已练满的。"""
+    cells = "".join(_skill(icon, level, most, training) for icon, level in skill_levels(char))
+    return f'<div class="sks">{cells}</div>'
 
 
 def _piece(equip: Equip | None) -> str:
@@ -383,12 +399,12 @@ def _name(name: str, after: str = "") -> str:
 def _tile(char: Operator, most: Limits) -> str:
     data = char.charData
     worn = [getattr(char, slot) for slot in SLOTS]
-    skills = "".join(_skill(*skill, most.mastery_from) for skill in skill_levels(char))
     return (
         f'<div class="op" style="{_color(rarity_of(data.rarity.key))}">'
         f'<div class="card"><div class="pic">{_img(data.avatarRtUrl or data.avatarSqUrl)}</div><i class="strip"></i>'
         f"<p><b><i>LV</i>{char.level}</b>{_icons(data.property.value, data.profession.value)}</p></div>"
-        f'{_name(data.name, _potential(char.potentialLevel, most.potential))}{_held(char.weapon, most.potential)}<div class="sks">{skills}</div>{_gear(worn)}</div>'
+        f'{_name(data.name, _potential(char.potentialLevel, most.potential))}{_held(char.weapon, most.potential)}'
+        f'{skills(char, most)}{_gear(worn)}</div>'
     )
 
 

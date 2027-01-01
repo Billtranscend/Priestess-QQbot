@@ -17,8 +17,10 @@ from ..errors import LoginException, NotPlayed, RequestException, SklandUnreacha
 from ..schemas.account import CRED, BindingApp
 from ..schemas.ark_card import ArkCard
 from ..schemas.ark_gacha import GachaCate, GachaResponse
+from ..schemas.ark_training import ArkBackpack
 from ..schemas.ef_card import EndfieldCard
 from ..schemas.ef_gacha import EfCharGachaResponse, EfGachaContentResponse, EfWeaponGachaResponse
+from ..schemas.ef_training import Backpack
 from ..schemas.ef_weapons import Arsenal
 from ..schemas.garrison import GarrisonData, GarrisonResources
 from ..schemas.rogue import RogueData
@@ -43,8 +45,8 @@ def _data(response: httpx.Response, failed: str) -> dict[str, Any]:
     return data_of(_checked(response, failed), failed)
 
 
-async def _signed_get(cred: CRED, url: str) -> httpx.Response:
-    return await exits.Requests().get(url, headers=lambda: signed_headers(cred, url))
+async def _signed_get(cred: CRED, url: str, extra: dict[str, str] | None = None) -> httpx.Response:
+    return await exits.Requests().get(url, headers=lambda: signed_headers(cred, url) | (extra or {}))
 
 
 async def _garrison(cred: CRED, path: str, query: dict[str, str], failed: str) -> dict[str, Any]:
@@ -104,6 +106,13 @@ class SklandAPI:
 
     @staticmethod
     @retried()
+    async def ark_bag(cred: CRED, *, uid: str) -> ArkBackpack:
+        failed = "获取明日方舟背包失败"
+        response = await _signed_get(cred, f"{V1}/game/cultivate/player?{urlencode({'uid': uid})}")
+        return parsed(ArkBackpack, _data(response, failed), failed)
+
+    @staticmethod
+    @retried()
     async def get_rogue(cred: CRED, uid: str, topic_id: str) -> RogueData:
         failed = "获取肉鸽数据失败"
         url = f"{V1}/game/arknights/rogue?uid={uid}&targetUserId={cred.userId}&topicId={topic_id}"
@@ -117,6 +126,14 @@ class SklandAPI:
         failed = "获取终末地角色卡片失败"
         url = f"{ENDFIELD}/card/detail?roleId={role_id}&serverId={server_id}&userId={user_id}"
         return parsed(model, _data(await _signed_get(cred, url), failed).get("detail"), failed)
+
+    @staticmethod
+    @retried()
+    async def endfield_bag(cred: CRED, *, role_id: str, server_id: str) -> Backpack:
+        failed = "获取终末地背包失败"
+        url = f"{ENDFIELD}/calculate/user-game-data"
+        response = await _signed_get(cred, url, {"sk-game-role": f"3_{role_id}_{server_id}"})
+        return parsed(Backpack, _data(response, failed), failed)
 
     @staticmethod
     @retried()

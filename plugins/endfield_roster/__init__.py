@@ -21,18 +21,20 @@ from functools import partial
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from plugins import ef_theme
+from plugins import ef_theme, endfield_wiki
 from plugins.command_words import CODE_EXPIRED, MENTION_NOT_SEEN, glues, typed_mention
 from plugins.endfield_wiki import ZMD_NOT_READY
 from plugins.members import MemberId, member_id
-from plugins.open_box import COUNT, NO_OPERATORS, TRAINING, UNOWNED, Box, CardRequest, page_of
+from plugins.open_box import (
+    COUNT, NO_OPERATORS, TRAINING, UNOWNED, Box, CardRequest, inventory_login, page_of, read_bag,
+)
 from plugins.skland.api import SklandAPI
 from plugins.skland.db_handler import keep_tokens
 from plugins.skland.model import Character, SkUser
 from plugins.skland.replies import check_user_character, refused
 from plugins.skland.schemas.account import CRED
 from plugins.skland.schemas.ef_card import EndfieldCard
-from plugins.skland.schemas.ef_training import TrainingCard
+from plugins.skland.schemas.ef_training import Backpack, TrainingCard
 from plugins.skland.services.auth import CredentialState, refresh_credentials
 from priestess import Asked, AsyncSession, answer, command, finish, logger
 from priestess.qq.outbox import NotSent
@@ -42,6 +44,7 @@ from .query import OperatorQuery, filter_words, list_operators, read_query, skil
 from .training import rank
 
 ReadWeapons = Callable[[], Awaitable[set[str] | None]]  # 要列未拥有的武器时才去读
+ReadBag = Callable[[], Awaitable[Backpack | None]]
 
 BOX = Box(
     code="endfield_operators", command="/zmd开盒", filters=(),  # 有哪些照资料库，发的时候填（_with_filters）
@@ -119,13 +122,10 @@ async def load_card(
         await keep_tokens(session, "Endfield roster")
 
 
-async def _owned_weapons(session: AsyncSession, user: SkUser, character: Character) -> set[str] | None:
+async def _owned_weapons(session: AsyncSession, user: SkUser, role_id: str, server_id: str) -> set[str] | None:
     """账号里全部武器的编号；没读到是 None，干员照样列。"""
     try:
-        await session.refresh(user)  # 读完角色卡存过一次，要重新读出来
-        login = CredentialState(user.access_token, user.cred, user.cred_token)  # 角色卡刚用过，不会过期，续了也不用存
-        await session.rollback()  # 问森空岛的时候不占着数据库连接
-        return await _fetch_weapons(login, character.role_id, character.channel_master_id)
+        return await _fetch_weapons(await inventory_login(session, user), role_id, server_id)
     except Exception as e:
         logger.warning(f"Endfield roster: weapons not read ({type(e).__name__})")
         return None
@@ -188,7 +188,9 @@ async def _send(draw: Callable[[], str], own: bool) -> None:
         await finish(CARD_FAILED)
 
 
-async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bool, weapons: ReadWeapons) -> None:
+async def _send_page(
+    box: Box, card: EndfieldCard, request: CardRequest, own: bool, weapons: ReadWeapons, read_bag: ReadBag,
+) -> None:
     try:
         query = read_query(request.filters, card.chars)
     except ValueError as e:
@@ -208,10 +210,15 @@ async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bo
                 f"skill levels matched {sum(level is not None for level in levels)}/{len(levels)}")
 
     unowned = len(await _missing_operators(card, query)) if request.training else 0
+    trained, bag = rank(found) if request.training else [], None
+    if request.training and own:
+        costs = (endfield_wiki._index() or {}).get("training_costs") or {}
+        if costs.get("materials"):
+            bag = await read_bag()
 
     def draw() -> str:
         if request.training:
-            return training_page.training_html(card, rank(found), unowned, query.summary)
+            return training_page.training_html(card, trained, unowned, query.summary, bag)
         if request.home:
             return page.home_html(card, shown, total)
         count = COUNT.format(len(found))
@@ -219,7 +226,9 @@ async def _send_page(box: Box, card: EndfieldCard, request: CardRequest, own: bo
 
     await _send(draw, own)
     if found:
-        await _with_filters(box).offer(request, number, total, own)
+        near = [one for one in trained if not one.full or query.summary and one.apart]  # 刚开始练的图上不列，按钮照放
+        names = ([one.char.charData.name for one in some] for some in (near, trained))
+        await _with_filters(box).offer(request, number, total, own, *names)
 
 
 @command(
@@ -246,5 +255,10 @@ async def show_card(asked: Asked, owner: MemberId, session: AsyncSession) -> Non
             return
         user, character = selected
     request = replace(request, words=tuple(word for word in request.words if word.casefold() not in EVERYONE))
+    role = character.role_id, character.channel_master_id
     card = await load_card(session, user, character, own, TrainingCard if request.training else EndfieldCard)
-    await _send_page(box, card, request, own, partial(_owned_weapons, session, user, character))
+    fetch = partial(SklandAPI.endfield_bag, role_id=role[0], server_id=role[1])
+    await _send_page(
+        box, card, request, own, partial(_owned_weapons, session, user, *role),
+        partial(read_bag, session, user, "Endfield", fetch),
+    )

@@ -9,37 +9,36 @@ from datetime import datetime
 from loguru import logger
 
 from ..api import SklandLoginAPI
-from ..pace import BLOCK_SECONDS, ExitStopped, paced_by
+from ..pace import ExitStopped, paced_by
 from ..services.sign import BEIJING
 from . import accounts, workers
 from .accounts import AccountRead
 from .rounds import signing_now
-from .workers import NIGHT_PER_MINUTE, AccountQueue
+from .workers import AccountQueue
 
-WARM_UNTIL = (23, 59)  # 签到一开始就不再刷，剩下的在签到那一轮里刷
+WARM_AT = (23, 30)  # 依赖令牌在每小时 20 分统一失效的规律，不能提前到 23:20 之前。
+WARM_UNTIL = (23, 59)  # 为零点签到留出限速余量。
 WARM_WORKERS = 20  # 每个出口同时刷新的账号数，刷新慢时也跟得上限速
-WARM_SLACK = 1.5  # 按名义用时的一倍半再加一次拦截的时长提前开始：森空岛在零点前变慢、中途被拦一次也刷得完
 
 
-def _warm_plan(now: datetime, count: int) -> tuple[float, float]:
-    """返回开始前的等待秒数和距收手的秒数。无时区的时间按北京时间算。"""
+def warm_seconds(now: datetime) -> float:
+    """预热窗口内距收手的秒数。窗口外不刷，延迟到次日的任务也一样。"""
     now = now.replace(tzinfo=BEIJING) if now.tzinfo is None else now.astimezone(BEIJING)
+    if (now.hour, now.minute) < WARM_AT:
+        return 0.0
     until = now.replace(hour=WARM_UNTIL[0], minute=WARM_UNTIL[1], second=0, microsecond=0)
-    remaining = max(0.0, (until - now).total_seconds())
-    # token 实测能用 40 分钟出头。预刷新和签到按同样的顺序、同样的限速走，WARM_AT 刷的到签到时约 30 分钟；
-    # 账号少、用不满这段时间时晚一点再刷。
-    # 各出口同时刷新，count 取账号最多的那个出口的账号数。
-    lead = count * 60 / NIGHT_PER_MINUTE * WARM_SLACK + BLOCK_SECONDS
-    return max(0.0, remaining - lead), remaining
+    return max(0.0, (until - now).total_seconds())
 
 
-async def _warm_account(account: AccountRead) -> bool | None:
+async def _warm_account(account: AccountRead, remaining: float) -> bool | None:
     """只续期 token，返回是否保存成功。排队期间已解绑的账号返回 None，跳过不计。"""
     if account is None:
         return None
     if isinstance(account, type):
         return False
-    token = await SklandLoginAPI.refresh_token(account.cred)
+    # 限速和拦截后的重试也可能跨过截止时间。已经刷到的令牌仍要存完。
+    async with asyncio.timeout(remaining):
+        token = await SklandLoginAPI.refresh_token(account.cred)
     if not isinstance(token, str) or not token:
         return False
     if token == account.cred_token:
@@ -51,21 +50,23 @@ async def _warm_account(account: AccountRead) -> bool | None:
 
 async def warm_tokens() -> Counter[str]:
     """在签到前按签到顺序预刷新，来不及的留给签到轮。"""
+    from . import sign_under_way  # 包初始化时还在登记预热和补签。
+
     stats: Counter[str] = Counter(refreshed=0, failed=0, left=0)
     try:
         loop = asyncio.get_running_loop()
         started = loop.time()
+        deadline = started + warm_seconds(datetime.now(BEIJING))
         todo, _, _ = await accounts.accounts_to_sign()
+        if loop.time() >= deadline or sign_under_way():
+            stats["left"] = len(todo)
+            return stats
         live, _ = await workers.live_exits()
         if not signing_now.locked():  # 不能清掉正在跑的 /全体签到 的统计和降速
             for route in live:
                 route.pace.reset()
         queues = workers.exit_queues(todo, live)
         sizes = [len(queue.indices) for queue in queues.values()]
-        wait, remaining = _warm_plan(datetime.now(BEIJING), max(sizes))
-        deadline = loop.time() + remaining
-        if todo and wait and not signing_now.locked():
-            await asyncio.sleep(wait)
 
         async def consume(queue: AccountQueue) -> None:
             pace = paced_by.get()
@@ -75,8 +76,8 @@ async def warm_tokens() -> Counter[str]:
                     continue  # 读完再检查截止时间和签到锁。
                 account_id = todo[queue.indices.popleft()]
                 try:
-                    saved = await _warm_account(queue.ready.pop(account_id))
-                except ExitStopped:
+                    saved = await _warm_account(queue.ready.pop(account_id), deadline - loop.time())
+                except (ExitStopped, TimeoutError):
                     stats["left"] += 1
                     break
                 except Exception:

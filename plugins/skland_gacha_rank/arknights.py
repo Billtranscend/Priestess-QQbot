@@ -21,7 +21,7 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import dataclass, replace
+from dataclasses import astuple, dataclass, replace
 
 from plugins import ark_theme
 from plugins.ark_tables import LIMITED as LIMITED_GROUP, gacha_table_data
@@ -93,12 +93,24 @@ def counted() -> dict[str, tuple[str, ...]]:
 
 
 def pools_key() -> str:
-    """计入的卡池和它们的 UP 的指纹；卡池表还没加载时为空。"""
+    """计入的卡池、UP、六星概率和保底的指纹；卡池表还没加载时为空。"""
     pools = counted()
     if not pools:
         return ""
-    said = sorted((pool_id, sorted(ups)) for pool_id, ups in pools.items())
-    return hashlib.sha256(json.dumps(said).encode()).hexdigest()[:16]
+    rules = gacha_table_data.rules
+    said = {}
+    for pool in rules.pools:
+        pool_id = pool.gachaPoolId
+        if pool_id in pools:
+            rule = rules.get(pool_id, pool.gachaRuleType)
+            said[pool_id] = sorted(pools[pool_id]), rule.shared, astuple(rule.odds)
+    # 概率表与保底说明不一致时，解析出的规则会退回默认值，仍要认出概率表的变化。
+    rates = {}
+    for detail in rules.details:
+        pool_id = detail.gachaPoolId
+        if pool_id in pools and (available := detail.gachaPoolDetail.detailInfo.availCharInfo):
+            rates[pool_id] = [row.totalPercent for row in available.perAvailList if row.rarityRank == ARK_SIX]
+    return hashlib.sha256(json.dumps((said, rates), sort_keys=True).encode()).hexdigest()[:16]
 
 
 def recent_pools() -> Recent:

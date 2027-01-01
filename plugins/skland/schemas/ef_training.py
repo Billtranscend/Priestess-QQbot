@@ -5,19 +5,27 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import AliasChoices, AliasPath, BaseModel, Field, NonNegativeInt
 
-from .ef_card import EndfieldCard, Equip, EquipData, Label, Operator, OperatorData, Skill, Weapon
+from .ef_card import EndfieldCard, Equip, EquipData, Label, Operator, OperatorData, Skill, Weapon, WeaponData
 
 
-class NamedSkill(Skill):
-    type: Label = Label()  # 普通攻击、战技、连携技、终结技
+class Backpack(BaseModel):
+    """背包里物品编号的 MD5 对应的数量。没有这个字段时不能当成空背包。"""
+
+    itemCount: dict[str, NonNegativeInt] = Field(
+        validation_alias=AliasChoices("itemCount", AliasPath("userGameData", "itemCount")),
+    )
 
 
 class Node(BaseModel):
     """干员的一个天赋。"""
 
     id: str = ""
+
+
+class NamedSkill(Skill):
+    type: Label = Label()
 
 
 class TalentedData(OperatorData):
@@ -64,7 +72,12 @@ class Gem(BaseModel):
     terms: list[Term] = []
 
 
+class TrainingWeaponData(WeaponData):
+    id: str = ""  # 同名的武器要按编号查突破材料
+
+
 class EtchedWeapon(Weapon):
+    weaponData: TrainingWeaponData = TrainingWeaponData()
     breakthroughLevel: int = 0
     skills: list[WeaponSkill] = []
     gem: Gem | None = None

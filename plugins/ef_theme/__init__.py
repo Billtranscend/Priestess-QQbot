@@ -103,10 +103,15 @@ WEBP_MAX_SIDE = 16383  # 格式上限
 
 
 def to_webp(data: bytes, quality: int = 55) -> bytes:
-    """把渲染出的 PNG 重新编码为 WebP：同样清晰度下大小约为 JPEG 的 40%。
+    """把截出来的图变成要发的 WebP：同样清晰度下大小约为 JPEG 的 40%。
 
-    超出格式上限的长页面会缩小到能放下。
+    浏览器已经压成 WebP 的，只去掉它附带的 sRGB 说明，剩下的和在这里压的一个字节不差。
+    PNG 在这里压，超出格式上限的长页面会缩小到能放下。
     """
+    if data.startswith(b"RIFF"):
+        picture = data[data.index(b"VP8 "):]
+        return b"RIFF" + (len(picture) + 4).to_bytes(4, "little") + b"WEBP" + picture
+
     from io import BytesIO
 
     from PIL import Image
@@ -123,27 +128,30 @@ def to_webp(data: bytes, quality: int = 55) -> bytes:
 
 async def screenshot(
     html: str, width: int, *, height: int = 800, scale: float = PAGE_SCALE, template_path: str | None = None,
-    timeout: float = SHOT_TIMEOUT,
+    timeout: float = SHOT_TIMEOUT, quality: int | None = None,
 ) -> bytes:
-    """等字体和图片就绪后整页截图（PNG），省去 networkidle 的半秒空等。
+    """等字体和图片就绪后整页截图，省去 networkidle 的半秒空等。写了 quality 时，截出来的图要再交给 to_webp。
 
     timeout 是毫秒，等字体和图片、截图各自的上限。页面本身 30 秒没加载完（外站图片一直不来）也算超时；
     页面超时抛 Playwright 的 TimeoutError，等字体和图片超时抛内置的 TimeoutError。
     """
-    image, _ = await _screenshot(html, width, height, scale, template_path, timeout)
+    image, _ = await _screenshot(html, width, height, scale, template_path, quality, timeout)
     return image
 
 
 async def _screenshot(
-    html: str, width: int, height: int, scale: float, template_path: str | None, timeout: float = SHOT_TIMEOUT,
+    html: str, width: int, height: int, scale: float, template_path: str | None, quality: int | None,
+    timeout: float = SHOT_TIMEOUT,
 ) -> tuple[bytes, bool]:
     """截图时一并带回图片是否加载成功，缺图时仍发送本次截图。"""
     from plugins import browser  # 用到时再取：没有机器人的脚本也导入这个模块
 
-    # 自带的页脚脚本只操作本次文档，不算。
-    scripted = re.search(r"<script\b|\son\w+\s*=", html.replace(_TAIL_SWITCH, ""), re.I) is not None
+    # 自带的这两段只操作本次文档，不算。
+    plain = html.replace(_TAIL_SWITCH, "").replace(HIDE_BROKEN, "")
+    scripted = re.search(r"<script\b|\son\w+\s*=", plain, re.I) is not None
     viewport = {"width": width, "height": height}
-    return await browser.draw(html, viewport, scale, template_path or Path.cwd().as_uri(), timeout, scripted=scripted)
+    return await browser.draw(
+        html, viewport, scale, template_path or Path.cwd().as_uri(), timeout, scripted=scripted, quality=quality)
 
 
 _CACHE_BYTES = 200 * 1024 * 1024
@@ -186,7 +194,7 @@ async def render_page(
             logger.info("EF theme WebP cache hit")
             return entry[1]
 
-    image, complete = await _screenshot(html, width, height, scale, template_path)
+    image, complete = await _screenshot(html, width, height, scale, template_path, quality)
     webp = await asyncio.to_thread(to_webp, image, quality)
     if cache and complete:
         _remember(key, webp)
@@ -205,6 +213,7 @@ def head(kicker: str, title: str, subtitle: str = "", code: str = "") -> str:
     return f'<div class="ef-head">{code_html}<div class="k">{kicker}</div><h1>{title}</h1>{sub}</div>'
 
 
+HIDE_BROKEN = ''' onerror="this.style.visibility='hidden'"'''  # 接在 <img 的属性后面：取不到的图不画，位置留着
 TAIL_RATIO = 1.75  # 页面高度超过宽度的这么多倍时，在 QQ 看图器里会占满手机屏幕
 _TAIL_SWITCH = (
     "<script>(function(){var t=document.querySelector('.ef-tail');"

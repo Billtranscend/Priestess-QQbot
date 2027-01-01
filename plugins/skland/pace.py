@@ -1,4 +1,4 @@
-"""签到和预刷新的限速：按出口排队，被防火墙拦住时停顿、降速，一直被拦就停用这个出口。"""
+"""签到和预刷新的限速：按出口排队，被拦时停顿、降速，连续被拦或额外出口持续无响应时停用。"""
 
 from __future__ import annotations
 
@@ -7,13 +7,16 @@ import json
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
+from loguru import logger
 
 BLOCK_SECONDS = 190  # 拦截持续 180 秒
 SLOWEST = 4  # 每次被拦把间隔乘 1.5，最多放宽到原来的这么多倍
 STUCK_BLOCKS = 3  # 连着被拦这么多次、中间没有一个请求得到答复，这个出口这一轮就不再发请求
+NETWORK_ERRORS = 20  # 额外出口连着这么多次没有答复，中间哪怕有一次都不算；
+OTHERS_ANSWER = 10  # 而且这么多秒以后别的出口还有答复，才是它自己断了。森空岛一时不答的话，每个出口都会连着错
 
 
 class ExitStopped(Exception):
@@ -23,7 +26,10 @@ class ExitStopped(Exception):
 class Pace:
     """签到轮和预刷新要共用每分钟的请求限额，光靠同时处理几个账号管不住请求速度。"""
 
-    def __init__(self, **per_minute: int) -> None:
+    heard_at: ClassVar[float] = float("-inf")  # 不管哪个出口，最近一次有答复的时刻
+
+    def __init__(self, *, extra: bool = False, **per_minute: int) -> None:
+        self._extra = extra
         self._interval = {lane: 60 / rate for lane, rate in per_minute.items()}
         self._next = dict.fromkeys(per_minute, 0.0)
         self._ready = dict.fromkeys(per_minute, 0.0)
@@ -41,28 +47,43 @@ class Pace:
         self.counts.clear()
         self.blocks = 0
         self._streak = 0
+        self._unanswered = 0
+        self._silent_since = 0.0
         self._stopped = asyncio.Event()
+
+    def network_error(self) -> None:
+        """只有额外出口能因断线停用，默认出口要留给第二遍。"""
+        if self._extra and not self.stuck:
+            if not self._unanswered:
+                self._silent_since = asyncio.get_running_loop().time()
+            self._unanswered += 1
+            if self._unanswered >= NETWORK_ERRORS and Pace.heard_at > self._silent_since + OTHERS_ANSWER:
+                self._stopped.set()
+                logger.warning(f"Skland extra exit stopped after {self._unanswered} consecutive network errors")
 
     def refused(self) -> None:
         """同一次拦截可能有好几个在途的请求陆续被拒，只算一次。"""
-        now = asyncio.get_running_loop().time()
+        self._unanswered = 0  # 拦截页也说明出口还有答复。
+        now = Pace.heard_at = asyncio.get_running_loop().time()
         if now < self._until:
             return
         self.blocks += 1
         self._streak += 1
         self._until = now + BLOCK_SECONDS
         self._factor = min(SLOWEST, self._factor * 1.5)
-        if self.stuck:
+        if self._streak >= STUCK_BLOCKS:
             self._stopped.set()
 
-    def answered(self) -> None:
-        if not self.stuck:
+    def answered(self, *, api: bool = True) -> None:
+        self._unanswered = 0
+        Pace.heard_at = asyncio.get_running_loop().time()
+        if api:  # 终末地签到能通，不代表 /api/v1 的拦截已解除。
             self._streak = 0
 
     @property
     def stuck(self) -> bool:
-        """每次只放过去几个请求就又停三分钟，剩下的账号要排上几个小时。"""
-        return self._streak >= STUCK_BLOCKS
+        """这一轮停用后，迟到的答复不能重新打开出口。"""
+        return self._stopped.is_set()
 
     async def wait(self, seconds: float) -> None:
         """停用出口时同时唤醒正在排队和等待网络重试的任务。"""
@@ -122,16 +143,22 @@ async def before_attempt(attempt: int) -> None:
 async def in_lanes[T](send: Callable[..., Awaitable[T]], lanes: tuple[str, ...], *args: Any, **kwargs: Any) -> T:
     """只在签到和预刷新的 worker 里限速，每次网络重试都要重新排队。"""
     pace = paced_by.get()
-    if pace is None or not lanes:
+    if pace is None:
         return await send(*args, **kwargs)
-    await pace.take(*lanes)
+    if lanes:
+        await pace.take(*lanes)
+    elif pace.stuck:
+        raise ExitStopped
     try:
         result = await send(*args, **kwargs)
-    except Exception as e:
-        if gateway_page(e):
-            pace.refused()
-        elif not isinstance(e, httpx.HTTPError):  # 重复签到、登录过期也是平台的答复
-            pace.answered()
+    except httpx.TransportError:
+        pace.network_error()
         raise
-    pace.answered()
+    except Exception as e:
+        if lanes and gateway_page(e):
+            pace.refused()
+        else:  # 重复签到、登录过期和有响应的 HTTP 错误也算答复。
+            pace.answered(api=bool(lanes))
+        raise
+    pace.answered(api=bool(lanes))
     return result

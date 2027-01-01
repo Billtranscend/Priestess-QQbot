@@ -19,7 +19,7 @@ from .schemas import CharMeta, DropMatrix, Module, Operator, Skill
 
 BASE = "https://torappu.prts.wiki/"
 EXCEL = BASE + "gamedata/latest/excel/"
-SCHEMA = 6
+SCHEMA = 7
 STATS = {
     "maxHp": "生命上限", "atk": "攻击", "def": "防御", "magicResistance": "法术抗性",
     "respawnTime": "再部署时间", "cost": "部署费用", "blockCnt": "阻挡数", "baseAttackTime": "攻击间隔",

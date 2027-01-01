@@ -98,7 +98,7 @@ class Training:
         return len(self.limits.caps.get(self.stars, ())) > self.limits.elite
 
 
-def _train(card: OperatorCard, caps: Limits) -> Training:
+def _train(card: OperatorCard, caps: Limits, *, count_form: bool = False) -> Training:
     character, stars = card.character, card.entry.rarity + 1
     levels, phase = caps.caps.get(stars, caps.caps[caps.top]), character.evolvePhase
     # 新阶段比资料库先开放时仍能显示其余项目，不能按接口数字分配不限长的列表。
@@ -112,6 +112,7 @@ def _train(card: OperatorCard, caps: Limits) -> Training:
     finished = sum(done >= cap for done, cap in best)
     raised = [module.level for module in card.modules if not module.special]
     listed = [m.id for m in card.entry.modules if not m.special and m.type_icon.casefold() != BADGE]
+    special = [m.id for m in card.entry.modules if m.special and m.type_icon.casefold() != BADGE]
     modules = max(len(raised), len(listed))
     module = max(raised, default=0)
     limited = "" if len(raised) == len(card.modules) else LIMITED
@@ -132,14 +133,24 @@ def _train(card: OperatorCard, caps: Limits) -> Training:
         trust=min(character.favorPercent / caps.trust, 1.0),
         mastered=sum(done >= cap for done, cap in masteries), masterable=len(masteries),
         raised=sum(n >= caps.module for n in raised), modules=modules, missing=tuple(filter(None, missing)),
-        worth=worth(character, stars, listed, MASTERED_SKILLS, caps.costs) if caps.costs else None,
+        worth=worth(character, stars, listed, MASTERED_SKILLS, caps.costs, count_form=count_form, special=special)
+        if caps.costs else None,
     )
 
 
 def rank(cards: Iterable[OperatorCard]) -> list[Training]:
     """成员拥有的干员，六星在前，练得好的在前。"""
     caps = limits()
-    trained = (_train(card, caps) for card in cards if card.character)
+    held = [card for card in cards if card.character]
+    counted = {card.character.charId for card in held}
+    operators = caps.costs.get("materials", {}).get("operators", {})
+    trained = []
+    for card in held:
+        # 筛选后可能只剩一个或几个升变形态，共用项目仍然要计一次。
+        base = operators.get(card.character.charId, {}).get("base")
+        trained.append(_train(card, caps, count_form=bool(base and base not in counted)))
+        if base:
+            counted.add(base)
     return sorted(trained, key=lambda one: (one.stars == caps.top, one.total, one.mastered, one.trust), reverse=True)
 
 

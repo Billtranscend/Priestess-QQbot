@@ -35,7 +35,7 @@ async def live_exits() -> tuple[list[Exit], int]:
             live.append(Exit(None, _pace))
             continue
         if address not in _extra_paces:
-            _extra_paces[address] = Pace(api=NIGHT_PER_MINUTE, refresh=NIGHT_PER_MINUTE)
+            _extra_paces[address] = Pace(extra=True, api=NIGHT_PER_MINUTE, refresh=NIGHT_PER_MINUTE)
         live.append(Exit(address, _extra_paces[address]))
     for route in live:
         route.pace.run_at(exits.per_minute())

@@ -168,6 +168,20 @@ class Queue:
             row = db.execute("SELECT status, updated FROM results WHERE user_id=?", (user_id,)).fetchone()
         return row[1] if row and row[0] in ("success", "partial") else None
 
+    def full_check_span(self, user_id: int, today: date) -> int:
+        """距上次完整核对成功的天数；普通同步和部分成功都不能缩短这个范围。"""
+        key = f"ef_checked:{user_id}"
+        with self.connection() as db:
+            row = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+            if row:
+                return max(FULL_CHECK_DAYS, today.toordinal() - int(row[0]))
+        return today.toordinal()  # 没有核对成功过：读到底
+
+    def finish_full_check(self, user_id: int, today: date) -> None:
+        """只有所有角色都核对并存好后才能推进日期。"""
+        with self.connection() as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (f"ef_checked:{user_id}", today.toordinal()))
+
     def login_lost(self, user_id: int) -> bool:
         """最后一次同步因登录已过期失败，之后也没有重新扫码（重新扫码会排一次绑定后的同步）：记录停在那之前。"""
         with self.connection() as db:

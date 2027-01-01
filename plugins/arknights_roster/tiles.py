@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 from loguru import logger
 
-from plugins import ark_images, ark_theme
+from plugins import ark_images, ark_theme, ef_theme
 from plugins.ark_tables import PROFESSION_NAMES, OperatorCatalogEntry, module_type
 from plugins.skland.config import CACHE_DIR
 from plugins.skland.schemas.ark_card import Character
@@ -148,7 +148,7 @@ def _skill_icon(skill_id: str, char_id: str) -> str:
 
 
 def _img(url: str, cls: str = "") -> str:
-    fallback = ' onerror="this.remove()"' if url.startswith(ASSETS) else ""
+    fallback = ef_theme.HIDE_BROKEN if url.startswith(ASSETS) else ""
     return f'<img class="{cls}" src="{escape(url)}"{fallback}>' if url else f'<div class="{cls} ph"></div>'
 
 

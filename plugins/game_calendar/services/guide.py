@@ -19,7 +19,6 @@ ESCAPE = re.compile(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)", re.S)
 LETTERS = {"n": "\n", "t": "\t", "r": "\r"}
 FORMATS = ("%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M")
 PICTURE = re.compile(r'"([\w.]+\.thumbnail)":(?:\w+\.p\+"([^"]+)"|([\w$]+)(?=[,}]))')
-EARLY = datetime.min.replace(tzinfo=CN)  # 一更新就开的，排在有日子的前面
 UNTIL_UPDATE, FOREVER = "beforeUpdate", "alwaysAvailable"
 
 

@@ -1,6 +1,6 @@
 """用 Jinja 模板画的图：角色列表（这里），终末地抽卡记录（plugins/skland_ef_theme）。
 
-截成 PNG 再编码一次成 WebP：上传到 QQ 可能很慢，图越小成员等得越短；同样清晰度下，体积远不到 JPEG 的一半。
+发的是 WebP：上传到 QQ 可能很慢，图越小成员等得越短；同样清晰度下，体积远不到 JPEG 的一半。
 
 外站图片慢的时候页面会超时：再画一次，还不行就先告诉成员（每条指令只说一次），再抛 PageTimeout。
 """
@@ -61,7 +61,7 @@ async def template_to_pic(
     for attempt in range(1, TRIES + 1):
         try:
             image = await ef_theme.screenshot(
-                html, width, height=1, scale=scale, template_path=folder.as_uri(), timeout=TIMEOUT)
+                html, width, height=1, scale=scale, template_path=folder.as_uri(), timeout=TIMEOUT, quality=QUALITY)
             break
         except (PageTimeout, TimeoutError) as e:
             if attempt < TRIES:

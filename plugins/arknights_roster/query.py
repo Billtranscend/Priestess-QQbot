@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from plugins.ark_tables import OperatorCatalog, OperatorCatalogEntry
@@ -105,6 +105,13 @@ class OperatorQuery:
     name: str = ""
     nicknamed: frozenset[str] = frozenset()  # name 是外号时，说的是这几位
 
+    def for_training(self, catalog: OperatorCatalog) -> OperatorQuery:
+        """写全名时只查本人，哪怕成员只拥有名字里带着他的另一位。"""
+        if not self.name or self.nicknamed or self.ownership is OperatorOwnership.UNOWNED:
+            return self
+        exact = frozenset(name for name in catalog.names if name.casefold() == self.name.casefold())
+        return replace(self, nicknamed=exact) if exact else self
+
     def matches(self, entry: OperatorCatalogEntry, character: Character | None) -> bool:
         if self.ownership is (OperatorOwnership.OWNED if character is None else OperatorOwnership.UNOWNED):
             return False
@@ -115,7 +122,7 @@ class OperatorQuery:
             if not full and character.potentialRank + 1 not in self.potentials:
                 return False
         if self.nicknamed:
-            if entry.name not in self.nicknamed:
+            if self.nicknamed.isdisjoint({entry.name, f"{entry.name}({entry.profession})"}):  # 资料库里的升变形态带着职业
                 return False
         elif self.name and not _named(entry, self.name.casefold()):
             return False
@@ -186,8 +193,8 @@ def _nicknamed(word: str) -> frozenset[str]:
 class _Reader:
     """一个词一个词地读。读不懂、前后矛盾时抛 ValueError，文字直接回给成员。"""
 
-    def __init__(self, catalog: OperatorCatalog) -> None:
-        self.catalog = catalog
+    def __init__(self, catalog: OperatorCatalog, training: bool) -> None:
+        self.catalog, self.training = catalog, training
         self.words = _catalog_words(catalog)
         self.chosen: dict[str, set[str]] = {condition: set() for condition in self.words}
         self.levels: dict[str, set[int] | None] = {RARITY: set(), POTENTIAL: set()}  # None：写过“全部”，不再限制
@@ -267,6 +274,8 @@ class _Reader:
         return True
 
     def _condition(self, word: str) -> bool:
+        if self.training and any(word == name.casefold() for name in self.catalog.names):
+            return False  # 杜林是干员，也是种族：养成里写的是干员
         for condition, words in self.words.items():
             if value := words.get(word):
                 self.chosen[condition].add(value)
@@ -291,10 +300,11 @@ class _Reader:
         )
 
 
-def read_query(catalog: OperatorCatalog, words: tuple[str, ...]) -> OperatorQuery:
-    """把筛选词读成查询。读不懂、前后矛盾时抛 ValueError，文字直接回给成员。"""
-    reader = _Reader(catalog)
+def read_query(catalog: OperatorCatalog, words: tuple[str, ...], training: bool = False) -> OperatorQuery:
+    """把筛选词读成查询，training 是给养成统计用的。读不懂、前后矛盾时抛 ValueError，文字直接回给成员。"""
+    reader = _Reader(catalog, training)
     for token in SEPARATORS.split(" ".join(words)):
         if token:
             reader.read(token)
-    return reader.query()
+    query = reader.query()
+    return query.for_training(catalog) if training else query

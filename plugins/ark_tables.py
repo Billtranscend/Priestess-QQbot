@@ -39,6 +39,9 @@ PARTS = {  # 图鉴要用的这几部分都得是字典，不是就说明表换�
     "uniequip_table.json": ("charEquip", "equipDict"),
     "handbook_info_table.json": ("handbookDict",),
 }
+GOLD, EXP = "4001", "exp"  # 龙门币；经验不是物品，编号是自己起的
+CATALYST, MODULE_BLOCK = "32001", "mod_unlock_token"  # 芯片助剂，模组数据块
+BLUE = 3  # 材料的稀有度：1 白 2 绿 3 蓝 4 紫 5 金
 PROFESSION_NAMES = {"PIONEER": "先锋", "WARRIOR": "近卫", "TANK": "重装", "SNIPER": "狙击",
                     "CASTER": "术师", "MEDIC": "医疗", "SUPPORT": "辅助", "SPECIAL": "特种"}
 POSITION_NAMES = {"MELEE": "近战位", "RANGED": "远程位"}

@@ -10,18 +10,19 @@ from __future__ import annotations
 
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from itertools import accumulate
 from statistics import median, mode
 from typing import Any
 
 from pydantic import TypeAdapter
 
+from plugins.ark_tables import BLUE, CATALYST, EXP, GOLD, MODULE_BLOCK
+
 from .schemas import DropMatrix, DropStage
 
-GOLD, EXP = "4001", "exp"
-CATALYST, MODULE_BLOCK = "32001", "mod_unlock_token"  # 芯片助剂，模组数据块
 # 表里只有掉落物，没有数量。出现更高档时继续用已核对的关卡，避免把旧的产量套在新关上。
 DEFAULT_EXP = "wk_kc_6", 10_000
 DEFAULT_BOOKS = "wk_fly_5", {"3301": 1.5, "3302": 1.5, "3303": 2.0}
@@ -38,7 +39,7 @@ MIN_SAMPLES = 300
 MAX_CHANGE = 0.20
 # 全新安装且没有掉率时的估价尺度。只用一项估值（权重 30 的材料约需 30 理智），有实测后改用中位数。
 DEFAULT_SCALE = 900.0
-BLUE, PURPLE = 3, 4  # 材料表的稀有度：1 白 2 绿 3 蓝 4 紫 5 金
+PURPLE = BLUE + 1
 PASSES = 12  # 绿的和白的互为副产物，来回算这么多遍就不再变
 
 Load = Callable[[str], Any]
@@ -79,6 +80,14 @@ def resources(table: dict) -> dict:
     return result
 
 
+def _items(table: dict) -> dict:
+    items = {key: _only(row, "name", "rarity") | {"icon": row.get("iconId") or key}
+             for key, row in table["items"].items()}
+    for key, row in table.get("expItems", {}).items():
+        items.setdefault(key, {})["gain"] = row["gainExp"]
+    return items
+
+
 PARTS: dict[str, Callable[[dict], dict]] = {  # 每张表里折算要用的几项：整表用完就扔，只有这些留到最后
     "character_table": lambda table: {
         key: _only(row, "name", "rarity", "phases", "skills", "allSkillLvlup", "isNotObtainable", "spTargetId")
@@ -89,7 +98,7 @@ PARTS: dict[str, Callable[[dict], dict]] = {  # 每张表里折算要用的几�
     "gamedata_const": lambda table: _only(table, "maxLevel", "characterExpMap", "characterUpgradeCostMap",
                                            "evolveGoldCost", "completeGainBonus"),
     "stage_table": resources,
-    "item_table": lambda table: {key: _only(row, "name", "rarity") for key, row in table["items"].items()},
+    "item_table": _items,
 }
 
 
@@ -286,78 +295,134 @@ def _prices(building: dict, stages: dict, bonus: float, items: dict) -> Prices:
 
 # ── 每一步要多少 ───────────────────────────────────────────────
 
-def _cost(prices: Prices, items: Iterable[dict] | None) -> float:
-    return sum(item["count"] * prices.get(item["id"], 0.0) for item in items or ())
-
-
-def _total(steps: Iterable[float]) -> list[float]:
-    """第 n 个是走完前 n 步一共多少。"""
-    return [round(value, 1) for value in accumulate(steps, initial=0.0)]
-
-
 def _stars(row: dict) -> int:
     rarity = row["rarity"]
     return rarity + 1 if isinstance(rarity, int) else int(rarity.rsplit("_", 1)[-1])
 
 
-def _operator(row: dict, promotion_gold: list[int], prices: Prices, base: str) -> dict[str, Any]:
-    """一位干员的精英化、技能 1-7 级和每个技能的专精。升变的形态写着本人是谁，和本人共用的前两样空着，只有专精是自己的。"""
-    extra = []
+def _counts(items: Iterable[dict] | None, gold: int = 0) -> dict[str, int]:
+    counts = Counter({GOLD: gold}) if gold else Counter()
+    for row in items or ():
+        counts[row["id"]] += row["count"]
+    return dict(+counts)
 
-    def steps(key: str, rows: list[dict], field: str) -> list[float]:
-        values = []
-        for n, step in enumerate(rows, 1):
-            items = step[field] or []
-            extra.extend([key, n, item["id"], item["count"]] for item in items if item["id"] not in prices)
-            values.append(_cost(prices, items) + (promotion_gold[n - 1] * prices[GOLD] if key == "elite" else 0))
-        return _total(values)
 
-    result = {
+@dataclass(slots=True)
+class Steps:
+    """同一份用量只存一次，累计价钱也从这份用量算。"""
+
+    prices: Prices
+    steps: list[dict[str, int]] = field(default_factory=list)
+    numbers: dict[tuple[tuple[str, int], ...], int] = field(default_factory=dict)
+    values: list[float] = field(default_factory=list)
+
+    def add(self, counts: dict[str, int]) -> int:
+        key = tuple(sorted(counts.items()))
+        if key not in self.numbers:
+            self.numbers[key] = len(self.steps)
+            self.steps.append(counts)
+            self.values.append(sum(n * self.prices.get(item, 0) for item, n in counts.items()))
+        return self.numbers[key]
+
+    def curve(self, line: list[int]) -> list[float]:
+        # 累计理智保留一位小数，背包和分步明细用未舍入的单价。
+        return [round(v, 1) for v in accumulate(map(self.values.__getitem__, line), initial=0.0)]
+
+
+def _operator(row: dict, gold: list[int], steps: Steps, base: str) -> dict:
+    """升变形态单独练专精，精英化和技能等级按本人的编号查。"""
+    return {
         "base": base,
-        "elite": [] if base else steps("elite", row["phases"][1:], "evolveCost"),
-        "skill": [] if base else steps("skill", row["allSkillLvlup"], "lvlUpCost"),
-        "mastery": {skill["skillId"]: steps(skill["skillId"], skill["levelUpCostCond"], "levelUpCost")
-                    for skill in row["skills"] if skill["levelUpCostCond"]},
+        "elite": [] if base else [steps.add(_counts(p["evolveCost"], gold[n]))
+                                   for n, p in enumerate(row["phases"][1:])],
+        "skill": [] if base else [steps.add(_counts(s["lvlUpCost"])) for s in row["allSkillLvlup"]],
+        "mastery": {
+            skill["skillId"]: [steps.add(_counts(s["levelUpCost"])) for s in skill["levelUpCostCond"]]
+            for skill in row["skills"] if skill["levelUpCostCond"]
+        },
     }
+
+
+def _curves(op: dict, steps: Steps) -> dict:
+    result = {
+        "base": op["base"],
+        "elite": [] if op["base"] else steps.curve(op["elite"]),
+        "skill": [] if op["base"] else steps.curve(op["skill"]),
+        "mastery": {key: steps.curve(line) for key, line in op["mastery"].items()},
+    }
+    tracks = {"elite": op["elite"], "skill": op["skill"], **op["mastery"]}
+    extra = [[key, n, item, count] for key, line in tracks.items() for n, step in enumerate(line, 1)
+             for item, count in steps.steps[step].items() if item not in steps.prices]
     if extra:
         result["extra"] = extra
     return result
 
 
-def _module(prices: Prices, cost: dict[str, list[dict]], extras: list[str]) -> dict[str, Any]:
-    """每一级的累计理智和当级没法折算的材料数量。"""
-    steps = [cost[level] for level in sorted(cost, key=int)]
-    return {"cost": _total(_cost(prices, step) for step in steps),
-            "supplements": [[sum(item["count"] for item in step if item["id"] == key) for key in extras]
-                            for step in steps]}
+def _recipes(building: dict) -> dict:
+    """只留下养成用的加工站公式和制造站的双芯片，不把概率副产物算进背包。"""
+    recipes = {}
+    for row in building["workshopFormulas"].values():
+        if row["formulaType"] in ("F_EVOLVE", "F_SKILL", "F_ASC"):
+            recipes[row["itemId"]] = {
+                "parts": _counts(row["costs"]), "gold": row["goldCost"], "makes": row["count"],
+                "kind": row["formulaType"],
+            }
+    for row in building["manufactFormulas"].values():
+        parts = _counts(row["costs"])
+        if CATALYST in parts:
+            recipes[row["itemId"]] = {"parts": parts, "gold": 0, "makes": row["count"], "kind": "CHIP"}
+    return recipes
+
+
+def _materials(steps: Steps, items: dict, building: dict) -> dict:
+    """保留公式用到的低级材料，哪怕没有干员直接要。新材料没价钱也要列出来。"""
+    gains = {key: row["gain"] for key, row in items.items() if row.get("gain")}
+    recipes = _recipes(building)
+    used = {key for step in steps.steps for key in step} | set(gains) | set(recipes)
+    used.update(key for r in recipes.values() for key in r["parts"])
+    listed = {}
+    for key in sorted(used):
+        row = items.get(key, {})
+        listed[key] = {
+            "name": row.get("name") or key, "icon": row.get("icon") or key,
+            "tier": _stars(row) if "rarity" in row else 0,
+            "price": steps.prices.get(key, gains.get(key, 0) * steps.prices[EXP]),
+        }
+    return {"steps": steps.steps, "items": listed, "recipes": recipes, "gains": gains}
 
 
 def build_costs(load: Load) -> dict[str, Any]:
-    """各样练到哪里一共折合多少理智。load 给的是 PARTS 留下的几项。
+    """各样练到哪里一共折合多少理智，和每一步的材料。
 
-    level 每个精英阶段一条，第 n 个是从这个阶段的 1 级练到第 n+1 级；别的第 n 个是走完前 n 步，模组从还没解锁数起。
-    靠集成战略里的任务练的干员不用材料，只收名字。
+    level 每个精英阶段一条，从 1 级数起。materials 里各条线的数字是 steps 下标，技能从 1 级数起，
+    精英化、专精、模组从 0 数起。靠集成战略里的任务练的干员不用材料，只收名字。
     """
     const, patch, items = load("gamedata_const"), load("char_patch_table"), load("item_table")
-    prices = _prices(load("building_data"), load("stage_table"), const["completeGainBonus"], items)
+    building = load("building_data")
+    steps = Steps(_prices(building, load("stage_table"), const["completeGainBonus"], items))
+    levels = [[steps.add({EXP: exp, GOLD: gold}) for exp, gold in zip(*line) if exp > 0]
+              for line in zip(const["characterExpMap"], const["characterUpgradeCostMap"])]
     forms = {form: info["default"] for info in patch["infos"].values()
              for form in info["tmplIds"] if form != info["default"]}
     rows = {key: row for key, row in load("character_table").items()
             if key.startswith("char_") and not row["isNotObtainable"]}
     operators = {
-        key: _operator(row, const["evolveGoldCost"][_stars(row) - 1], prices, forms.get(key, ""))
+        key: _operator(row, const["evolveGoldCost"][_stars(row) - 1], steps, forms.get(key, ""))
         for key, row in (rows | patch["patchChars"]).items() if not row.get("spTargetId")
     }
-    modules = {key: cost for key, cost in load("uniequip_table").items() if cost}
-    unpriced = {v["id"] for cost in modules.values() for step in cost.values() for v in step if v["id"] not in prices}
-    unpriced.update(item for op in operators.values() for _, _, item, _ in op.get("extra", ()))
-    extras = sorted(unpriced)
+    modules = {key: [steps.add(_counts(cost[n])) for n in sorted(cost, key=int)]
+               for key, cost in load("uniequip_table").items() if cost}
+    extras = sorted({key for step in steps.steps for key in step} - steps.prices.keys())
+    materials = _materials(steps, items, building)
     return {
         "caps": const["maxLevel"],
         "free": [row["name"] for row in rows.values() if row["spTargetId"]],
-        "supplements": {key: items[key]["name"] for key in extras},
-        "level": [_total(exp * prices[EXP] + gold * prices[GOLD] for exp, gold in zip(*steps) if exp > 0)
-                  for steps in zip(const["characterExpMap"], const["characterUpgradeCostMap"])],
-        "operators": operators,
-        "modules": {key: _module(prices, cost, extras) for key, cost in modules.items()},
+        "supplements": {key: materials["items"][key]["name"] for key in extras},
+        "level": [steps.curve(line) for line in levels],
+        "operators": {key: _curves(op, steps) for key, op in operators.items()},
+        "modules": {key: {
+            "cost": steps.curve(line),
+            "supplements": [[steps.steps[n].get(item, 0) for item in extras] for n in line],
+        } for key, line in modules.items()},
+        "materials": materials | {"level": levels, "operators": operators, "modules": modules},
     }

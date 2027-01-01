@@ -148,13 +148,30 @@ def write_json(path: Path, value: Any, **options: Any) -> None:
     prepare_text(path, (json.dumps(value, **options),)).replace(path)
 
 
+SYNC_BYTES = 4 * 1024 * 1024
+
+
 def prepare_text(path: Path, chunks: Iterable[str]) -> Path:
     """分段写好同目录的临时文件，调用方复核后再原子替换。"""
     tmp = path.with_name(f".{path.name}.tmp")
     try:
-        with tmp.open("w", encoding="utf-8") as stream:
+        with tmp.open("wb") as stream:
             tmp.chmod(0o600)
-            stream.writelines(chunks)
+            # 大文件若等到改名才落盘，会拖住同时提交的小事务。单段 JSON 也可能超过一整块。
+            written = 0
+            for chunk in chunks:
+                data = memoryview(chunk.encode("utf-8"))
+                while data:
+                    size = min(len(data), SYNC_BYTES - written % SYNC_BYTES)
+                    stream.write(data[:size])
+                    data = data[size:]
+                    written += size
+                    if written % SYNC_BYTES == 0:
+                        stream.flush()
+                        os.fdatasync(stream.fileno())
+            if written > SYNC_BYTES and written % SYNC_BYTES:
+                stream.flush()
+                os.fdatasync(stream.fileno())
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

@@ -25,12 +25,13 @@ from .rounds import SIGN_GAMES as SIGN_GAMES
 from .rounds import run_daily_sign as run_daily_sign
 from .rounds import signing_now
 from .signing import sign_account as sign_account
+from .warming import WARM_AT, warm_seconds
 from .warming import warm_tokens as warm_tokens
 
 SIGN_AT = time(0, 0, 30)  # 森空岛零点换日；晚半分钟：那边的钟慢一点时，零点整签的会算在昨天头上
 CATCH_UP_AFTER = 60  # 启动后多少秒补签，等机器人先连上 QQ
 CATCH_UP = "skland_sign_catch_up"
-WARM_AT = (23, 30)
+WARM_AFTER_START = 20
 
 scheduler.add_job(run_daily_sign, "cron", kwargs={"tell": True}, hour=SIGN_AT.hour, minute=SIGN_AT.minute, second=SIGN_AT.second,
                   timezone="Asia/Shanghai", id="skland_nightly_sign", misfire_grace_time=1800, replace_existing=True)
@@ -53,6 +54,9 @@ async def _catch_up_sign() -> None:
         logger.warning("Nightly sign-in: today's round is missing or unfinished, starting it now")
         scheduler.add_job(run_daily_sign, "date", kwargs={"tell": True}, run_date=now + timedelta(seconds=CATCH_UP_AFTER),
                           id=CATCH_UP, replace_existing=True)
+    elif warm_seconds(now) and not sign_under_way():
+        scheduler.add_job(warm_tokens, "date", run_date=now + timedelta(seconds=WARM_AFTER_START),
+                          id="skland_token_warmup_catch_up", replace_existing=True)
 
 
 def sign_under_way() -> bool:
