@@ -545,6 +545,7 @@ async def _collect(multi_only: bool) -> tuple[int, int]:
     recovered = 0
     if again:  # 多半是森空岛一时忙不过来：其他人都读完了，歇一会儿再读一遍
         await asyncio.sleep(RETRY_PAUSE)
+        exits.send_from(None, paced=True)
         for owner, characters, first in again:
             said = Counter()
             best, missed = await best_of(owner, characters, said)

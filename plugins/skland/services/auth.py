@@ -19,8 +19,8 @@ from ..api.login import renewed
 from ..errors import LoginException, UnauthorizedException, says_expired
 from ..model import SkUser
 
-TOKEN_LIVES = 40 * 60  # 秒：token 能用这么久，实测再多一点点
-STARTED = time.monotonic()  # 启动以后没续过的 token，至少有这么旧
+TOKENS_END = 20 * 60  # 秒：实测所有 token 都在每小时的第 20 分钟一起失效，不管是什么时候拿的；在那之前再续，拿到的还是同一个
+STARTED = time.time()  # 启动以后没续过的 token，至少有这么旧
 
 
 @dataclass(repr=False)  # 默认表示里有凭证
@@ -43,9 +43,17 @@ async def login_again(user: SkUser | CredentialState, refused: LoginException) -
     logger.info("Refreshed credentials using the saved access token")
 
 
-def _outdated(cred: str) -> bool:
-    """手里的 token 该是过期了。看错了也只是多续一次。"""
-    return time.monotonic() - renewed.get(cred, STARTED) >= TOKEN_LIVES
+def _round(at: float) -> int:
+    """那一刻用的是第几批 token。"""
+    return int(at - TOKENS_END) // 3600
+
+
+async def renew_if_due(user: SkUser | CredentialState) -> bool:
+    """手里的 token 该是失效了就先续上，返回续了没有；别处刚续过的直接拿来用。看错了也只是多问一次，或者多续一次。"""
+    at, token = renewed.get(user.cred, (STARTED, user.cred_token))
+    due = _round(at) != _round(time.time())
+    user.cred_token = await SklandLoginAPI.refresh_token(user.cred) if due else token
+    return due
 
 
 def refresh_credentials[C: SkUser | CredentialState, **P, T](
@@ -53,15 +61,16 @@ def refresh_credentials[C: SkUser | CredentialState, **P, T](
 ) -> Callable[Concatenate[C, P], Awaitable[T]]:
     """token 过期就续期；续不了、或者登录也过期了，就用保存的凭证重新登录。新凭证改在 user 上，由调用方保存。
 
-    肯定过期了的不拿去问：一次注定被拒的请求，成员多等三分之一秒，全员的采集多占三分之一的限速名额。
+    肯定失效了的不拿去问：一次注定被拒的请求，成员多等三分之一秒，全员的采集多占三分之一的限速名额。
     """
 
     @functools.wraps(ask)
     async def wrapper(user: C, *args: P.args, **kwargs: P.kwargs) -> T:
         try:
-            if not _outdated(user.cred):
-                with contextlib.suppress(UnauthorizedException):
-                    return await ask(user, *args, **kwargs)
+            if await renew_if_due(user):
+                logger.info("Refreshed the credential token")
+            with contextlib.suppress(UnauthorizedException):
+                return await ask(user, *args, **kwargs)
             user.cred_token = await SklandLoginAPI.refresh_token(user.cred)
             logger.info("Refreshed the credential token")
             return await ask(user, *args, **kwargs)

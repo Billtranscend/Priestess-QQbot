@@ -411,6 +411,7 @@ class EchoStore:
                         owners = [owner for owner in await _with_accounts(session) if owner not in read]
             built |= builds.snapshot(build_members)  # 中途停下的不算：留着旧的版本号，下一轮还是所有人都读
             if again:
+                exits.send_from(None, paced=True)
                 await self._reread_cards(again, build_members, stats)
         except ExceptionGroup as failed:  # 调用方按异常类型记录原因：抛出里面的第一个异常，不抛 ExceptionGroup
             raise failed.exceptions[0] from None

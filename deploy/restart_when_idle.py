@@ -3,7 +3,7 @@
     .venv/bin/python deploy/restart_when_idle.py [max_wait_seconds]
 
 读取服务本次启动以来的日志，把每条指令开始和结束的两行配对："/理智: started" 和 "/理智: done after 1.2 s"。少了结束的那一行，
-就是还在处理，这时重启会截断它的回复。终局通关数据和配装采集（每晚 00:20，以及启动后的补采集）、卫戍榜统计（每天 10:30 约 7 分钟，
+就是还在处理，这时重启会截断它的回复。终局通关数据和配装采集（每晚 00:10，以及启动后的补采集）、卫戍榜统计（每天 10:30 约 7 分钟，
 以及启动后的补统计）、森空岛体检（每天 04:00，以及 /森空岛体检）和发到各群的通知开始了还没结束时也会等待；
 夜间森空岛签到（北京时间 00:00:30 一轮签完两款游戏）从 00:00 到 00:50 同样等待，除非当晚两份签到结果都已在开始之后写入：定时任务没有
 这样两行，只看指令会在签到中途重启；开始前那半分钟也等，因为错过那一刻才起来的话，要等启动后的补签。
@@ -33,7 +33,7 @@ SIGN_RESULTS = [Path(__file__).resolve().parents[1] / "cache" / "nonebot_plugin_
                 for name in ("sign_result.json", "endfield_sign_result.json")]
 # 北京时间 [起, 止)，按实测起止加余量；起点比任务早一分钟，因为重启要约 20 秒。
 JOB_WINDOWS = (
-    ((0, 4), (0, 40), "nightly gacha sync, War Echoes and what is counted from them (00:05, 00:18, 00:20, 00:30, 00:35)"),
+    ((0, 4), (0, 40), "nightly gacha sync, War Echoes and what is counted from them (00:05, 00:09, 00:10, 00:30, 00:35)"),
     ((2, 9), (2, 15), "Arknights operator stats (02:10)"),
     ((3, 49), (3, 55), "daily backup (03:50)"),
     ((3, 59), (4, 20), "daily Skland health check (04:00)"),

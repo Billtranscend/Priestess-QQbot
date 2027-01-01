@@ -50,7 +50,7 @@ async def ask(method: str, url: str, **kwargs: Any) -> dict:
 
 async def signed_get(url: str, user: SkUser, extra: dict | None = None) -> dict:
     cred = CRED(cred=user.cred, token=user.cred_token)
-    return await ask("GET", url, headers={**signed_headers(cred, url), **(extra or {})})
+    return await ask("GET", url, headers=lambda: {**signed_headers(cred, url), **(extra or {})})
 
 
 async def _refresh_token(user: SkUser) -> tuple[object, str] | None:

@@ -21,7 +21,7 @@ WEB_APP_CODE = "be36d44aa36bfb5b"
 ACCOUNT_URL = "https://as.hypergryph.com"
 NO_SUCH_ROLE = 109  # 账号服务的 status：该角色不存在
 
-renewed: dict[str, float] = {}  # cred → 它的 token 上次是什么时候拿到的（time.monotonic）；一个登录一条，重启清空
+renewed: dict[str, tuple[float, str]] = {}  # cred → 上次是什么时候拿到 token 的、拿到的是哪个；一个登录一条，重启清空
 
 
 def _checked(response: httpx.Response, failed: str) -> dict[str, Any]:
@@ -57,7 +57,7 @@ class SklandLoginAPI:
             f"{V1}/user/auth/generate_cred_by_code", json={"code": grant_code, "kind": 1}, headers=HEADERS,
         )
         data = _data(response, "获得cred失败", "cred", "token")
-        renewed[data["cred"]] = time.monotonic()
+        renewed[data["cred"]] = time.time(), data["token"]
         return CRED(cred=data["cred"], token=data["token"], userId=data.get("userId"))
 
     @staticmethod
@@ -72,7 +72,7 @@ class SklandLoginAPI:
         if payload.get("code"):
             raise LoginException(f"{failed}：{payload.get('message')}")
         token = data_of(payload, failed, "token")["token"]
-        renewed[cred] = time.monotonic()
+        renewed[cred] = time.time(), token
         return token
 
     @staticmethod

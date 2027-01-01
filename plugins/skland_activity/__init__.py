@@ -2,10 +2,10 @@
 
 - 两款游戏 00:05 的同步，每日那一项先调 gate：读这个成员每个角色的状态（明日方舟 player/info，终末地名片），
   记下来，再定这一晚读不读他的抽卡记录。绑定后、手动更新等别的同步不经过这里，照旧立刻读。
-- 00:20 的竞速和配装（plugins/endfield_guide/echoes.py）调 stored_verdict：用 00:05 那一轮读到的终末地状态，还没读到的人照读。
+- 跟在后面的竞速和配装（plugins/endfield_guide/echoes.py）调 stored_verdict：用同步刚读到的终末地状态，还没读到的人照读。
 - 指令（B）在办之前由这里的 _remember 记下，记在发的人的 openid 下面。
 - 一晚读不到状态的人超过 max(BRAKE_MIN, BRAKE_SHARE)，这一晚剩下的都照读（读不到状态的本来就照读）。刹车记在内存里，重启后从头数。
-- 两款游戏的同步同时读到同一个森空岛账号时排队（_accounts），另一个同步刚刷新掉的 cred_token 换成刷新后的（_tokens）。
+- 两款游戏的同步同时读到同一个森空岛账号时排队（_accounts）：先读的续了 cred_token，后读的拿来就用。
 上次读的时间：抽卡同步看同步队列最后一次成功的时间，竞速看保存的成绩里这个人的时间。
 """
 
@@ -36,13 +36,11 @@ from .store import Store
 STORE = Store(data_dir("skland_activity") / "activity.sqlite3")
 GAP = 1.0  # 一个成员的几个角色之间（秒）
 GATE_TIMEOUT = 120  # 定一个成员的档最多用多久（秒）；超时照读，不占同步本身的时间
-TOKEN_AGE = 3600  # 别的同步刚刷新过的 cred_token：这么久以内的才拿来用
 BRAKE_MIN, BRAKE_SHARE = 20, 0.1
 USABLE_ROLE = {"arknights": lambda char: bool(char.uid), "endfield": lambda char: bool(char.role_id)}  # 空的第二个绑定不问
 _night: dict[tuple[str, object], Counter] = {}  # （游戏, 哪一晚）-> 读了多少、读不到多少、是否刹住、有没有新内容
 _pruned: set[object] = set()
 _accounts: dict[int, asyncio.Lock] = {}  # 森空岛账号 -> 读它的状态时拿的锁（一个账号一把，不删：删的时候可能正有人在等）
-_tokens: dict[int, tuple[str, str, str, float]] = {}  # 森空岛账号 -> 最近一次刷新的 (cred, 刷新前的 token, 刷新后的 token, 时间)
 
 
 def _counts(game: str, now: float) -> Counter:
@@ -50,24 +48,14 @@ def _counts(game: str, now: float) -> Counter:
     if key not in _night:
         for old in [k for k in _night if k[1] < key[1]]:  # 只留这一晚的
             del _night[old]
-        for account in [a for a, (*_, at) in _tokens.items() if now - at > TOKEN_AGE]:
-            del _tokens[account]
         _night[key] = Counter()
     return _night[key]
 
 
 async def _read(user: SkUser, char: Character, now: float) -> status_api.Status | None:
-    """读一个角色的状态。同一个账号一次只读一个；手里的 cred_token 正是另一个同步刚刷新掉的那个时，换成刷新后的，
-    不再刷新一遍（手里的已经是别的更新的 token，比如签到刚存的，就不动）。"""
+    """读一个角色的状态。同一个账号一次只读一个，免得两个同步各续一遍 cred_token。"""
     async with _accounts.setdefault(user.id, asyncio.Lock()):
-        shared = _tokens.get(user.id)
-        if shared and shared[:2] == (user.cred, user.cred_token) and now - shared[3] <= TOKEN_AGE:
-            user.cred_token = shared[2]
-        cred, token = user.cred, user.cred_token
-        status = await status_api.read(user, char, now)
-        if user.cred == cred and user.cred_token != token:  # 这次刷新了 token（换了 cred 的不记）
-            _tokens[user.id] = (cred, token, user.cred_token, now)
-        return status
+        return await status_api.read(user, char, now)
 
 
 def braked(game: str, now: float) -> bool:
@@ -177,7 +165,7 @@ async def _save_tokens(users: dict[int, SkUser], before: dict[int, tuple[str, st
 
 
 def stored_verdict(game: str, last_read: float | None, *, roles: list[int], openids: list[str]) -> str:
-    """用这一晚已经读到的状态定档（不发请求）：00:20 的竞速和配装用。"""
+    """用这一晚已经读到的状态定档（不发请求）：竞速和配装用。"""
     now = time.time()
     if braked(game, now):
         return tiers.READ

@@ -33,6 +33,7 @@ from plugins.endfield_wiki import data as wiki_data
 from plugins.endfield_wiki.lookup import MAX_NAME, normalize, to_pinyin
 from plugins.members import MemberId, members_by_openid, names_here
 from plugins.skland.model import Character, SkUser
+from plugins.skland.nightly import sign_under_way
 from plugins.skland.replies import check_user_character, gone_text
 from priestess import Asked, AsyncSession, answer, bot, command, finish, logger, send_buttons
 from priestess.app import in_background, on_start, scheduler
@@ -816,10 +817,21 @@ async def monument_speed(asked: Asked) -> None:
 # ── 定时采集 ───────────────────────────────────────────────────────────
 
 
-@scheduler.scheduled_job("cron", hour=0, minute=20, timezone="Asia/Shanghai", id="endfield_guide_collect", misfire_grace_time=3600)
+BEHIND_THE_SYNC = 300  # 秒：采集在抽卡同步后面这么久，要用它刚读到的状态定谁不用读
+
+
+@scheduler.scheduled_job("cron", hour=0, minute=5, timezone="Asia/Shanghai", id="endfield_guide_collect", misfire_grace_time=3600)
+async def _collect_tonight() -> None:
+    """每晚一趟，跟在抽卡同步后面：同步 00:05 开始，签到没完就等它完，这里也一样；两边按同样的顺序读人。
+    森空岛的 token 在 00:20 一起失效，在那之前读完的不用再续；一点刚过的那几分钟，森空岛名片接口常超时（504）。"""
+    while sign_under_way():
+        await asyncio.sleep(10)
+    await asyncio.sleep(BEHIND_THE_SYNC)
+    await _collect()
+
+
 async def _collect() -> None:
-    """每晚一趟，00:20：通关记录和干员配装一起采集，每人只刷新一次令牌。两款抽卡同步这时大多已经做完，没做完也不要紧：
-    三项一起跑时森空岛没有变慢。避开一点刚过的那几分钟：森空岛名片接口常超时（504）。"""
+    """通关记录和干员配装一起采集，每人只刷新一次令牌。"""
     with contextlib.suppress(Exception):  # 开始、结束和失败的日志由 collect 自己记
         await echo_store.collect(build_store, gated=True)
     await _count_ahead()

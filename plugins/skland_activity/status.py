@@ -18,7 +18,7 @@ from plugins.skland.api import SklandLoginAPI, signed_headers
 from plugins.skland.errors import LoginException
 from plugins.skland.model import Character, SkUser
 from plugins.skland.schemas.account import CRED
-from plugins.skland.services.auth import login_again
+from plugins.skland.services.auth import login_again, renew_if_due
 
 from .tiers import DAY, sanity_spent
 
@@ -36,12 +36,12 @@ class Unreadable(RuntimeError):
 
 
 async def signed_get(url: str, user: SkUser) -> dict:
-    """带签名的 GET，返回回答里的 data。cred_token 过期时刷新（改在 user 上，调用方负责保存）；cred 过期时用保存的登录凭证重换。"""
+    """带签名的 GET，返回回答里的 data。cred_token 失效时刷新（改在 user 上，调用方负责保存）；cred 过期时用保存的登录凭证重换。"""
     client = exits.Requests(timeout=20)
 
     async def call() -> dict:
         cred = CRED(cred=user.cred, token=user.cred_token)
-        response = await client.get(url, headers=signed_headers(cred, url))
+        response = await client.get(url, headers=lambda: signed_headers(cred, url))
         if response.status_code >= 500 or response.status_code == 429:  # 限流、服务器出错：不是对这个人的回答
             raise Unreadable(f"http {response.status_code}")
         try:
@@ -52,9 +52,11 @@ async def signed_get(url: str, user: SkUser) -> dict:
             raise Unreadable("not an object")
         return payload
 
-    payload = await call()
     try:
-        if payload.get("code") == 10000:  # cred_token 已过期：用 cred 重新刷新
+        await renew_if_due(user)
+        payload = await call()
+        if payload.get("code") == 10000:  # 没到时候就失效了
+            exits.tally["refused tokens"] += 1
             user.cred_token = await SklandLoginAPI.refresh_token(user.cred)
             payload = await call()
         if payload.get("code") == 10002:

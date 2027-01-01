@@ -1,13 +1,20 @@
-"""为森空岛请求选择当前任务的本机出口，并给没有自己限速的全员采集限速。签到和预刷新的限速在 plugins/skland/pace.py。"""
+"""发往森空岛的请求从哪个本机出口走、多快走。
+
+- 全员任务的 worker 各选一个出口（send_from），在那个出口排队，一分钟不超过 per_minute() 个；签到和预刷新另有自己的限速（plugins/skland/pace.py）。
+- 成员的指令走默认出口，从不等待，只把那里排着的任务往后推一格：两边合起来仍不超过那个数。
+- 一个出口被防火墙拦住的那几分钟，它的请求改走别的出口；都被拦着时，任务等着，指令照常去问。一直拦着不放就不等了，照读不到办。
+"""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import socket
+from collections import Counter, defaultdict, deque
 from collections.abc import Coroutine
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from http.cookiejar import CookieJar
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -16,7 +23,7 @@ from typing import Any
 import httpx
 from loguru import logger
 
-from priestess.app import on_stop
+from priestess.app import on_stop, scheduler
 
 ROOT = Path(__file__).resolve().parents[1]
 EXITS_FILE = ROOT / "data" / "skland_health" / "exits.json"
@@ -31,13 +38,35 @@ ANSWER_SECONDS = 60  # 一次请求从发出到收完的上限：httpx 的超时
 LIMITS = httpx.Limits(max_connections=None, max_keepalive_connections=10, keepalive_expiry=12)
 MAX_POOLS = 32  # 每个出口对每个网站各一个客户端：换过出口以后，旧的不能一直留着。
 # 森空岛的防火墙按来源地址统计发往 /api/v1 的全部请求，刷新不单独计：每分钟 347 个持续一分钟未遇拦截，
-# 一分钟内的第 353 个被拦。余下的每分钟约 50 个留给成员自己的指令，它们不排队：白天最忙的一分钟有近三十条。
-# 零点前后指令少，签到和预刷新可以再快一点，见 plugins/skland/nightly/workers.py。
+# 一分钟内的第 353 个被拦，拦 180 秒。余下的留给刚好赶在一起的指令：已经排上的任务不再往后推。零点前后指令少，可以再快一点。
 API_PER_MINUTE = 300
+NIGHT_PER_MINUTE = 325
+NIGHT_HOURS = (23, 0)
+BLOCK_SECONDS = 190
+TRIES = 3  # 被拦的请求换个出口、或者等拦截过去再发，一共最多发几次
+STUCK_BLOCKS = 3  # 连着被拦这么多次、中间没有一次回答，就不再等它过去：全员任务不能挂在那里几十个小时
+FULL = 340  # 一分钟里已经发了这么多，指令不再绕过来：不然拦截会一个出口接一个出口地传过去
+NOTABLE = 150  # 最忙的一分钟不到这么多次，就不写进日志
+BEIJING = timezone(timedelta(hours=8))
 
 _address: ContextVar[str | None] = ContextVar("skland_exit_address", default=None)
-_paced: ContextVar[bool] = ContextVar("skland_exit_paced", default=False)
-_turns: dict[str | None, float] = {}  # 每个出口下一个限速请求的放行时刻
+_paced: ContextVar[bool | None] = ContextVar("skland_exit_paced", default=None)  # None 是成员的指令
+_down: set[str] = set()  # 上一轮探测时不通的出口
+
+
+@dataclass(slots=True)
+class _Line:
+    """一个出口。"""
+
+    free_at: float = 0  # 下一个名额的放行时刻
+    blocked_until: float = 0
+    blocks: int = 0  # 连着被拦了几次
+    sent: defaultdict[str, deque[float]] = field(default_factory=lambda: defaultdict(deque))  # 最近一分钟发出去的，按种类
+    most: Counter[str] = field(default_factory=Counter)  # 上次写日志以来，最忙的一分钟各发了几次
+
+
+_lines: defaultdict[str | None, _Line] = defaultdict(_Line)
+tally: Counter[str] = Counter()  # 别处也要写进那行日志的次数
 
 
 def extra_addresses() -> list[str]:
@@ -82,32 +111,103 @@ async def live() -> tuple[list[str | None], int]:
     """默认出口不探测，额外出口并行探测后按配置顺序取用。"""
     addresses = extra_addresses()
     if not addresses:
+        _down.clear()
         return [None], 0
     results = await asyncio.gather(*(reachable(address) for address in addresses))
     available: list[str | None] = [None]
-    down = 0
     for address, ok in zip(addresses, results):
         if ok:
             available.append(address)
         else:
             logger.warning(f"Skland exits: {address} unreachable, skipped this round")
-            down += 1
-    return available, down
+    _down.clear()
+    _down.update(address for address in addresses if address not in available)
+    return available, len(_down)
 
 
 def send_from(address: str | None, *, paced: bool = True) -> None:
-    """只在当前任务选择出口，None 让系统按默认路由发送。自己选出口的都是全员任务：发往森空岛的请求按 API_PER_MINUTE
-    排队，有自己的限速时才写 paced=False。"""
+    """只在当前任务选择出口，None 让系统按默认路由发送。自己选出口的都是全员任务：发往森空岛的请求要排队，
+    有自己的限速时才写 paced=False。"""
     _address.set(address)
     _paced.set(paced)
 
 
-async def _wait_turn(address: str | None) -> None:
-    """同一出口的限速请求隔开放行；先占好时刻再让出执行权，几个任务才不会挑中同一刻。"""
-    now = asyncio.get_running_loop().time()
-    at = max(now, _turns.get(address, now))
-    _turns[address] = at + 60 / API_PER_MINUTE
-    await asyncio.sleep(at - now)
+def per_minute() -> int:
+    """现在每个出口每分钟最多问多少次。"""
+    return NIGHT_PER_MINUTE if datetime.now(BEIJING).hour in NIGHT_HOURS else API_PER_MINUTE
+
+
+def _now() -> float:
+    return asyncio.get_running_loop().time()
+
+
+def _way(address: str | None) -> str | None:
+    """选定的出口被拦着时改走的那个；都被拦着就还是它。先用额外的出口：默认的那个留给成员的指令。"""
+    if _lines[address].blocked_until <= _now():
+        return address
+    return next((other for other in (*extra_addresses(), None) if other not in _down and _lines[other].blocked_until <= _now()), address)
+
+
+async def _wait_turn(address: str | None) -> str | None:
+    """排到一个名额再放行，返回从哪个出口走。先占好时刻再让出执行权，几个任务才不会挑中同一刻。"""
+    while True:
+        way = _way(address)
+        line, now = _lines[way], _now()
+        at = max(now, line.free_at, 0 if line.blocks >= STUCK_BLOCKS else line.blocked_until)
+        line.free_at = at + 60 / per_minute()
+        await asyncio.sleep(at - now)
+        if line.blocked_until <= _now() or line.blocks >= STUCK_BLOCKS:  # 排着的时候可能刚被拦
+            return way
+
+
+def _detour(address: str | None) -> str | None:
+    """成员的指令从哪个出口走。"""
+    way = _way(address)
+    crowded = sum(at > _now() - 60 for at in _lines[way].sent["api"]) >= FULL
+    return address if crowded else way
+
+
+def _slip_in(address: str | None) -> str | None:
+    """成员的指令不等，把还没排上的任务往后推一格。"""
+    way = _detour(address)
+    line = _lines[way]
+    line.free_at = max(line.free_at, _now()) + 60 / per_minute()
+    return way
+
+
+def _count(address: str | None, *kinds: str) -> None:
+    line, now = _lines[address], _now()
+    for kind in kinds:
+        sent = line.sent[kind]
+        sent.append(now)
+        while sent[0] <= now - 60:
+            sent.popleft()
+        line.most[kind] = max(line.most[kind], len(sent))
+
+
+def _blocked(address: str | None, response: httpx.Response) -> bool:
+    """防火墙的拦截页是 405 的 HTML。"""
+    line = _lines[address]
+    if response.status_code != httpx.codes.METHOD_NOT_ALLOWED or "json" in response.headers.get("content-type", ""):
+        line.blocks = 0
+        return False
+    if line.blocked_until <= _now():  # 同一次拦截里，一起发出去的几个都会收到
+        line.blocks += 1
+        logger.warning(f"Skland exits: {address or 'the default exit'} blocked by the firewall, resting {BLOCK_SECONDS} s")
+        line.blocked_until = _now() + BLOCK_SECONDS
+        tally["blocks"] += 1
+    return True
+
+
+@scheduler.scheduled_job("cron", minute="4,19,34,49", id="skland_exits_busiest")
+async def note_busiest() -> None:
+    """这一刻钟里每个出口最忙的一分钟问了多少次：api 算在防火墙的数里，其中 commands 是成员的指令；web 不算在里面。"""
+    lines = {address or "default": dict(line.most) for address, line in _lines.items() if max(line.most.values(), default=0) >= NOTABLE}
+    if lines or tally:
+        logger.info(f"Skland exits: busiest minute {lines}, {dict(tally)}")
+    for line in _lines.values():
+        line.most.clear()
+    tally.clear()
 
 
 class _NoCookies(CookieJar):
@@ -168,7 +268,7 @@ class Requests:
 
     address: str | None = field(default_factory=_address.get)
     timeout: Any = httpx.USE_CLIENT_DEFAULT
-    paced: bool = field(default_factory=_paced.get)
+    paced: bool | None = field(default_factory=_paced.get)
 
     def get(self, url: str | httpx.URL, **kwargs: Any) -> Coroutine[Any, Any, httpx.Response]:
         return self.request("GET", url, **kwargs)
@@ -177,16 +277,37 @@ class Requests:
         return self.request("POST", url, **kwargs)
 
     async def request(self, method: str, url: str | httpx.URL, **kwargs: Any) -> httpx.Response:
+        """headers 可以是一个函数，要发的那一刻才调用：签名里有时间，排队可能排上几分钟。"""
         target = httpx.URL(url)
         kwargs.setdefault("timeout", self.timeout)
-        # 防火墙不数 /web/v1；/api/ms 算不算还不知道，一起排队。
-        if self.paced and target.host == "zonai.skland.com" and target.path.startswith("/api/"):
-            await _wait_turn(self.address)
-        key = (asyncio.get_running_loop(), self.address, target.scheme, target.netloc)
+        if target.host != "zonai.skland.com":
+            return await self._send(self.address, method, target, **kwargs)
+        if not target.path.startswith("/api/"):  # 防火墙不数 /web/v1；/api/ms 算不算还不知道，一起排队
+            _count(self.address, "web")
+            return await self._send(self.address, method, target, **kwargs)
+        for _ in range(TRIES):
+            address = self.address
+            if self.paced:
+                address = await _wait_turn(address)
+            elif self.paced is None:
+                address = _slip_in(address)
+            _count(address, "api", *["commands"] * (self.paced is None))
+            response = await self._send(address, method, target, **kwargs)
+            if not _blocked(address, response) or self.paced is False:  # 有自己限速的由它自己停顿、换出口
+                break
+            following = _lines[_detour(self.address)]
+            if following.blocked_until > _now() and (self.paced is None or following.blocks >= STUCK_BLOCKS):  # 没有别的出口可走
+                break
+        return response
+
+    async def _send(self, address: str | None, method: str, target: httpx.URL, **kwargs: Any) -> httpx.Response:
+        if callable(headers := kwargs.get("headers")):
+            kwargs["headers"] = headers()
+        key = (asyncio.get_running_loop(), address, target.scheme, target.netloc)
         pool = _pools.get(key)
         retired = None
         if pool is None:
-            pool = _Pool(_new_client(self.address))
+            pool = _Pool(_new_client(address))
             if _stopping or len(_pools) >= MAX_POOLS:
                 idle = next((k for k, p in _pools.items() if not p.active), None)
                 if idle is None:  # 不能为了给新服务腾位置打断在途请求。

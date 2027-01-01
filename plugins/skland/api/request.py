@@ -44,7 +44,7 @@ def _data(response: httpx.Response, failed: str) -> dict[str, Any]:
 
 
 async def _signed_get(cred: CRED, url: str) -> httpx.Response:
-    return await exits.Requests().get(url, headers=signed_headers(cred, url))
+    return await exits.Requests().get(url, headers=lambda: signed_headers(cred, url))
 
 
 async def _garrison(cred: CRED, path: str, query: dict[str, str], failed: str) -> dict[str, Any]:
