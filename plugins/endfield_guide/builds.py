@@ -73,12 +73,12 @@ def owned(detail: dict) -> list[str]:
     return sorted({name for char in detail.get("chars") or [] if (name := (char.get("charData") or {}).get("name"))})
 
 
-def held(members: dict, exclude: set[int] = frozenset()) -> set[str]:
+def held(members: dict, exclude: set[int]) -> set[str]:
     """至少有一个人拥有的干员。"""
     return {name for owner, member in members.items() if owner not in exclude for name in member.get("owned") or []}
 
 
-def wielded(members: dict, exclude: set[int] = frozenset()) -> set[str]:
+def wielded(members: dict, exclude: set[int]) -> set[str]:
     """至少有一个人给干员装着的武器。"""
     return {weapon for owner, member in members.items() if owner not in exclude
             for build in (member.get("chars") or {}).values() if (weapon := build.get("weapon"))}
@@ -158,7 +158,7 @@ def aggregate(members: dict, exclude: set[int] = frozenset()) -> dict:
     return {"operators": operators, "sets": sets, "weapons": weapons(members, exclude)}
 
 
-def wearers(members: dict, names: set[str], exclude: set[int] = frozenset()) -> dict:
+def wearers(members: dict, names: set[str], exclude: set[int]) -> dict:
     """至少穿了 `names` 中一件的配装：{"n", "operators": [(干员, 穿着的份数, 该干员全部配装数)]}。
 
     用于不属于任何套装的散件，它们不在 aggregate() 的套装统计里。
@@ -212,13 +212,13 @@ class BuildStore:
             self._write(data)  # 版本号照旧：其余的人没有重读过
         return len(gone)
 
-    def wearers(self, names: set[str], exclude: set[int] = frozenset()) -> dict:
+    def wearers(self, names: set[str], exclude: set[int]) -> dict:
         return wearers(self.load().get("members") or {}, names, exclude)
 
     def held(self, exclude: set[int] = frozenset()) -> set[str]:
         return self._sum(held, exclude)
 
-    def wielded(self, exclude: set[int] = frozenset()) -> set[str]:
+    def wielded(self, exclude: set[int]) -> set[str]:
         return self._sum(wielded, exclude)
 
     def stats(self, exclude: set[int] = frozenset()) -> dict:

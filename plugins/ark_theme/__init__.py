@@ -1,7 +1,7 @@
 """明日方舟各图片共用的样式（不是插件，只是一个模块）。
 
 /mrfz开盒、肉鸽战绩、/mrfz抽卡记录、/卫、/卫戍榜 和 /mrfz欧非榜 在用。
-/mrfz活动 等日历图用的是 game_calendar/themes.py 里另一套明日方舟主题。
+/mrfz活动 等日历图也用 css()，game_calendar/themes.py 再覆盖日历和通知各自的样式。
 相当于 ef_theme 的明日方舟版：用游戏的终端风格，和终末地那套分得开。深石墨色面板、白字、
 细线、罗德岛蓝作强调色、游戏的稀有度配色。中文用思源黑体，字母和数字用窄体的 Oswald，和方舟官网一样。版面部件与 ef_theme 对应（标题板、
 分区面板、标签、页脚），让 /mrfz 的图放在 /zmd 的图旁边也不显得突兀。WebP 渲染沿用 ef_theme。
@@ -80,11 +80,6 @@ body.ak { font-family: var(--ak-cjk); color: var(--ak-ink); background-color: va
 .ak-foot .mark:before { content: ""; display: inline-block; width: 18px; height: 8px; margin-right: 8px; vertical-align: 1px;
   background: repeating-linear-gradient(-45deg, var(--ak-blue) 0 4px, transparent 4px 8px); border: 1px solid var(--ak-blue); }
 """
-
-
-def fonts_css() -> str:
-    """只有 @font-face 规则，给 game_calendar 的那套明日方舟样式用。"""
-    return _FONTS
 
 
 def css() -> str:

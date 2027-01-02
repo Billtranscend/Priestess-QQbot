@@ -330,10 +330,10 @@ class EchoStore:
         return "ok", before, member["records"]
 
     async def collect(self, builds: BuildStore, gated: bool = False) -> dict[str, int]:
-        """把每位已绑定且未退出的群友拉取一遍；返回用于日志的计数。
+        """采集通关记录和配装，返回用于日志的计数。
 
-        还会读取每位群友的名片，把干员配装存进 `builds`。
-        `gated`：每晚那一轮按活跃档（plugins/skland_activity）跳过没在线过、还没轮到的人，他们留着之前的记录和配装。
+        gated 时先按活跃档判断，跳过的人保留旧记录和配装。提取规则变了就全量重读。
+        取到通关记录后才读名片更新配装，名片失败时仍能保留本次通关记录。
         """
         async with contextlib.AsyncExitStack() as held:
             await held.enter_async_context(self.builds_lock)

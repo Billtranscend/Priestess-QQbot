@@ -33,7 +33,7 @@ from plugins import ef_theme
 from plugins import skland_exits as exits
 from plugins.arknights_roster.tiles import AVATAR_TIMEOUT, _avatar, fill_avatars
 from plugins.command_words import CODE_EXPIRED, MENTION_NOT_SEEN, code_for, glues, member_of, typed_mention
-from plugins.members import MemberId, lists, member_id, members_by_openid, names_here
+from plugins.members import MemberId, lists, member_id, members_by_openid, names_here, roster
 from plugins.shared import write_json
 from plugins.skland.api import SklandAPI
 from plugins.skland.db_handler import keep_tokens
@@ -60,7 +60,7 @@ RESOURCE_MAX_AGE = 3600
 MISSING_RETRY = 300  # 旧赛季的收藏可能长期找不到，不能每次查询都重取
 BOARD_FILE = data_dir("arknights_garrison") / "board.json"
 OPTOUT_FILE = data_dir("arknights_garrison") / "optout.json"
-HISTORY = History(data_dir("arknights_garrison") / "history.sqlite3")  # 本赛季记录到的对局摘要
+HISTORY = History(data_dir("arknights_garrison") / "history.sqlite3")  # 各赛季记录到的对局摘要
 RECOUNT_FILE = data_dir("arknights_garrison") / "recount"  # 有这个文件时，启动后统计一次（统计开始前删掉）；内容为 multi 时只读多角色成员
 BOARD_VERSION = 1
 WORKERS = 5  # 每天统计时每个出口同时读取的成员数
@@ -245,7 +245,7 @@ def _detail_menu(view: View, page: int, *, whose: str = "") -> tuple[str, Rows, 
 
 
 def _next_steps(
-    *, favored: bool, whose: str, show_all: bool, page: int | None = None, total: int = 1, badges: bool = False,
+    *, favored: bool, whose: str, show_all: bool, page: int | None, total: int, badges: bool = False,
 ) -> tuple[str, Rows]:
     """图后的下一步：(标题, 按钮)。概览后是全部 / 收藏 / 单局详情 / 策略标识；全部记录的一页（page）后是其他各页、
     这一页的单局详情、返回概览；策略标识后是返回概览。"""
@@ -579,7 +579,7 @@ async def _daily() -> None:
 
 
 async def prune_history() -> None:
-    """删掉已经不绑定的明日方舟角色的对局记录（别的赛季的留着）。体检清掉的、14 天内还可能绑回来的先留着。"""
+    """清理已解绑角色的所有赛季对局，仍在体检备份里、可能绑回来的角色先保留。"""
     from plugins.skland_health.returning import may_return  # 用到时才导入：不依赖插件的加载顺序
 
     try:
@@ -596,7 +596,7 @@ async def prune_history() -> None:
 COLD_START_DELAY = 60  # 启动后多少秒补做第一次统计（还没有任何榜单时）
 
 
-async def _count_after_start(multi_only: bool = False) -> None:
+async def _count_after_start(multi_only: bool) -> None:
     await asyncio.sleep(COLD_START_DELAY)
     with contextlib.suppress(Exception):  # 原因 collect 已记下
         await collect(multi_only)
@@ -715,8 +715,11 @@ def visible(standings: list[Standing], bound: set[int]) -> list[Standing]:
 
 async def _names(asked: Asked, rows: list[Standing]) -> dict[int, tuple[str, bool]]:
     """成员 -> (显示的名字, 是否本群)。"""
-    async with get_session() as session:
-        here = names_here(asked, await members_by_openid(session))
+    here: dict[int, str] = {}
+    if people := roster(asked):
+        async with get_session() as session:
+            members = await members_by_openid(session, {one.id for one in people})
+        here = names_here(people, members)
     return {row.owner: (here.get(row.owner) or row.name, row.owner in here) for row in rows}
 
 

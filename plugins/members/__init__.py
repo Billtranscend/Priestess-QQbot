@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Collection
 from typing import Annotated
 
 from sqlalchemy import select
@@ -22,6 +23,7 @@ from priestess.app import on_start
 from priestess.commands import Asked, provide
 from priestess.database import get_session
 from priestess.paths import data_dir
+from priestess.qq.people import Member
 
 from . import last_numbers
 from .model import OPENID, Bind, User
@@ -34,19 +36,28 @@ async def owner_id_of(session: AsyncSession, openid: str) -> int | None:
     return await session.scalar(select(Bind.bind_id).where(Bind.platform == OPENID, Bind.platform_id == openid))
 
 
-async def members_by_openid(session: AsyncSession) -> dict[str, int]:
-    """openid -> 成员编号，全部成员。"""
+async def members_by_openid(session: AsyncSession, openids: Collection[str] | None = None) -> dict[str, int]:
+    """openid -> 成员编号。不指定范围时给全员采集用。"""
     query = select(Bind.platform_id, Bind.bind_id).where(Bind.platform == OPENID)
+    if openids is not None:
+        if not openids:
+            return {}
+        query = query.where(Bind.platform_id.in_(openids))
     return dict((await session.execute(query)).tuples().all())
 
 
-def names_here(asked: Asked, members: dict[str, int]) -> dict[int, str]:
+def roster(asked: Asked) -> list[Member]:
+    """查身份和取群名片用同一份名单，私聊没有群成员。"""
+    return bot.people.members_of(asked.message.chat.id) if asked.in_group else []
+
+
+def names_here(people: list[Member], members: dict[str, int]) -> dict[int, str]:
     """他问的这个群里有哪些成员：成员编号 -> 群里怎么称呼，不知道的是空的；私聊里谁都没有。
 
     members 是 members_by_openid 给的。两个 QQ 合成一个成员、又都在群里的，用排在前面的那个名字。
     """
     names: dict[int, str] = {}
-    for one in bot.people.members_of(asked.message.chat.id) if asked.in_group else ():
+    for one in people:
         if one.id in members:
             names.setdefault(members[one.id], one.name.strip())
     return names

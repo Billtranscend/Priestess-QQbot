@@ -99,6 +99,9 @@ i, s, u, em { font-style: normal; text-decoration: none; }
 .area h4 { display: flex; align-items: baseline; font-size: 24px; line-height: 32px; font-weight: 900; }
 .area h4 i { margin-left: 10px; font: 600 21px var(--ef-num); color: #c4c4c4; }
 .area h4 span { margin-left: auto; font-size: 17px; font-weight: 400; color: var(--ef-sub); }
+/* 单出来的那个地区占一整行，据点横着排 */
+.area:last-child:nth-child(odd):not(:first-child) { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); column-gap: 30px; }
+.area:last-child:nth-child(odd):not(:first-child) h4 { grid-column: 1 / -1; }
 .area .sum { font: 600 21px/24px var(--ef-num); color: var(--ef-ink); }
 .area .sum s { font-size: .76em; }
 .town { display: grid; grid-template-columns: 1fr auto; margin-top: 4px; font-size: 18px; line-height: 24px; color: #dcdcdc; }

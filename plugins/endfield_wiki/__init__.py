@@ -124,8 +124,8 @@ async def rich_css(index: dict) -> str:
     return _rich_css_cache[key]
 
 
-async def _cached_image(url: str, name: str) -> str:
-    """存着的一张图的地址，没有就下载。索引重建（游戏更新）以后第一次用到时重新下载：同一个编号的图可能换了样子。"""
+async def _cached_image(url: str, name: str, *, missing: set[str] | None = None) -> str:
+    """图片缺失、为空或比索引旧时下载，同一编号的图可能换样。更新失败时仍用已有的非空图片。"""
     path = IMAGE_DIR / name
     kept = path.exists() and path.stat().st_size > 0
     try:
@@ -134,7 +134,7 @@ async def _cached_image(url: str, name: str) -> str:
             async with asyncio.timeout(RENEW_LIMIT if kept else IMAGE_LIMIT), data.http_client() as client:
                 response = await client.get(url, timeout=20)
                 response.raise_for_status()
-            # 存下的图不会再下载：图源出故障时用 200 回的网页或空内容不能存
+            # 图源出故障时也可能返回 200，不能让网页或空内容覆盖旧图。
             if not response.content or not response.headers.get("content-type", "").startswith("image/"):
                 raise ValueError("not a picture")
             tmp = path.with_name(f"{path.name}.{os.getpid()}.{time.monotonic_ns()}.part")  # 两个请求同时下载同一张也不会互相删掉
@@ -142,6 +142,8 @@ async def _cached_image(url: str, name: str) -> str:
             tmp.replace(path)
         return path.as_uri()
     except Exception as e:
+        if missing is not None and isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404:
+            missing.add(name)
         logger.warning(f"Endfield wiki image unavailable{', the old one is used' if kept else ''}: {type(e).__name__}")
         return path.as_uri() if kept else ""
 
@@ -493,17 +495,17 @@ async def sync(force: bool = False) -> str:
         await _deliver_pending()
 
 
-async def _late_files(client: httpx.AsyncClient, state: dict) -> bool:
+async def _late_files(client: httpx.AsyncClient, state: dict) -> tuple[bool, data.StageIndex | None]:
     """同一个版本里，另外发布的文件（刷怪、buff、增辉条件）晚到了或者换过：要重建。问不到时当作没换，下一轮再问。"""
     kept = state.get("files")
     if not kept or time.time() - state.get("synced_at", 0) < LATE_FILES_SECONDS:
-        return False
+        return False, None
     before = kept["index"]
     try:
         late = await data.changed(client, kept)
     except (httpx.HTTPError, LookupError, ValueError) as e:
         logger.warning(f"Endfield wiki: files outside the tables not checked: {type(e).__name__}")
-        return False
+        return False, None
     if kept["index"] != before:
         write_json(STATE_FILE, {**_read_json(STATE_FILE, {}), "files": kept})  # 重读：这期间群发可能又记下了几个发过的群
     return late
@@ -521,8 +523,11 @@ async def _sync(force: bool) -> str:
             manifest = await data.fetch_manifest(client)
             latest = next(v for v in manifest["versions"] if v["id"] == manifest["latest"])
             previous = state.get("version")
-            if latest["id"] == previous and not force and not await _late_files(client, state):  # 没有索引时 outdated 已经要求重建
-                return f"已是最新版本 {previous}"
+            listing = None
+            if latest["id"] == previous == current.get("version") and not force:
+                late, listing = await _late_files(client, state)
+                if not late:
+                    return f"已是最新版本 {previous}"
             if previous and latest.get("publishedAt", "") < state.get("published", "") and not force:
                 # CDN 偶尔给出过期的清单：不退回旧版本（否则回到新版本时又会把同一批新内容通知一遍）
                 return f"清单里的 {latest['id']} 比已收录的 {previous} 旧，不处理"
@@ -532,8 +537,18 @@ async def _sync(force: bool) -> str:
             data.remove_tree(table_dir)
             building = INDEX_FILE.with_name("index.building.json")
             try:
-                files = await data.download_tables(client, latest["tableCfgPath"], table_dir)
-                counts = await asyncio.to_thread(data.build_index, table_dir, latest, building)
+                files = await data.download_tables(client, latest["tableCfgPath"], table_dir, listing)
+                del listing
+                build = asyncio.create_task(asyncio.to_thread(data.build_index, table_dir, latest, building))
+                try:
+                    counts = await asyncio.shield(build)
+                except asyncio.CancelledError:
+                    # 取消协程停不下写线程。即使再次取消，也要等它退出才能清理临时文件、让下一轮接手。
+                    done = asyncio.gather(build, return_exceptions=True)
+                    while not done.done():
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await asyncio.shield(done)
+                    raise
                 new_index = await asyncio.to_thread(_read_json, building, {})
                 # 先看一眼再替换：AKEData 改了字段名时，可能建出一份几乎是空的索引，那样所有查询都会没反应
                 before = len(old_index.get("operators") or {})

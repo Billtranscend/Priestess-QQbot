@@ -453,7 +453,7 @@ def _share(count: int, total: int) -> str:
     return f"{round(count / total * 100)}%" if count * 200 >= total else "&lt;1%"
 
 
-def _weapons_box(weapons: list[dict], carriers: int, min_sample: int, most: Limits = Limits()) -> str:
+def _weapons_box(weapons: list[dict], carriers: int, min_sample: int, most: Limits) -> str:
     """推荐武器：群友给这个干员装备最多的几把，weapons 每把是 {"name", "rarity", "count", "own": 是不是专武, "src": 图}。
     carriers 是一共统计了几个人，0 是人还太少，列的是游戏自己推荐的。"""
     if not weapons:

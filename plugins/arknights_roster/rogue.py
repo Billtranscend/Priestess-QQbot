@@ -210,7 +210,7 @@ def _run(record: Record, number: int) -> str:
     )
 
 
-def overview_html(data: RogueData, topic_id: str, name: str, own: bool = True) -> str:
+def overview_html(data: RogueData, name: str, own: bool = True) -> str:
     """总览页。own：看的是自己的；看群友的不写怎么看单局详情，那个指令只出自己的对局。"""
     history, doctor = data.history, data.gameUserInfo
     top = f"{history.mode} · {history.modeGrade}" if history.mode else NONE
@@ -437,7 +437,7 @@ async def show_overview(
     ids.update(
         char.id for record in history.favourRecords + history.records[:RECENT_SHOWN] for char in record.lastChars
     )
-    await _send_page(lambda: overview_html(data, topic_id, name, own), ids, own)
+    await _send_page(lambda: overview_html(data, name, own), ids, own)
     if own:
         _remember(owner, topic_id, role)
         # 无文字兜底：图上已有结果，图后再跟一条文字会刷屏。

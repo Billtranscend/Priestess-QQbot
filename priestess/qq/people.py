@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -204,6 +204,17 @@ class People:
     def open_groups(self) -> set[str]:
         """我能主动往里发的群。没有主动发过、不知道开没开的也算。"""
         return {group.id for group in self.groups() if not group.muted}
+
+    def groups_of(self, people: Collection[str], *, admins_only: bool = False) -> list[Group]:
+        """这些人还在的群。按群表顺序，每群只列一次。"""
+        if not people:
+            return []
+        admins = " AND m.role IN ('owner', 'admin')" if admins_only else ""
+        return self.groups(
+            "WHERE openid IN (SELECT m.group_openid FROM members m "
+            f"WHERE m.openid IN (SELECT value FROM json_each(?)) AND {_STILL_IN}{admins}) ORDER BY rowid",
+            json.dumps([*people]),
+        )
 
     def forget_group(self, group: str) -> bool:
         """我不在这个群了（被移出或群已解散）：删掉关于它的一切，返回原来有没有记着它。

@@ -8,7 +8,7 @@ from collections import Counter
 from contextvars import Context
 
 from plugins.skland.db_handler import get_accounts
-from plugins.skland.nightly import sign_account
+from plugins.skland.nightly import SIGN_GAMES, sign_accounts
 from plugins.skland.services.sign import sign_failed
 from priestess import logger
 from priestess.app import in_background
@@ -60,11 +60,10 @@ async def sign_once(owner_id: int) -> dict[str, int]:
     """为成员的每个角色签到；返回用于日志的计数。今天已经签过的角色会回答“重复签到”，这不算失败。"""
     async with get_session() as session:
         account_ids = [account.id for account in await get_accounts(owner_id, session)]
+    entries, broken = await sign_accounts(account_ids, SIGN_GAMES, "Sign-in after binding")
     stats = Counter()
-    for account_id in account_ids:
-        for game in ("arknights", "endfield"):
-            broken = [0]
-            for entry in await sign_account(account_id, game, broken, "Sign-in after binding"):
-                stats[f"{game}_{'failed' if sign_failed(entry['result']) else 'ok'}"] += 1
-            stats[f"{game}_failed"] += broken[0]
+    for game, results in entries.items():
+        for entry in results:
+            stats[f"{game}_{'failed' if sign_failed(entry['result']) else 'ok'}"] += 1
+        stats[f"{game}_failed"] += broken[game]
     return dict(+stats)

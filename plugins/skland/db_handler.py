@@ -8,7 +8,7 @@ from __future__ import annotations
 from loguru import logger
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import contains_eager
 
 from .model import Character, CharacterDefault, SkUser
 
@@ -31,7 +31,7 @@ async def get_user_characters(owner_id: int, app_code: str | None, session: Asyn
         select(Character)
         .join(Character.account)
         .where(SkUser.owner_id == owner_id)
-        .options(joinedload(Character.account))
+        .options(contains_eager(Character.account))
         .order_by(SkUser.id, Character.channel_master_id, Character.role_id)
     )
     if app_code is not None:
@@ -48,12 +48,11 @@ async def get_default_character(owner_id: int, app_code: str, session: AsyncSess
             CharacterDefault.owner_id == owner_id, CharacterDefault.app_code == app_code,
             Character.app_code == app_code, SkUser.owner_id == owner_id,
         )
-        .options(joinedload(Character.account))
+        .options(contains_eager(Character.account))
     )
 
 
-async def get_character_by_index(owner_id: int, app_code: str, index: int, session: AsyncSession) -> Character | None:
-    roles = await get_user_characters(owner_id, app_code, session)
+def character_by_index(roles: list[Character], index: int) -> Character | None:
     return roles[index - 1] if 1 <= index <= len(roles) else None
 
 

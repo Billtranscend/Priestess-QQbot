@@ -67,8 +67,8 @@ async def to_groups(content: Content, done: list[str], saved: Callable[[], None]
     done 是不用再发的群，跳过。发之前就记进去、调用 saved 存下：进程这时停掉，重启后宁可漏也不发两遍。只有 FAILED 的
     再拿掉，调用方以后可以补。reached 只记真正收到的。
     """
-    groups, is_open = [group.id for group in bot.people.groups()], bot.people.open_groups()
-    left = [group for group in groups if group not in done]
+    groups = bot.people.groups()
+    left = [group for group in groups if group.id not in done]
     outcomes = Counter({SKIPPED: len(groups) - len(left)})
 
     async def one(group: str) -> None:
@@ -86,7 +86,7 @@ async def to_groups(content: Content, done: list[str], saved: Callable[[], None]
         saved()
         await asyncio.gather(*map(one, batch))
 
-    first, others = ([group for group in left if (group in is_open) is wanted] for wanted in (True, False))
+    first, others = ([group.id for group in left if group.muted is muted] for muted in (False, True))
     logger.info(f"Group notice: sending, {len(first)} groups at once, {len(others)} that take no pushes")
     batches = enumerate(batched(first, AT_ONCE))
     try:  # 每批在自己的那一分钟开始，不等前一批里慢的

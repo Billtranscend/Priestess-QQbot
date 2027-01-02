@@ -122,8 +122,8 @@ def _frac(top: str, bottom: str) -> str:
     return f"<mfrac><mrow>{top}</mrow><mrow>{bottom}</mrow></mfrac>"
 
 
-def _math(body: str, block: bool = True) -> str:
-    return f'<math{" display=\"block\"" if block else ""}><mrow>{body}</mrow></math>'
+def _math(body: str) -> str:
+    return f'<math display="block"><mrow>{body}</mrow></math>'
 
 
 def _how(look: Look, boards: list[tuple[Board, list]]) -> str:

@@ -28,6 +28,8 @@ from plugins.ark_tables import gacha_table_data, generic_name
 from plugins.shared import write_json
 from plugins.skland.schemas.garrison import GarrisonIndex
 from plugins.skland.services.gacha import ark_ups
+from plugins.skland_resource_resilience.ark_data import Revision
+from plugins.skland_resource_resilience.download import one_word
 
 REPO = "yuanyan3060/ArknightsGameResource"
 RAW = f"https://raw.githubusercontent.com/{REPO}"
@@ -43,7 +45,7 @@ USER_AGENT = "QQBot-GameCalendar/1.0 (non-commercial QQ group bot; activity cale
 KEEP_ENDED = 30 * 86400  # 结束超过这么久的活动不保留
 PERMANENT = 180 * 86400  # 开放时间比这更长的卡池（归航寻访……）不算限时
 NEW_MODE = 7 * 86400  # 持续一年的模式在开放后保留这么久（日历在开放前后一周内显示它）
-SCHEMA = 3
+SCHEMA = 4  # 缓存的版本号必须同时对应活动和卡池，不能信任可能混用两版的索引。
 GARRISON_ISSUE = "卫戍协议活动表或敌人图鉴无法读取，请核对游戏表"
 ACTIVITY_WORDS = (("签到", "签到"), ("登录", "签到"), ("合作", "合作"), ("纪念", "纪念"))
 QUOTED_NAME = re.compile(r'「[^」]*」|【[^】]*】|“[^”]*”|『[^』]*』|《[^》]*》|"[^"]*"')
@@ -148,31 +150,43 @@ def load(cache_file: Path) -> dict:
         return {}
 
 
-async def refresh(cache_file: Path, on_new_version: Callable[[], Awaitable[None]]) -> str:
+async def refresh(cache_file: Path, on_new_version: Callable[[str], Awaitable[Revision | None]]) -> str:
     """把索引更新到最新。返回做了什么（什么都没做时为 "unchanged"）。
 
     游戏数据出了新版本，先等 on_new_version 把大家共用的那几张表也更新了：
     卡池页、欧非榜、开盒不用等到第二天早上的检查。"""
     cached = load(cache_file)
     async with httpx.AsyncClient(timeout=httpx.Timeout(90, connect=20), follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
-        version = (await _fetch(client, VERSION_URL)).text.strip()
+        version = one_word((await _fetch(client, VERSION_URL)).content)
         if cached.get("version") == version and cached.get("schema") == SCHEMA:
             return "unchanged"
-        await on_new_version()
+        revision = await on_new_version(version)
         try:
             # 从认准的提交取：网址写 main 的话，CDN 可能还给几分钟前的旧表，配着新版本号存下来，到下个版本才会再取
-            commit = (await _fetch(client, COMMIT_URL)).json()["object"]["sha"]
-            tables = [(await _fetch(client, f"{RAW}/{commit}/gamedata/excel/{name}")).json() for name in TABLES]
-            activities, pools = build(*tables, time.time())
+            if revision and revision.version == version:
+                commit, gacha = revision.commit, revision.pools
+            else:
+                commit = (await _fetch(client, COMMIT_URL)).json()["object"]["sha"]
+                if revision and commit == revision.commit:
+                    return "unchanged"
+                # 等过资源锁或共用表更新失败时也要核对，提交接口可能还停在旧版本。
+                if one_word((await _fetch(client, f"{RAW}/{commit}/version")).content) != version:
+                    return "unchanged"
+                gacha = None
+            base = f"{RAW}/{commit}/gamedata/excel"
+            activity = (await _fetch(client, f"{base}/{TABLES[0]}")).json()
+            if gacha is None:
+                gacha = (await _fetch(client, f"{base}/{TABLES[1]}")).json()
+            activities, pools = build(activity, gacha, time.time())
         except BROKEN as e:
             logger.warning(f"Arknights calendar: game data not rebuilt, the old one is kept: {type(e).__name__}")
             return "unchanged"
         garrison = cached.get("garrison", {})
         issue = False
-        if tables[0].get("autoChessData"):
+        if activity.get("autoChessData"):
             try:
-                handbook = await _fetch(client, f"{RAW}/{commit}/gamedata/excel/enemy_handbook_table.json")
-                garrison = garrison_index(tables[0], handbook.json()).model_dump(mode="json")
+                handbook = await _fetch(client, f"{base}/enemy_handbook_table.json")
+                garrison = garrison_index(activity, handbook.json()).model_dump(mode="json")
             except (httpx.HTTPError, TimeoutError) as e:
                 logger.warning(f"Arknights calendar: handbook request failed: {type(e).__name__}")
                 version = ""  # 请求失败才重试；已发布的坏表反复下载也不会变好
@@ -185,6 +199,7 @@ async def refresh(cache_file: Path, on_new_version: Callable[[], Awaitable[None]
     if not activities or not pools:
         logger.warning(f"Arknights calendar: the new tables hold {len(activities)} activities and "
                        f"{len(pools)} pools, the old list is kept for the empty one")
+        version = ""  # 沿用旧列表时还没收齐，下一轮继续检查。
     activities = activities or cached.get("game_activities") or []
     pools = pools or cached.get("pools") or []
     cache_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

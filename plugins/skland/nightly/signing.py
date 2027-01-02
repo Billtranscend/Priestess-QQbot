@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 
 from loguru import logger
@@ -96,10 +97,23 @@ async def sign_games(
     return entries
 
 
-async def sign_account(account_id: int, game: str, broken: list[int], label: str = "Nightly sign-in") -> list:
-    """只签一款游戏的角色（绑定后的那次签到用它）。"""
-    job = SignWork()
-    read = await accounts.read_accounts({account_id: None}, (game,))
-    entries = await sign_games(read[account_id], (game,), job, label)
-    broken[0] += len(job.errors)
-    return entries[game]
+async def sign_accounts(
+    account_ids: list[int], games: tuple[str, ...], label: str,
+) -> tuple[dict[str, list[SignCacheEntry]], Counter[str]]:
+    """成员发签到指令和绑定后共用：一次读出成员的角色，按账号签到，分别统计每款游戏没有结果的异常。"""
+    entries: dict[str, list[SignCacheEntry]] = {game: [] for game in games}
+    broken: Counter[str] = Counter()
+    if not account_ids:
+        return entries, broken
+    read = await accounts.read_accounts(dict.fromkeys(account_ids), games)
+    for account_id in account_ids:
+        account = read[account_id]
+        job = SignWork()
+        signed = await sign_games(account, games, job, label)
+        for game in games:
+            entries[game].extend(signed[game])
+        if None in job.errors:  # 账号本身读不出，两款游戏都没法签
+            broken.update(games)
+        if isinstance(account, SignAccount):
+            broken.update(role.app_code for role in account.roles if role.id in job.errors)
+    return entries, broken

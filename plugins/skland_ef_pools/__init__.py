@@ -49,17 +49,21 @@ _next_ask: dict[str, float] = {}  # 卡池 id -> 什么时候可以再去要它�
 _seen: dict = {"index": None}  # 上次构建卡池表时 wiki 索引的 mtime
 
 
-def _read(path) -> dict:
+def _read_table() -> dict:
+    """已下架的池只剩这一份，只有首次部署缺文件才从空表开始。"""
     try:
-        data = json.loads(path.read_text("utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(ef_gacha_pool_data.path.read_text("utf-8"))
+    except FileNotFoundError:
+        if ef_gacha_pool_data.pool_table:
+            raise
         return {}
-    return data if isinstance(data, dict) else {}
+    ef_gacha_pool_data.parse(data)
+    return data
 
 
-def _index_mtime() -> float | None:
+def _index_mtime() -> int | None:
     try:
-        return endfield_wiki.INDEX_FILE.stat().st_mtime
+        return endfield_wiki.INDEX_FILE.stat().st_mtime_ns
     except OSError:
         return None
 
@@ -90,9 +94,16 @@ def _to_ask(pools: dict, index: dict) -> list[str]:
 
 def _add_shipped_art(pools: dict) -> None:
     """表里还没有图的卡池先用随代码带的；已经有的不动。"""
-    for pool_id, art in _read(SHIPPED_ART).items():
+    try:
+        shipped = json.loads(SHIPPED_ART.read_text("utf-8"))
+        if not isinstance(shipped, dict):
+            raise ValueError("invalid banners")
+    except (OSError, ValueError) as e:
+        logger.warning(f"Endfield pool banners not readable: {type(e).__name__}")
+        return
+    for pool_id, art in shipped.items():
         entry = pools.get(pool_id)
-        if entry is not None and not any(entry.get(f) for f in ART_FIELDS):
+        if entry is not None and isinstance(art, dict) and not any(entry.get(f) for f in ART_FIELDS):
             entry.update({f: url for f, url in art.items() if not entry.get(f)})
 
 
@@ -117,7 +128,7 @@ async def _add_art(pools: dict, index: dict) -> None:
                 pools[pool_id][CHECKED] = index.get("version", "")  # 问到了，有没有横幅都是：同一版本内不必每小时、每次重启再问
 
 
-def _write(path, pools: dict) -> None:
+def _write(path: Path, pools: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     write_json(path, pools, ensure_ascii=False, separators=(",", ":"))
 
@@ -126,22 +137,31 @@ async def refresh() -> bool:
     """用 wiki 索引和文件重建卡池表；文件有变化时返回 True。"""
     async with _lock:
         path = ef_gacha_pool_data.path
-        mtime = _index_mtime()
-        index = endfield_wiki._index() or {}  # 和资料库查询共用同一份按修改时间缓存的索引
-        built = index.get("gacha_pools") or {}
-        old = _read(path)
-        pools = {pool_id: dict(entry) for pool_id, entry in old.items() if isinstance(entry, dict)}
-        for pool_id, entry in built.items():
-            pools[pool_id] = {**pools.get(pool_id, {}), **entry}
-        for pool_id, entry in pools.items():  # 没有名字的一行会让整张表读不出来：先用 id 代替
-            if not entry.get("pool_name"):
-                entry["pool_name"] = pool_id
-        _add_shipped_art(pools)
-        try:
-            async with asyncio.timeout(ART_LIMIT):
-                await _add_art(pools, index)
-        except TimeoutError:  # 图以后再要，新卡池先进表
-            logger.warning(f"Endfield pool art not finished in {ART_LIMIT}s, the table is updated without the rest")
+        old = _read_table()
+        deadline = asyncio.get_running_loop().time() + ART_LIMIT
+        for _ in range(2):
+            mtime = _index_mtime()
+            index = endfield_wiki._index() or {}
+            pools = {pool_id: dict(entry) for pool_id, entry in old.items()}
+            for pool_id, entry in (index.get("gacha_pools") or {}).items():
+                row = pools.setdefault(pool_id, {})
+                row.update(entry)
+                if not row.get("pool_name"):
+                    row["pool_name"] = pool_id
+            _add_shipped_art(pools)
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await _add_art(pools, index)
+            except TimeoutError:  # 图以后再要，新卡池先进表
+                logger.warning(f"Endfield pool art not finished in {ART_LIMIT}s, the table is updated without the rest")
+            if _index_mtime() == mtime:
+                break
+            # 等图时索引换了，旧池名和这批图不能一起发布。只重问正常回答过的池，失败的仍要等。
+            for pool_id, entry in pools.items():
+                if entry.get(CHECKED) != old.get(pool_id, {}).get(CHECKED):
+                    _next_ask.pop(pool_id, None)
+        else:
+            raise ValueError("wiki index changed twice during pool refresh")
         parsed = ef_gacha_pool_data.parse(pools)  # 表坏了会抛 ValueError：保留已加载的那份
         changed = pools != old
         if changed:
@@ -155,20 +175,20 @@ async def refresh() -> bool:
 
 async def load() -> bool:
     """更新卡池表，有变化时返回 True。更新不了时抛 RequestException，已加载的表照用。"""
-    if not (endfield_wiki._index() or {}).get("gacha_pools") and not _read(ef_gacha_pool_data.path):
-        raise RequestException(NO_INDEX)
     try:
-        return await refresh()
+        if (endfield_wiki._index() or {}).get("gacha_pools") or _read_table():
+            return await refresh()
     except Exception as e:
         raise RequestException(type(e).__name__) from e
+    raise RequestException(NO_INDEX)
 
 
 @scheduler.scheduled_job("interval", minutes=REFRESH_MINUTES, id="skland_ef_pools_refresh", max_instances=1,
                          coalesce=True)
 async def _refresh_when_needed() -> None:
-    if _index_mtime() == _seen["index"] and not _to_ask(_read(ef_gacha_pool_data.path), endfield_wiki._index() or {}):
-        return
     try:
+        if _index_mtime() == _seen["index"] and not _to_ask(_read_table(), endfield_wiki._index() or {}):
+            return
         await refresh()
     except (OSError, ValueError, TypeError) as e:
         logger.warning(f"Endfield pool table not refreshed: {type(e).__name__}")

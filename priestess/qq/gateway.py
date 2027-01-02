@@ -60,6 +60,9 @@ class Gateway:
         self._resumes, self._resumed_by = 0, 0.0  # 拿旧会话试了几次，还一件事都没来；最晚等到什么时候
         self._online = False
         self._url, self._asked_at = "", float("-inf")
+        self._reset_at: float | None = None  # 额度用完后，等到这时再问；恢复旧会话不占额度
+        self._finding: asyncio.Task[None] | None = None
+        self._waiting = 0
         self._logins = deque([float("-inf")] * 2, maxlen=2)  # 最近两次鉴权的时刻
         self._early: deque[Happened] = deque(maxlen=EARLY_EVENTS)
 
@@ -97,26 +100,48 @@ class Gateway:
     async def find_address(self) -> None:
         """问网关地址，刚问过的不再问。问不到就用上次的；从来没问到过、或者要重新鉴权而今天的次数用完了，等到行了为止。
 
-        启动时提前问一次，和 run 可能同时在问：还没有地址的，刚问过也再问。"""
-        if self._url and time.monotonic() - self._asked_at < IDENTIFY_GAP:
-            return
+        启动时的预取和 run 可能重叠，连同重试和等待额度一起共用。"""
+        if self._finding is None:
+            if self._url and self._reset_at is None and time.monotonic() - self._asked_at < IDENTIFY_GAP:
+                return
+            self._finding = asyncio.create_task(self._ask_address())
+        self._waiting += 1
+        try:
+            await asyncio.shield(self._finding)
+        finally:
+            self._waiting -= 1
+            if not self._waiting:
+                task, self._finding = self._finding, None
+                if not task.done():  # 最后一个等地址的也被取消了，不能留下一个一直重试的任务
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+
+    async def _ask_address(self) -> None:
         while True:
+            if self._reset_at is not None and (wait := self._reset_at - time.monotonic()) > 0:
+                if self._session and self._url:
+                    return
+                await asyncio.sleep(wait)
             self._asked_at = time.monotonic()
             try:
                 found = await self.platform.gateway()
             except Exception as e:
                 why = e if isinstance(e, PlatformError) else type(e).__name__
-                if self._url:
+                if self._url and (self._session or self._reset_at is None):
                     logger.warning(f"Gateway: address not read ({why}); the last one is used")
                     return
                 logger.error(f"Gateway: address not read ({why}); next try in {IDENTIFY_GAP:.0f} s")
                 await asyncio.sleep(IDENTIFY_GAP)
                 continue
-            if found.remaining > 0 or self._session:
-                self._url = found.url
+            self._url = found.url
+            if found.remaining > 0:
+                self._reset_at = None
+                return
+            self._reset_at = time.monotonic() + max(IDENTIFY_GAP, found.reset_after)
+            if self._session:
                 return
             logger.error(f"Gateway: no session starts left today; next try in {found.reset_after:.0f} s")
-            await asyncio.sleep(max(IDENTIFY_GAP, found.reset_after))
 
     def _closed(self, code: int | None) -> None:
         logger.warning(f"Gateway: closed by the platform (code {code})" if code else "Gateway: connection lost")

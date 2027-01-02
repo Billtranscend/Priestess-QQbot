@@ -7,16 +7,16 @@
     /mrfz抽卡记录 将雪投火  只看叫这个名字的卡池，写一部分也行
 
 图是本项目自己画的（page.py：明日方舟终端风格，版式照 /zmd抽卡记录）。和 /zmd抽卡记录 一样，
-记录一次只看一类：不带参数的指令不画图，回答记录里每类卡池一个按钮，另有一个拉取最新记录的
-按钮（刚拉取过时没有）；选中的那一类画出来，其他类的按钮跟在后面。看别人的记录（/mrfz抽卡记录 @群友）也一样，
+记录一次只看一类。不带参数时先发每类卡池的按钮和拉取按钮（刚拉取过时没有），按钮发不出就画第一类。
+给本人补小黑盒提醒时，发菜单前可能要取角色卡。选中的那一类画出来，其他类的按钮跟在后面。看别人的记录也一样，
 只是引用指令回复、没有拉取按钮，按钮带编号认人（plugins/command_words.py 的 code_for）。
 一张图放不下时分页。一次只发一页，默认第一页，点图后的按钮翻页，
 也可以发 /mrfz抽卡记录 限定池 第2页。
 
-此外，成员绑定的每个账号下的每个明日方舟角色每天同步一次，和终末地同在 00:05 开始
-（有自己的队列和 worker，用同一个 Queue 类；登录已过期时的处理也一样）。官方 API 只保留有限时间内的抽卡记录，所以游戏
-不再返回的记录，这里保存的仍然在。绑定之后（plugins.skland_bind_sign）立刻排一次同步，结束时通知
-sync_listeners。
+和终末地一样，夜间同步从 00:05 起等签到结束，按成员排队。取出每日任务后先看活跃档，轮到时才同步
+该成员各账号下的明日方舟角色。两款游戏各有队列和 worker，共用 Queue 类和登录过期的处理规则。
+官方 API 只保留有限时间内的记录，这里仍保留更早的记录。绑定后立刻排一次同步，跳过活跃档判断，
+结束时通知 sync_listeners。
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ import functools
 import re
 import sqlite3
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,6 +50,7 @@ from plugins.skland.replies import OTHER_RESCAN, check_user_character, refused, 
 from plugins.skland.schemas.account import CRED, ark_server
 from plugins.skland.schemas.ark_card import ArkCard
 from plugins.skland.schemas.ark_gacha import GachaInfo
+from plugins.skland.services.accounts import numbered_roles
 from plugins.skland.services.auth import CredentialState, refresh_credentials
 from plugins.skland.services.gacha import group_gacha_records, read_pulls
 from plugins.skland_auto_gacha import PAUSE_SECONDS, fill
@@ -68,7 +70,7 @@ STATE = ROOT / "data/skland_auto_gacha/ark_queue.sqlite3"
 TRIGGER = CronTrigger(hour=DAY_STARTS[0], minute=DAY_STARTS[1], second=0, timezone=TZ)
 DAILY_ID = "skland_auto_arkgacha_daily"
 WORKER_ID = "skland_auto_arkgacha_worker"
-WORKERS = 10  # 同时同步的成员数，每个出口各这么多；问森空岛的速度由 skland_exits 封顶
+WORKERS = 10  # 每个出口的并发人数。skland_exits 只给 zonai.skland.com/api/ 排队，官网和换授权不在其中
 REQUEST_GAP = 2  # 同一个 worker 两个成员之间的秒数
 NO_RECORDS = "还没有保存的抽卡记录，请发送 /mrfz抽卡记录更新 拉取数据"
 OTHER_NO_RECORDS = "对方还没有保存的明日方舟抽卡记录"
@@ -93,10 +95,11 @@ _resume_at = 0.0  # 暂停到这个时刻（time.monotonic）
 KINDS = tuple(layout.TITLES.values())  # 指令后面能写的卡池类型
 CARD_TTL = 120  # 秒：取到的角色卡这么久之内接着用（看完一类卡池接着看下一类，不再取）
 _cards: dict[tuple[int, str], tuple[ArkCard, float]] = {}  # 角色 → （角色卡，取到时的 time.monotonic()）
+type Updated = tuple[int, CredentialState, SimpleNamespace]  # 新增数、登录、拉取时选定的角色
 
 
 def kind_menu(
-    titles: list[str], suffix: str, total: int, fetched: int | None = None, *, own: bool = True
+    titles: list[str], suffix: str, total: int, fetched: int | None, *, own: bool
 ) -> tuple[str, list[list[tuple[str, str]]]]:
     """还没画图之前给成员的选项：记录里每类卡池一个按钮，外加拉取最新记录（刚拉取过时没有，标题写新增了多少；
     看群友的记录时也没有，只有本人能拉取）。`suffix`：按钮指令的结尾，自己的是角色序号，群友的是编号。"""
@@ -109,7 +112,7 @@ def kind_menu(
 
 def after_menu(
     titles: list[str], shown: str, suffix: str, fetched: int | None, hint: str, *,
-    own: bool = True, number: int = 1, total: int = 1,
+    own: bool, number: int, total: int,
 ) -> tuple[str, Rows, str]:
     """图后依次给出翻页、其他卡池和拉取按钮，以及按钮发不出时改发的文字。"""
     title = "**明日方舟抽卡记录** " + (f"{FETCHED.format(fetched)}，" if fetched is not None else "") + f"当前：{shown}"
@@ -130,10 +133,10 @@ def after_menu(
     return title, rows, "\n".join(said)
 
 
-async def show(owner: int, session: AsyncSession, wanted: PullsAsked, *, fetched: int | None = None) -> None:
+async def show(owner: int, session: AsyncSession, wanted: PullsAsked, *, updated: Updated | None = None) -> None:
     """意外出错（包括截图超时：这一页不经过 plugins/skland/render.py）、图没交上去时，至少告诉成员没成功（不能一声不响）。"""
     try:
-        await _show(owner, session, wanted, fetched)
+        await _show(owner, session, wanted, updated)
     except Exception as e:
         if isinstance(e, NotSent) and not e.picture:  # 话没送到不算没画成：再说一句也送不到
             raise
@@ -178,8 +181,8 @@ async def _picture(
     return sheet, await ef_theme.render_page(html, PAGE_WIDTH, scale=SCALE), sheet.number, sheet.total
 
 
-async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, fetched: int | None) -> None:
-    """只用已保存的记录出图；头像和等级仍然来自角色卡。`fetched`：刚由 /mrfz抽卡记录更新 拉取过，新增了多少条。
+async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, updated: Updated | None) -> None:
+    """只用已保存的记录出图；头像和等级仍然来自角色卡。
 
     一次一类：没说看哪类的，先回答每类卡池一个按钮（不画图；要提醒小黑盒时才取角色卡），
     选中的那一类画出来，其他类的按钮跟在后面。看别人的记录引用指令回复，按钮带编号（见 command_words.code_for）。"""
@@ -187,11 +190,26 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, fetch
     if wanted.name:
         kind, char_id, reason = await _wanted_up(wanted.name)
     target_id = viewer_id if own else await member_id(wanted.at)
-    selected = await check_user_character(target_id, viewer_id, session, app_code="arknights", role_index=wanted.role)
-    if selected is None:  # 原因已经发给成员了
-        return
-    user, character = selected
-    pulls = await read_pulls(character.id, session)
+    fetched = None
+    if updated is None:
+        selected = await check_user_character(
+            target_id, viewer_id, session, app_code="arknights", role_index=wanted.role)
+        if selected is None:  # 原因已经发给成员了
+            return
+        user, character = selected
+        pulls = await read_pulls(character.id, session)
+    else:
+        # 核对绑定时只取行号，避免每一抽都带一份账号资料。
+        fetched, user, character = updated
+        owned = select(Character.id).join(Character.account).where(
+            Character.id == character.id, Character.account_id == character.account_id, Character.uid == character.uid,
+            Character.channel_master_id == character.channel_master_id, Character.role_id == character.role_id,
+            Character.app_code == "arknights", SkUser.owner_id == viewer_id,
+        )
+        pulls = await read_pulls(owned.scalar_subquery(), session)
+        if not pulls and await session.scalar(owned) is None:  # 区分解绑和确实没有记录
+            await session.close()
+            await finish(SYNC_FAILED, at_sender=True)
     await session.close()  # 往下要问森空岛、要画图：不占着数据库连接。两个对象已经读出来的照样能用
     if not pulls:
         await finish(OTHER_NO_RECORDS if not own else NO_RECORDS if fetched is None else NONE_FETCHED, reply_to=True)
@@ -217,6 +235,18 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, fetch
     hint = ""
     if hinting and card:
         hint = heybox_hint(summary.since, card.status.registerTs, character.id)
+    if updated is not None:
+        # 拉取记录、等头像时都可能切换默认或重排角色，菜单和翻页要指向刚更新的那个。
+        roles = await numbered_roles(viewer_id, ("arknights",), session)
+        for number, (role, default) in enumerate(roles, 1):
+            if role.id == character.id:
+                if wanted.role is not None or not default:
+                    wanted = replace(wanted, role=number)
+                break
+        else:
+            await session.close()
+            await finish(SYNC_FAILED, at_sender=True)
+        await session.close()
     suffix = ending("arknights", wanted)
     if kind is None:
         title, rows = kind_menu(titles, suffix, summary.pulls, fetched, own=own)
@@ -248,11 +278,14 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, fetch
 
 
 @refresh_credentials
-async def _fetch_card(user: SkUser, character: Character) -> ArkCard:
+async def _fetch_card(user: SkUser | CredentialState, character: Character | SimpleNamespace) -> ArkCard:
     return await SklandAPI.ark_card(CRED(cred=user.cred, token=user.cred_token), character.uid)
 
 
-async def _card(session: AsyncSession, user: SkUser, character: Character, *, tell: bool = False) -> ArkCard | None:
+async def _card(
+    session: AsyncSession, user: SkUser | CredentialState, character: Character | SimpleNamespace,
+    *, tell: bool = False,
+) -> ArkCard | None:
     """角色卡（头像、等级、建号时间）；刷新过的 token 一并存下。这些只是装饰，取不到时返回 None，存着的记录照样出图。
     `tell`：是他自己的，登录过期了就先叫他重新扫码。"""
     key, now = (character.id, character.uid), time.monotonic()
@@ -268,7 +301,7 @@ async def _card(session: AsyncSession, user: SkUser, character: Character, *, te
     except Exception as error:
         logger.warning(f"Arknights role card unavailable: {type(error).__name__}")
         rescan = rescan_text(error) if tell else None
-    await keep_renewed(session, user.id, began, (user.cred, user.cred_token), "Arknights gacha")
+    await keep_renewed(session, character.account_id, began, (user.cred, user.cred_token), "Arknights gacha")
     if rescan:
         await answer(rescan, at_sender=True)
     return card
@@ -296,15 +329,15 @@ async def fetch_pulls(asked: Asked, owner: MemberId, session: AsyncSession) -> N
         await finish(wait, at_sender=True)
     role = role_index(asked)
     try:
-        fetched = await _update(owner, session, role)
+        updated = await _update(owner, session, role)
     except (SklandException, httpx.HTTPError) as e:
         logger.warning(f"Arknights gacha update failed: {type(e).__name__}")
         await finish(SYNC_FAILED, at_sender=True)
-    await show(owner, session, PullsAsked(role=role), fetched=fetched)
+    await show(owner, session, PullsAsked(role=role), updated=updated)
 
 
-async def _update(owner_id: int, session: AsyncSession, role_index: int | None) -> int:
-    """拉取并保存所选角色的新记录，返回新增的条数；拉取不了就说原因，到此为止。"""
+async def _update(owner_id: int, session: AsyncSession, role_index: int | None) -> Updated:
+    """拉取并保存所选角色的新记录，返回新增条数和出图所需的普通值。"""
     selected = await check_user_character(owner_id, owner_id, session, app_code="arknights", role_index=role_index)
     if selected is None:  # 原因已经发给成员了
         await finish()
@@ -312,7 +345,7 @@ async def _update(owner_id: int, session: AsyncSession, role_index: int | None) 
     role = SimpleNamespace(
         id=character.id, account_id=character.account_id, uid=character.uid, access_token=user.access_token,
         app_code=character.app_code, channel_master_id=character.channel_master_id, role_id=character.role_id,
-        nickname=character.nickname)
+        nickname=character.nickname, server_name=character.server_name)
     login = CredentialState(user.access_token, user.cred, user.cred_token)
     await session.rollback()  # 请求期间不持有事务
     if not role.access_token:
@@ -327,7 +360,7 @@ async def _update(owner_id: int, session: AsyncSession, role_index: int | None) 
         await finish(SYNC_FAILED, at_sender=True)
     logger.info(f"Arknights gacha update: {added} new records")
     await _tell_listeners(owner_id, "success", added, True)  # 和排队的同步一样（例如小黑盒导入据此核对）
-    return added
+    return added, login, role
 
 
 # ── the sync ───────────────────────────────────────────────────────────
@@ -458,7 +491,7 @@ def queue_after_binding(owner_id: int) -> bool:
     return True
 
 
-def bind_sync_pending(owner_id: int, *, retries: bool = False) -> bool:
+def bind_sync_pending(owner_id: int, *, retries: bool) -> bool:
     """绑定时排入的同步，第一次尝试还没结束；retries：失败过、还会重试的也算。"""
     return _queue is not None and _queue.waiting(owner_id, retries=retries)
 

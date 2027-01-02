@@ -22,7 +22,7 @@ class SkUser(Model):
     owner_id: Mapped[int] = mapped_column(index=True)  # 成员编号（plugins/members）
     access_token: Mapped[str | None] = mapped_column(Text, nullable=True)  # 重新登录、查抽卡记录都要用
     cred: Mapped[str] = mapped_column(Text)
-    cred_token: Mapped[str] = mapped_column(Text)  # 约 40 分钟失效，用 cred 续期
+    cred_token: Mapped[str] = mapped_column(Text)  # 每小时第 20 分钟统一失效，提前用 cred 续期可能拿到同一个值
     skland_user_id: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # 引号不能去掉：Model 在建类时就求值，写在后面的类这时还没有

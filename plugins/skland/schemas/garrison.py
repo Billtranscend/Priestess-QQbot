@@ -51,7 +51,6 @@ class GarrisonAbilityInfo(BaseModel):
 
 class GarrisonTitleInfo(BaseModel):
     name: str = ""
-    picId: str = ""
 
 
 class GarrisonBossInfo(BaseModel):

@@ -5,8 +5,6 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from plugins.members import owner_id_of
 from plugins.skland.api import BAD_ANSWER, SklandAPI
 from plugins.skland.db_handler import get_accounts, keep_tokens
@@ -59,15 +57,13 @@ NO_ROLES = "没有找到已绑定的明日方舟或终末地角色"
 GAMES = {"arknights": ("明日方舟", _arknights), "endfield": ("终末地", _endfield)}
 
 
-async def _fetch(session: AsyncSession, owner_id: int, game: str) -> Sanity | None:
+async def _fetch(game: str, selected: tuple[SkUser, Character] | None) -> Sanity | None:
     """成员在某个游戏里默认角色的理智（None：没有该角色，或者没读到）。"""
-    selected = await default_role(session, owner_id, game)
     return await GAMES[game][1](*selected) if selected is not None else None
 
 
-async def _why(session: AsyncSession, owner_id: int, game: str, e: SklandException) -> str | None:
+async def _why(game: str, selected: tuple[SkUser, Character] | None, e: SklandException) -> str | None:
     """这款游戏为什么没查到；森空岛里已经没有它的角色时是 None：和没绑过一样，不说。"""
-    selected = await default_role(session, owner_id, game)
     left = await games_left(*selected) if selected is not None and role_refused(e) else None
     if left is None:
         return reason(str(e))
@@ -87,14 +83,15 @@ async def sanity(asked: Asked) -> None:
         if owner_id is None or not await get_accounts(owner_id, session):
             await finish(await not_bound(owner_id), at_sender=True)
         for game, (label, _) in GAMES.items():
+            selected = await default_role(session, owner_id, game)
             try:
-                state = await _fetch(session, owner_id, game)
+                state = await _fetch(game, selected)
             except SklandException as e:
-                if (why := await _why(session, owner_id, game, e)) is not None:
+                if (why := await _why(game, selected, e)) is not None:
                     lines.append(f"{label}：查询失败（{why}）")
                 continue
             if state is None:
-                unread = unread or await default_role(session, owner_id, game) is not None
+                unread = unread or selected is not None
                 continue
             note = "已回满" if state.is_full else f"约 {_remaining(state.full_ts - time.time())}后回满"
             lines.append(f"{label}：理智 {min(state.current, state.maximum)}/{state.maximum}，{note}")

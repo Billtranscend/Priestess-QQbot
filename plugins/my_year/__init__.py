@@ -27,12 +27,12 @@ from plugins.endfield_roster import missing
 from plugins.endfield_roster.query import OperatorQuery
 from plugins.members import MemberId, member_id
 from plugins.open_box import ROLE_SUFFIX
-from plugins.skland.db_handler import get_default_character
 from plugins.skland.errors import RequestException
-from plugins.skland.model import Character, SkUser
+from plugins.skland.model import Character, CharacterDefault, SkUser
 from plugins.skland.replies import SHORT_NAMES, check_user_character
 from plugins.skland.schemas import ark_year, ef_year
 from plugins.skland.services.gacha import read_pulls
+from plugins.skland_roles import default_roles
 from priestess import Asked, AsyncSession, answer, command, finish, logger, send_buttons
 from priestess.qq.outbox import NotSent
 
@@ -51,10 +51,11 @@ CHOICES = (("明日方舟：终末地", f"/zmd{YEAR}"), ("明日方舟", f"/mrfz
 
 
 async def _endfield(session: AsyncSession, user: SkUser, role: Character, owner: int, own: bool) -> Story | None:
-    pulls = await read_pulls(role.id, session)
+    character_id = role.id
+    pulls = await read_pulls(character_id, session)
     card = await load_ef_card(session, user, role, own, ef_year.YearCard)
     kept = await asyncio.to_thread(members_file.one, echo_store.data_file, owner) or {}
-    clears = kept.get("records") or {} if kept.get("character_id") == role.id else {}
+    clears = kept.get("records") or {} if kept.get("character_id") == character_id else {}
     count = None
     if missing.ready():  # 群友持有的名单要读一个大文件，不占着事件循环
         count = len(await asyncio.to_thread(missing.list_missing, {one.charData.name for one in card.chars}, OperatorQuery()))
@@ -63,25 +64,31 @@ async def _endfield(session: AsyncSession, user: SkUser, role: Character, owner:
 
 def _garrison(owner: int, name: str, uid: str) -> tuple[int, int]:
     """卫戍协议这一年打了几局、一共几秒。森空岛只给最近一百局，记下来的常常不全：局数照官方的，差得多时不说时长。"""
-    games, seconds = HISTORY.played(uid, START, END)
-    official = official_games(owner, name) - HISTORY.played(uid, END, FAR)[0]  # 官方的一直往下加，过了年的减掉
+    games, seconds, later = HISTORY.played(uid, START, END, FAR)
+    official = official_games(owner, name) - later  # 官方的一直往下加，过了年的减掉
     return max(games, official), seconds if games >= official * NEARLY_ALL else 0
 
 
 async def _arknights(session: AsyncSession, user: SkUser, role: Character, owner: int, own: bool) -> Story | None:
+    uid = role.uid
     pulls = await read_pulls(role.id, session)
     card = await load_ark_card(session, user, role, own, ark_year.YearCard)
     with contextlib.suppress(Exception):  # 缺的头像不画，照常出图
         await asyncio.wait_for(fill_avatars({one.charId for one in card.chars if this_year(one.gainTime)}), AVATAR_TIMEOUT)
     catalog = gacha_table_data.operator_catalog
-    return arknights.story_of(
-        card, catalog if catalog.entries else gacha_table_data.load_operator_catalog(), pulls, _garrison(owner, card.status.name, role.uid))
+    if not catalog.entries:
+        catalog = gacha_table_data.load_operator_catalog()
+    return arknights.story_of(card, catalog, pulls, _garrison(owner, card.status.name, uid))
 
 
-async def _show(owner: int, session: AsyncSession, game: str, person: str | None, role: int | None) -> None:
+async def _show(
+    owner: int, session: AsyncSession, game: str, person: str | None, role: int | None,
+    selected: tuple[SkUser, Character] | None = None,
+) -> None:
     target = await member_id(person) if person else owner
     own = target == owner
-    selected = await check_user_character(target, owner, session, app_code=game, role_index=role)
+    if selected is None:
+        selected = await check_user_character(target, owner, session, app_code=game, role_index=role)
     if selected is None:  # 原因已经发出
         return
     asked = time.monotonic()
@@ -136,9 +143,10 @@ async def my_year(asked: Asked, owner: MemberId, session: AsyncSession) -> None:
     role = None
     with contextlib.suppress(ValueError):  # 写了别的也照常问看哪一款
         role = _role(asked)
-    bound = [game for game in SHORT_NAMES if await get_default_character(owner, game, session)]
+    bound = (await session.execute(default_roles(*SHORT_NAMES).where(CharacterDefault.owner_id == owner))).all()
     if len(bound) == 1:
-        await _show(owner, session, bound[0], None, role)
+        _, user, character = bound[0]
+        await _show(owner, session, character.app_code, None, role, (user, character) if role is None else None)
         return
     choices = [(game, said + (ROLE_SUFFIX.format(role) if role else "")) for game, said in CHOICES]
     await send_buttons(TITLE, [choices], fallback="\n".join((WHICH, *(f"{game}：{said}" for game, said in choices))))

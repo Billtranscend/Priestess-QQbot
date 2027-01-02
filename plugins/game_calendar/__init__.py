@@ -36,6 +36,7 @@ from plugins import endfield_wiki as wiki
 from plugins import group_notice
 from plugins.endfield_wiki import data as wiki_data
 from plugins.shared import write_json
+from plugins.skland.schemas.ef_gacha import EfGachaContentPool
 from plugins.skland_ef_theme.gacha import weapon_banner
 from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data
 from plugins.skland_resource_resilience import renew_data
@@ -47,7 +48,6 @@ from priestess.paths import data_dir
 from . import arknights, themes
 from .render import WIDTH, Game, calendar_html, notice_html
 from .schemas.arknights import Snapshot as ArkSnapshot
-from .schemas.endfield import Coming
 from .services import ark_ahead, ark_merge, ark_sources, guide, merge, sources
 from .timeline import RENDER, coming_key, listed, open_now, soon_after, turned_permanent
 
@@ -232,8 +232,11 @@ async def _sprite(url: str) -> str:
     """
     folder, _, name = url.rpartition("/")
     spellings = sorted(dict.fromkeys((name, name.lower())), key=lambda one: not (wiki.IMAGE_DIR / one).exists())
+    missing: set[str] = set()
     for spelling in spellings * ART_ATTEMPTS:
-        if src := await wiki._cached_image(f"{folder}/{spelling}", spelling):
+        if spelling in missing:
+            continue
+        if src := await wiki._cached_image(f"{folder}/{spelling}", spelling, missing=missing):
             return src
     return ""
 
@@ -283,17 +286,19 @@ async def _banner(url: str, folder: Path = ART_DIR) -> str:
     return path.as_uri()
 
 
-async def _coming_banners(rows: list[Coming]) -> dict[str, str]:
-    wanted = [row for row in rows if row.art]
-    found = await asyncio.gather(*(_banner(row.art, COMING_ART) for row in wanted))
-    return {coming_key(row): src for row, src in zip(wanted, found) if src}
-
-
-async def _banners(items: list[dict]) -> dict[str, str]:
-    """活动 key -> 本地横幅，只含有横幅的活动。"""
-    wanted = [a for a in items if a.get("art")]
-    sources = await asyncio.gather(*(_banner(a["art"]) for a in wanted))
-    return {a["key"]: src for a, src in zip(wanted, sources) if src}
+async def _banners(wanted: list[tuple[str, str, Path]]) -> dict[str, str]:
+    """同一活动会出现在几组里，多个活动也会借同一张图。按网址取一次，保留每个键。"""
+    folders = {}
+    for _, url, folder in wanted:
+        if not url or folders.setdefault(url, folder) == folder:
+            continue
+        # 通讯和活动的缓存分开清理，同一张图可能只剩后一份。
+        path = _stored(url, folder)
+        if path.is_file() and path.stat().st_size:
+            folders[url] = folder
+    found = await asyncio.gather(*(_banner(url, folder) for url, folder in folders.items()))
+    pictures = dict(zip(folders, found))
+    return {key: pictures[url] for key, url, _ in wanted if pictures.get(url)}
 
 
 def _pool_cache() -> dict:
@@ -303,23 +308,33 @@ def _pool_cache() -> dict:
         return {}
 
 
-async def _endfield_pool_url(pool_id: str, render: bool = False) -> str:
-    """终末地卡池的横幅：先查本地的卡池表，没有再查游戏自己的卡池页（仅限当前卡池）。
-    render：改取武器自身的图片（卡池页的 up6_banner，透明底），用于复刻合并的那一行。"""
+async def _endfield_pool_url(pool_id: str, render: bool = False, *, cutouts: dict[str, str] | None = None) -> str:
+    """终末地卡池的横幅，或武器自身的透明图（render）。本轮取回的透明图留给同一行拼图。"""
     known = ef_gacha_pool_data.get_pool(pool_id)
-    if not render and known and (known.up6_image or known.rotate_image):
-        return known.up6_image or known.rotate_image
+    local = ""
+    if known:
+        local = known.up6_banner if render else known.up6_image or known.rotate_image
     cache = _pool_cache()
     answer = cache.get(pool_id)
     if answer and time.time() - answer["ts"] < (POOL_ART_AGE if answer.get("url") or answer.get("render") else NO_ART_AGE):
-        return answer.get("render" if render else "url", "")
+        cached = answer.get("render" if render else "url", "")
+        if cached and local and cached != local:
+            try:
+                if ef_gacha_pool_data.path.stat().st_mtime > answer["ts"]:
+                    return local
+            except OSError:  # 无法确认表更新过，沿用有效缓存
+                pass
+        return cached or local
+    if local:
+        return local
     url = render_url = ""
     try:
         async with asyncio.timeout(ART_SECONDS), httpx.AsyncClient(timeout=20) as client:
             response = await client.get(POOL_CONTENT_URL, params={"lang": "zh-cn", "pool_id": pool_id, "server_id": "1"})
-        pool = (response.json().get("data") or {}).get("pool") or {}
-        url = pool.get("up6_image") or pool.get("rotate_image") or ""
-        render_url = pool.get("up6_banner") or ""
+        pool = EfGachaContentPool.model_validate((response.json().get("data") or {}).get("pool") or {})
+        url, render_url = pool.up6_image or pool.rotate_image, pool.up6_banner
+        if cutouts is not None and render_url:
+            cutouts[pool_id] = render_url
         cache[pool_id] = {"url": url, "render": render_url, "ts": time.time()}
         POOL_ART_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_json(POOL_ART_FILE, cache, ensure_ascii=False)
@@ -335,11 +350,15 @@ async def _original_url(pool: dict, render: bool = False) -> str:
     return await _endfield_pool_url(pool["original"], render) if pool.get("original") else ""
 
 
-async def _pool_banners(game: Game, pool_rows: list[dict]) -> dict[str, str]:
-    """卡池 key -> 本地横幅。"""
+async def _pool_banners(
+    game: Game, pool_rows: list[dict], other: list[tuple[str, str, Path]] | None = None,
+) -> dict[str, str]:
+    """卡池和同页活动一起取图，以便共用公告横幅。"""
+    cutouts = {}
     if game.key == "endfield":
         pool_rows = [p for p in pool_rows if not p["key"].startswith(merge.EXTRA)]  # 没有游戏卡池 id，查不到横幅
-        urls = [await _endfield_pool_url(p["key"]) or await _original_url(p) for p in pool_rows]  # 逐个请求：每个结果都写进同一个缓存文件
+        # 逐个请求：每个结果都写进同一个缓存文件
+        urls = [await _endfield_pool_url(p["key"], cutouts=cutouts) or await _original_url(p) for p in pool_rows]
     else:
         urls = [p.get("art", "") for p in pool_rows]
     keys, drawn = [p["key"] for p in pool_rows], {}
@@ -347,11 +366,13 @@ async def _pool_banners(game: Game, pool_rows: list[dict]) -> dict[str, str]:
         if game.key == "endfield" and (weapon := p.get("weapon")):
             keys.append(weapon["key"] + RENDER)
             urls.append(await _endfield_pool_url(weapon["key"], render=True) or await _original_url(weapon, render=True))
-        elif game.key == "endfield" and not url and (cutout := await _endfield_pool_url(p["key"], render=True)):
-            drawn[p["key"]] = await _weapon_banner(p["key"], cutout)
-    wanted = [(key, url) for key, url in zip(keys, urls) if url and url.startswith("https://")]
-    sources = await asyncio.gather(*(_banner(url) for _, url in wanted))
-    return {key: src for (key, _), src in zip(wanted, sources) if src} | {key: src for key, src in drawn.items() if src}
+        elif game.key == "endfield" and not url:
+            cutout = cutouts.get(p["key"]) or await _endfield_pool_url(p["key"], render=True)
+            if cutout:
+                drawn[p["key"]] = await _weapon_banner(p["key"], cutout)
+    wanted = [(key, url, ART_DIR) for key, url in zip(keys, urls) if url and url.startswith("https://")]
+    art = await _banners((other or []) + wanted)
+    return art | {key: src for key, src in drawn.items() if src}
 
 
 async def _weapon_banner(pool_id: str, cutout: str) -> str:
@@ -366,22 +387,24 @@ async def _weapon_banner(pool_id: str, cutout: str) -> str:
         return ""
 
 
-async def calendar_picture(game: Game, now: datetime) -> bytes:
-    data = game.load()
+async def calendar_picture(game: Game, now: datetime, data: dict | None = None) -> bytes:
+    if data is None:
+        data = game.load()
     activities, pools = listed(data, now)
-    art = await _banners(activities)
-    art.update(await _pool_banners(game, pools))
-    if banners := [row.banner for row in data.get("ahead", []) if row.banner]:
-        art.update(zip(banners, await asyncio.gather(*(_banner(url, AHEAD_ART) for url in banners))))
+    wanted = [(a["key"], a.get("art", ""), ART_DIR) for a in activities]
+    wanted.extend((row.banner, row.banner, AHEAD_ART) for row in data.get("ahead", []) if row.banner)
     if coming_up := data.get("coming"):
-        art.update(await _coming_banners(coming_up.rows))
-    return await _picture(calendar_html(game, now, art))
+        wanted.extend((coming_key(row), row.art, COMING_ART) for row in coming_up.rows if row.art)
+    art = await _pool_banners(game, pools, wanted)
+    return await _picture(calendar_html(game, now, art, data))
 
 
-async def notice_picture(game: Game, opened: list[dict], now: datetime) -> bytes:
-    data = game.load()
-    art = await _banners(opened + open_now(data["activities"], now) + soon_after(data, now))
-    return await _picture(notice_html(game, opened, now, art), height=600)
+async def notice_picture(game: Game, opened: list[dict], now: datetime, data: dict | None = None) -> bytes:
+    if data is None:
+        data = game.load()
+    rows = opened + open_now(data["activities"], now) + soon_after(data, now)
+    art = await _banners([(a["key"], a.get("art", ""), ART_DIR) for a in rows])
+    return await _picture(notice_html(game, opened, now, art, data), height=600)
 
 
 # ── 开放通知 ────────────────────────────────────────────────────────────
@@ -419,11 +442,10 @@ def _save_progress(state: dict[str, dict]) -> None:
 
 
 def due(items: list[dict], announced: set[str], now: datetime) -> tuple[list[dict], set[str]]:
-    """(现在要通知的活动, 不通知、直接记为已处理的 key)。
+    """从 merge.notices 整理好的活动里选出现在要通知的活动和不通知、直接记为已处理的 key。
 
     后一种是开放太久才发现的、限时转成常驻的，和通知过的活动后来多出来的名字、时间：另一个来源也有了它，以后只剩那一个来源时也认得。
     """
-    items = merge.notices(items)
     known = [a for a in items if a["keys"] & announced or turned_permanent(a, items)]
     started = [a for a in items if a["start"] <= now and a not in known]
     fresh = [a for a in started if now - a["start"] < LATE_LIMIT and (a["end"] is None or now < a["end"])]
@@ -436,7 +458,8 @@ _resting: dict[str, datetime] = {}  # 游戏 → 上一轮有群没发成，到�
 
 
 async def _check_game(game: Game, state: dict[str, dict], now: datetime) -> None:
-    items = merge.notices(game.load()["activities"])
+    data = game.load()
+    items = merge.notices(data["activities"])
     if not items:  # 数据还没同步
         return
     if game.key not in state["announced"]:  # 这个游戏第一次运行：已经开放的都算旧消息
@@ -466,7 +489,7 @@ async def _check_game(game: Game, state: dict[str, dict], now: datetime) -> None
         }
         _save_state(state)
     started = time.time()
-    image = await notice_picture(game, fresh, now)
+    image = await notice_picture(game, fresh, now, data)
     logger.info(f"Activity notice started for {len(fresh)} {game.key} activities, {len(record['done'])} groups already done")
     stats = await group_notice.to_groups(image, record["done"], lambda: _save_progress(state), record["sent"])
     late = now - datetime.fromisoformat(record.setdefault("since", now.isoformat())) >= GIVE_UP
@@ -495,11 +518,15 @@ async def _check() -> None:
                 logger.warning(f"Activity notice check failed for {game.key}: {type(e).__name__}")
 
 
+_arknights_lock = asyncio.Lock()  # 启动刷新也走这里，读版本到写缓存之间不能插进另一轮
+
+
 @scheduler.scheduled_job("interval", minutes=ARKNIGHTS_REFRESH_MINUTES, id="game_calendar_arknights")
 async def _refresh_arknights() -> None:
     _keep_only(AHEAD_ART, [row.banner for row in sources.load(ARKNIGHTS_NOTICES_FILE, ArkSnapshot, ark_sources.WHO).ahead])
     try:
-        outcome = await arknights.refresh(ARKNIGHTS_FILE, renew_data)
+        async with _arknights_lock:
+            outcome = await arknights.refresh(ARKNIGHTS_FILE, renew_data)
     except Exception as e:
         code = f" {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else ""  # 是限流还是服务器出错，看码才知道
         logger.warning(f"Arknights calendar data not refreshed: {type(e).__name__}{code}")
@@ -573,12 +600,12 @@ async def show_calendar(words: dict[str, str | None]) -> None:
     if not named and not words.get("both") and await send_buttons(*calendar_choice()):
         return
     asked = named or list(GAMES)
-    ready = [game for game in asked if (data := game.load())["activities"]
+    ready = [(game, data) for game in asked if (data := game.load())["activities"]
              or (game.key == "endfield" and any(p.get("extra") for p in data.get("pools", [])))]
     if not ready:
         await finish(NOT_READY)
     now = datetime.now(CN)
-    drawing = [asyncio.create_task(calendar_picture(game, now)) for game in ready]  # 几张图一起画，按 ready 的顺序发
+    drawing = [asyncio.create_task(calendar_picture(game, now, data)) for game, data in ready]
     try:
         for task in drawing:
             try:
@@ -595,10 +622,11 @@ async def show_calendar(words: dict[str, str | None]) -> None:
 async def preview_notice(asked: Asked) -> None:
     game = ARKNIGHTS if any(word in asked.text.lower() for word in ARKNIGHTS_WORDS) else ENDFIELD
     now = datetime.now(CN)
-    items = merge.notices(game.load()["activities"])
+    data = game.load()
+    items = merge.notices(data["activities"])
     coming = [a for a in items if a["start"] > now]
     sample = [a for a in coming if a["start"] == coming[0]["start"]] if coming else open_now(items, now)[-1:]
     if not sample:
         await finish("没有可预览的活动")
     moment = max(now, sample[0]["start"])  # 显示成开放那一刻的样子
-    await answer(await notice_picture(game, sample, moment))
+    await answer(await notice_picture(game, sample, moment, data))

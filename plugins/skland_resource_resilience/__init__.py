@@ -37,15 +37,18 @@ _data = asyncio.Lock()
 _images = asyncio.Lock()
 
 
-async def update_data(*, refresh_profiles: bool = True) -> list[str]:
-    """联网检查两项数据，返回各自的结果；一项失败不影响另一项。正在检查时只回一句。"""
+async def update_data(
+    *, refresh_profiles: bool = True, expected_version: str | None = None,
+) -> tuple[list[str], ark_data.Revision | None]:
+    """返回两项检查的答复和本轮核实的方舟提交。一项失败不影响另一项。"""
     if _data.locked():
-        return [UPDATING]
+        return [UPDATING], None
     said = []
+    revision = None
     async with _data:
         try:
             async with open_client() as client:
-                changed = await ark_data.update(client, refresh_profiles)
+                changed, revision = await ark_data.update(client, refresh_profiles, expected_version)
             said.append(ARK_UPDATED.format(gacha_table_data.version) if changed else ARK_CURRENT)
         except RequestException as e:
             logger.warning(f"Arknights data update failed: {e}")
@@ -57,23 +60,25 @@ async def update_data(*, refresh_profiles: bool = True) -> list[str]:
             logger.warning(f"Endfield pool data update failed: {e}")
             said.append(POOLS_FAILED.format(e))
     logger.info(f"Skland data checked: {'; '.join(said)}")
-    return said
+    return said, revision
 
 
-async def check_data(refresh_profiles: bool = True) -> None:
+async def check_data(refresh_profiles: bool = True, *, expected_version: str | None = None) -> ark_data.Revision | None:
     """后台和定时的数据检查：出错只记日志。"""
     try:
-        await update_data(refresh_profiles=refresh_profiles)
+        _, revision = await update_data(refresh_profiles=refresh_profiles, expected_version=expected_version)
+        return revision
     except Exception as e:
         logger.warning(f"Skland data check failed: {type(e).__name__}")
+        return None
 
 
-async def renew_data() -> None:
+async def renew_data(expected_version: str) -> ark_data.Revision | None:
     """活动日历先看到了新版本：查完再回来。别处正在检查时等它查完，不再查一遍。"""
     if not _data.locked():
-        return await check_data(refresh_profiles=False)
+        return await check_data(refresh_profiles=False, expected_version=expected_version)
     async with _data:
-        pass
+        return None
 
 
 async def check_images(repair: bool = False) -> None:
@@ -111,7 +116,8 @@ async def _check_after_startup(data: bool) -> None:
 
 @command("资源更新", rule=alone, owners_only=True)
 async def update_now() -> None:
-    await finish("\n".join(await update_data()))
+    said, _ = await update_data()
+    await finish("\n".join(said))
 
 
 scheduler.add_job(check_data, "cron", hour=9, timezone="Asia/Shanghai", id="skland_game_data", misfire_grace_time=3600,

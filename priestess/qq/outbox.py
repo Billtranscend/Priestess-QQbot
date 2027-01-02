@@ -73,16 +73,22 @@ class NotSent(Exception):
     """
 
     def __init__(self, cause: PlatformError, sent: Sent, picture: bool = False) -> None:
-        self.sent, self.code, self.picture = sent, cause.code, picture
-        self.unclear = isinstance(cause, Unclear) and not picture
-        self.again = _passing(cause)
+        self.sent, self.code = sent, cause.code
+        self.picture = picture and cause.code != NO_UNPROMPTED and not sent.posted
+        self.unclear = not picture and _uncertain(cause)
+        self.again = not (self.unclear or sent.posted) and _passing(cause)
         self.too_fast, self.no_room = _too_fast(cause), isinstance(cause, NoRoom)
         super().__init__(f"code {cause.code}" if cause.code else str(cause) or type(cause).__name__)
 
 
+def _uncertain(cause: PlatformError) -> bool:
+    """平台内部出错，即使给了错误码也不能确定消息没有送达。入口自己没查成的那一族不算：还没办到正事。"""
+    return isinstance(cause, Unclear) or _broke(cause.code)
+
+
 def _passing(cause: PlatformError) -> bool:
     """一时的毛病：没连上，或者平台这会儿办不了。"""
-    return isinstance(cause, NotReached) or _busy(cause)
+    return cause.code != NO_UNPROMPTED and (isinstance(cause, NotReached) or _busy(cause))
 
 
 def _busy(cause: PlatformError) -> bool:
@@ -264,36 +270,41 @@ class Outbox:
 
     async def _with_picture(self, draft: _Draft, on: _To, sent: Sent) -> Posted:
         """一条：有图的先交图。"""
-        begun = bool(sent.posted)
         if draft.piece is None or draft.piece.picture is None:
-            return await self._one(draft, on, begun)
+            return await self._one(draft, on, sent)
         await self._attach_picture(draft, on, sent, shared=not on.answering)
         try:
-            return await self._one(draft, on, begun)
+            return await self._one(draft, on, sent)
         except Refused as e:
             if e.code not in PICTURE_INVALID:
                 raise
         await self._attach_picture(draft, on, sent, shared=False)
-        return await self._one(draft, on, begun)
+        return await self._one(draft, on, sent)
 
-    async def _one(self, draft: _Draft, on: _To, begun: bool) -> Posted:
-        """begun：同一次的前一条已经到了。"""
+    async def _one(self, draft: _Draft, on: _To, sent: Sent) -> Posted:
         next_time, hung, attached = _Next.CHANGED, None, {}
         for left in reversed(range(POSTS_AT_MOST)):
             if next_time is _Next.CHANGED:
                 hung = self._hang_on(on)
                 if hung is None:
                     await self._take_share(on)
-                    self._may_push(on.chat)  # 等名额的时候可能关了
                 else:
                     hung.used += 1
                 attached = _attached(hung)  # 现在就定下：原样再来时，同一条消息的另一句回答可能已经用了下一个序号
+            if hung is None:
+                self._may_push(on.chat)  # 等名额或等重试的时候可能关了
+            news = self.switch.version(on.chat)
             try:
                 posted = await self._post(draft, on.chat, attached)
             except Refused as e:
+                if e.code == NO_UNPROMPTED:
+                    self.switch.set(on.chat, False, "send", since=news)
+                    raise
+                if "msg_seq" not in attached and _uncertain(e):
+                    raise NotSent(e, sent) from e  # 没有去重序号，去掉图或 @全体 再说也会重复
                 if next_time is _Next.SAME and e.code in SEQ_USED:
                     return Posted("")  # 上一次说没收下，其实收下了
-                next_time = self._another_way(on.chat, e, hung, draft, begun)
+                next_time = self._another_way(on.chat, e, hung, draft, bool(sent.posted))
                 if not left or next_time is _Next.NONE or left == 1 and e.code in ONCE_MORE:
                     raise
                 logger.info(f"Outbox: refused ({e.code or e.status}), trying another way")
@@ -303,7 +314,7 @@ class Outbox:
                     on = _To(on.chat, waits=on.waits)  # 只剩一次了：不再挨条试，直接说
                 continue
             if hung is None:
-                self.switch.set(on.chat, True, "sent")
+                self.switch.set(on.chat, True, "sent", since=news)
             return posted
         raise AssertionError("the last try returns or raises")
 
@@ -336,8 +347,6 @@ class Outbox:
 
     def _another_way(self, to: Chat, refusal: Refused, hung: Ticket | None, draft: _Draft, begun: bool) -> _Next:
         """被拒了还有没有别的办法。"""
-        if refusal.code == NO_UNPROMPTED:
-            self.switch.set(to, False, "send")
         if hung is not None and (refusal.code in NOT_ANSWERABLE or hung.event and refusal.code in SEQ_USED):
             # 事件的回复没有序号，平台说这个序号收到过，就是只让回复它一次
             if hung.chat == to:
@@ -346,9 +355,7 @@ class Outbox:
                 hung.group_only = True
             return _Next.CHANGED
         if _busy(refusal):
-            # 回复消息的有序号，平台靠它去重。没有序号的，平台自己出错时说不准收没收下，再来会重复
-            numbered = hung is not None and not hung.event
-            if numbered or (hung is not None or begun) and not _broke(refusal.code):
+            if hung is not None or begun:
                 return _Next.SAME
             # 主动发的由调用方过一会儿再来；带 @全体 的它不敢再发（今天只有一次），去掉这个 @ 马上再说
             return _Next.CHANGED if draft.everyone and draft.simplify() else _Next.NONE

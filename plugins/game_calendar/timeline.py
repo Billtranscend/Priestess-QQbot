@@ -53,8 +53,8 @@ def open_now(items: list[dict], now: datetime) -> list[dict]:
     )
 
 
-def upcoming(items: list[dict], now: datetime, days: int = UPCOMING_DAYS, *, until: datetime | None = None) -> list[dict]:
-    limit = until or now + timedelta(days=days)
+def upcoming(items: list[dict], now: datetime, *, until: datetime | None = None) -> list[dict]:
+    limit = until or now + timedelta(days=UPCOMING_DAYS)
     return [a for a in items if now < a["start"] < limit and _in_window(a, now) and not turned_permanent(a, items)]
 
 
@@ -175,6 +175,8 @@ def coming_key(row: Coming) -> str:
 
 
 def _coming(row: Coming, version: str, now: datetime, waiting: bool, art: dict[str, str]) -> Item:
+    if row.category == "outfit":  # 谁的、怎么来；什么时候下架不知道
+        return Item(row.title, " · ".join([*row.up, row.kind]), art.get(coming_key(row), ""), "cut")
     kind = merge.POOL_KINDS[row.category] if row.pool else merge.kind_of(row.id, row.kind)
     endless = THROUGH.format(version) if row.through else "" if row.pool else PERMANENT
     return Item(row.title, kind, art.get(coming_key(row), ""), "poster" if row.pool else "cut",
@@ -239,6 +241,8 @@ def _next_version(guide: Guide, known: list[tuple[dict, Item]], update: datetime
     """导览页上的。known 是更新以后才开、已经列了的：公告也写了的照公告，没有的才借导览页的。"""
     for row in guide.rows:
         label, start = UPDATED if row.at_update and update else "", row.start or update or now
+        if row.category == "outfit" and not label:  # 只预告：更新完就不是活动了
+            continue
         item = _coming(row, ".".join(map(str, guide.version)), now, bool(label) or start > now, art)
         if told := _told(row, guide.opens, known):
             _borrow(*told, item)

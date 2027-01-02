@@ -109,22 +109,22 @@ async def _login_alive(user: SkUser) -> bool:
         return True
 
 
-async def _need_renewal(owner_id: int) -> set[str | None]:
-    """成员的哪些账号要重新扫码（森空岛的用户 id）。"""
+async def _need_renewal(owner_id: int) -> tuple[bool, set[str | None]]:
+    """成员是否已绑定，以及哪些账号要重新扫码（森空岛的用户 id）。"""
     due = set()
     async with get_session() as session:
-        for account in await get_accounts(owner_id, session):
+        accounts = await get_accounts(owner_id, session)
+        for account in accounts:
             if not await _login_alive(account) or await _gacha_login_expired(account):
                 due.add(account.skland_user_id)
         await session.commit()  # 保存续期后的凭证
-    return due
+    return bool(accounts), due
 
 
 @command("skl绑定", "森空岛绑定", "skd绑定", "skl扫码", "森空岛扫码", "skd扫码", "扫码绑定", rule=alone)
 async def bind(asked: Asked, owner_id: MemberId, session: AsyncSession) -> None:
     """第一个账号，或者登录过期了：扫码之后直接保存，不用确认。登录都还有效时不发二维码。"""
-    bound = bool(await get_accounts(owner_id, session))
-    due = await _need_renewal(owner_id)
+    bound, due = await _need_renewal(owner_id)
     if bound and not due:
         await finish(ALREADY_BOUND, at_sender=True)
     await _bind(Chat(asked.message, owner_id, adding=False, due=due), session)

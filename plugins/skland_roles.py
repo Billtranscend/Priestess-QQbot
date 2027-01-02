@@ -18,13 +18,14 @@ from plugins.skland.services.accounts import GAME_NAMES, managing
 from priestess.database import get_session
 
 
-def default_roles(app_code: str):
-    """一次性 SELECT 出某个游戏里所有成员默认角色的 (owner_id, SkUser, Character)。"""
+def default_roles(*app_codes: str) -> Select:
+    """一次查所选游戏的默认角色，并核对角色所属的游戏和成员。"""
     return (
         select(CharacterDefault.owner_id, SkUser, Character)
         .join(Character, Character.id == CharacterDefault.character_id)
         .join(SkUser, SkUser.id == Character.account_id)
-        .where(CharacterDefault.app_code == app_code, Character.app_code == app_code, SkUser.owner_id == CharacterDefault.owner_id)
+        .where(CharacterDefault.app_code.in_(app_codes), Character.app_code == CharacterDefault.app_code,
+               SkUser.owner_id == CharacterDefault.owner_id)
     )
 
 

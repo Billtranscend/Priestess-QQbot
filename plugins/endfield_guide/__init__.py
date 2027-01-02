@@ -31,7 +31,7 @@ from plugins import ef_theme
 from plugins import endfield_wiki as wiki
 from plugins.endfield_wiki import data as wiki_data
 from plugins.endfield_wiki.lookup import MAX_NAME, normalize, to_pinyin
-from plugins.members import MemberId, members_by_openid, names_here
+from plugins.members import MemberId, members_by_openid, names_here, roster
 from plugins.skland.model import Character, SkUser
 from plugins.skland.nightly import sign_under_way
 from plugins.skland.replies import check_user_character, gone_text
@@ -53,8 +53,10 @@ build_store = BuildStore(DATA_DIR / "member_builds.json")  # endfield_wiki 读�
 
 
 async def forget_members(owners: set[int]) -> int:
-    """封禁的成员：通关记录和配装都删掉，返回删了几份（plugins/skland_health 调用）。全员采集正占着锁时不等它：
-    那一轮遇到没有默认角色的人会自己删掉；采集前就拉到了的，下一晚删。"""
+    """封禁清理（bans.erasing）调用，删除成员的通关记录和配装，返回删了几份。
+
+    全员采集占着锁时不等它。采集遇到没有默认角色的人会自己删掉，已读到的下一晚删。
+    """
     dropped = 0
     for lock, store in ((echo_store.lock, echo_store), (echo_store.builds_lock, build_store)):
         if lock.locked() and (store is build_store or echo_store.collecting):  # 只是有人在 /竞速更新，等几秒就好
@@ -519,13 +521,16 @@ NAMELESS = "群友"  # 不知道名字的成员：绝不拿他的 openid 当名�
 
 async def _member_pool(asked: Asked) -> tuple[set[int], dict[int, str], int | None]:
     """榜上可以有谁（在本群、现在绑着终末地角色、没有退出；私聊时只有发送者），他们显示的名字，和发送者是哪个成员。"""
-    query = (select(SkUser.owner_id).join(Character, Character.account_id == SkUser.id)
-             .where(Character.app_code == "endfield"))
+    people = roster(asked)
     async with get_session() as session:
+        members = await members_by_openid(session, {asked.sender.id, *(one.id for one in people)})
+        if not members:
+            return set(), {}, None
+        query = (select(SkUser.owner_id).join(Character, Character.account_id == SkUser.id)
+                 .where(Character.app_code == "endfield", SkUser.owner_id.in_(set(members.values()))))
         bound = set(await session.scalars(query))
-        members = await members_by_openid(session)
     asker = members.get(asked.sender.id)
-    names = names_here(asked, members) if asked.in_group else {
+    names = names_here(people, members) if asked.in_group else {
         asker: asked.sender.name or bot.people.name_of(asked.sender.id)}
     names = {owner: name or NAMELESS for owner, name in names.items() if owner in bound}
     return names.keys() - echo_store.optout(), names, asker

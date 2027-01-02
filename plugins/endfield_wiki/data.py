@@ -28,7 +28,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from functools import cache
 from html import escape
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote
 
 import httpx
@@ -142,7 +142,16 @@ async def fetch_manifest(client: httpx.AsyncClient) -> dict:
     return response.json()
 
 
-async def download_tables(client: httpx.AsyncClient, table_path: str, target: Path) -> dict:
+class StageIndex(NamedTuple):
+    """本次资产索引 GET 的标签和关卡可能用到的文件摘要。"""
+
+    tag: str
+    files: dict[str, str]
+
+
+async def download_tables(
+    client: httpx.AsyncClient, table_path: str, target: Path, listing: StageIndex | None = None,
+) -> dict:
     """下载一个版本的数据表，和不跟着版本号、另外发布的文件；返回后一种现在的样子，之后交给 changed 看换过没有。"""
     target.mkdir(parents=True, exist_ok=True)
     for name in TABLES:
@@ -154,21 +163,33 @@ async def download_tables(client: httpx.AsyncClient, table_path: str, target: Pa
     response = await client.get(MAPS_URL, params={"t": int(time.time())})  # 不带 t 的回答写着能存七天，请求头里写 no-cache 不管用
     response.raise_for_status()
     (target / "maps.json").write_bytes(response.content)
-    return {"maps": _etag(response), **await download_stage_data(client, target)}
+    return {"maps": _etag(response), **await download_stage_data(client, target, listing)}
 
 
 def _etag(response: httpx.Response) -> str:
     return response.headers.get("etag", "").removeprefix("W/")
 
 
-def _mark(files: dict, wanted: list[str]) -> str:
+async def _stage_index(client: httpx.AsyncClient, *, fresh: bool = False) -> StageIndex:
+    response = await client.get(ASSET_INDEX_URL, params={"t": time.time_ns()} if fresh else None)
+    response.raise_for_status()
+    files = response.json()["datasets"]["json"]["files"]
+    # 只有读完新刷怪配置才知道用哪些 buff，不能只留上次用过的文件。
+    return StageIndex(_etag(response), {
+        path: row.get("md5", "") if isinstance(row, dict) else "" for path, row in files.items()
+        if path.startswith(("SpawnerConfig/", "BuffData/")) or path in EXTRA_GOAL_FILES
+    })
+
+
+def _mark(files: dict[str, str], wanted: list[str]) -> str:
     """资产索引里 wanted 这些文件现在是什么内容。以 / 结尾的是整个文件夹：里面多了、少了文件也算变了。"""
     names = set(wanted)
-    used = sorted((path, row.get("md5", "")) for path, row in files.items() if path in names or path[: path.rfind("/") + 1] in names)
+    used = sorted((path, digest) for path, digest in files.items()
+                  if path in names or path[: path.rfind("/") + 1] in names)
     return hashlib.md5(json.dumps(used).encode()).hexdigest()
 
 
-async def changed(client: httpx.AsyncClient, kept: dict) -> bool:
+async def changed(client: httpx.AsyncClient, kept: dict) -> tuple[bool, StageIndex | None]:
     """另外发布的文件（刷怪、buff、增辉条件和网站的 maps.json）在收录之后换过没有。
 
     kept 是 download_tables 的返回值。资产索引整份有 19 MB，先只问 ETag；换的是用不到的文件时记下新的 ETag。
@@ -179,15 +200,21 @@ async def changed(client: httpx.AsyncClient, kept: dict) -> bool:
         return _etag(response)
 
     if (maps := await etag(MAPS_URL)) and maps != kept["maps"]:
-        return True
-    if await etag(ASSET_INDEX_URL) in ("", kept["index"]):
-        return False
-    response = await client.get(ASSET_INDEX_URL)
-    response.raise_for_status()
-    if _mark(response.json()["datasets"]["json"]["files"], kept["wanted"]) != kept["mark"]:
-        return True
-    kept["index"] = _etag(response)
-    return False
+        return True, None
+    tag = await etag(ASSET_INDEX_URL)
+    if tag in ("", kept["index"]):
+        return False, None
+    listing = await _stage_index(client)
+    if listing.tag != tag:
+        # 缓存里的旧清单可能缺整份刷怪配置，不能据此重建或推进检查时间。
+        listing = await _stage_index(client, fresh=True)
+        if listing.tag != tag:
+            logger.warning("Endfield wiki: asset index tags still disagree after retry")
+            return False, None
+    if _mark(listing.files, kept["wanted"]) != kept["mark"]:
+        return True, listing
+    kept["index"] = listing.tag
+    return False, None
 
 
 TIERS = "ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ"  # 分级丰碑的级别，写在关卡名末尾
@@ -260,7 +287,7 @@ def endgame_stage_ids(series: dict, tower_groups: dict) -> list[str]:
     return stage_ids
 
 
-async def download_stage_data(client: httpx.AsyncClient, target: Path) -> dict:
+async def download_stage_data(client: httpx.AsyncClient, target: Path, listing: StageIndex | None = None) -> dict:
     """高难场景的刷怪配置，以及其中敌人出生时带的所有 buff。返回要用哪些文件（没有的也在里面）和它们现在的内容。"""
 
     def table(name: str) -> dict:
@@ -269,15 +296,19 @@ async def download_stage_data(client: httpx.AsyncClient, target: Path) -> dict:
     dungeons, enemies = table("DungeonTable"), table("EnemyTable")
     stage_ids = [s for s in endgame_stage_ids(table("DungeonSeriesTable"), table("SeasonTowerGameGroupTable")) if s in dungeons]
     scenes = {dungeons[s].get("sceneId") for s in stage_ids}
-    listing = await client.get(ASSET_INDEX_URL)
-    listing.raise_for_status()
-    files = listing.json()["datasets"]["json"]["files"]
+    if listing is None:
+        listing = await _stage_index(client)
+    files = listing.files
     limit = asyncio.Semaphore(STAGE_FETCHES)
 
     async def fetch(path: str) -> dict:
+        # 无关条目的元数据损坏不影响收录，实际用到的文件必须有摘要。
+        digest = files[path]
+        if not isinstance(digest, str) or not digest:
+            raise ValueError("invalid stage file digest")
         async with limit:
             # 不带 v 的回答对方存一小时：刚换过的文件会拿到旧的那份，之后却当成已经换好了
-            response = await client.get(f"{JSON_BASE}/{quote(path)}", params={"v": files[path].get("md5", "")})
+            response = await client.get(f"{JSON_BASE}/{quote(path)}", params={"v": digest})
             response.raise_for_status()
         out = target / path
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -298,7 +329,7 @@ async def download_stage_data(client: httpx.AsyncClient, target: Path) -> dict:
     await asyncio.gather(*(fetch(p) for p in buffs if p in files and SAFE_PATH.match(p)))
     await asyncio.gather(*(fetch(p) for p in EXTRA_GOAL_FILES if p in files))
     wanted = [*(f"SpawnerConfig/{scene}/" for scene in sorted(filter(None, scenes))), *buffs, *EXTRA_GOAL_FILES]
-    return {"index": _etag(listing), "wanted": wanted, "mark": _mark(files, wanted)}
+    return {"index": listing.tag, "wanted": wanted, "mark": _mark(files, wanted)}
 
 
 # ── 描述文字格式化 ─────────────────────────────────────────────────────

@@ -91,7 +91,7 @@ async def whisper(person: str, content: Content) -> Sent:
 
 # ── 点出问的人 ─────────────────────────────────────────────────
 
-async def _to(about: Message, content: Content, *, at_sender: bool = False, reply_to: bool = False) -> Sent:
+async def _to(about: Message, content: Content, *, at_sender: bool, reply_to: bool = False) -> Sent:
     owed = isinstance(content, Card) and _take_owed(about)  # 前面那张图欠他的 @，按钮这条带上
     quote = reply_to and bool(about.ref) and (about.about_others or not about.in_group)
     if about.in_group:

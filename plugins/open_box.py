@@ -1,4 +1,4 @@
-"""两款游戏的开盒指令（/zmd开盒、/mrfz开盒）共用：读指令后面写了什么，算出要看的那一页，给图配按钮，读筛选词里的星级，写养成统计的百分数。
+"""两款游戏的开盒指令（/zmd开盒、/mrfz开盒）共用的指令解析、取卡和背包凭证、分页按钮及养成统计文字。
 
 指令后面可以写 @群友、筛选词、"第2页" 和角色序号，先后不限。按钮里放不了真的 @，看群友时用编号（command_words.code_for）代替。
 """
@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from difflib import get_close_matches
 from typing import TypeVar
 
 from plugins.command_words import code_for, member_of
+from plugins.skland.db_handler import keep_renewed, keep_tokens
 from plugins.skland.errors import SklandUnreachable
 from plugins.skland.model import SkUser
 from plugins.skland.schemas.account import CRED
@@ -24,6 +26,7 @@ Item = TypeVar("Item")
 
 PAGE = "PAGE {}/{}"
 COUNT = "共 {} 位干员"
+CARD_FAILED = "角色卡生成失败，请稍后再试"
 NO_OPERATORS = "没有匹配的干员（持有 {}） · {}"
 TITLE = "**干员** 筛选"
 UNOWNED = "未拥有"
@@ -264,6 +267,25 @@ def price(left: float) -> str:
     return f"约 {rounded_price(left):,.0f} 理智" if left >= 1 else ""
 
 
+@asynccontextmanager
+async def card_session(session: AsyncSession, user: SkUser, who: str) -> AsyncIterator[None]:
+    """取卡时释放连接。失败后核对角色也可能续期，等核对完再保存，finish 结束指令时也一样。"""
+    began = user.cred, user.cred_token
+    await session.close()
+    try:
+        yield
+    finally:
+        renewed = user.cred, user.cred_token
+        session.add(user)
+        if renewed == began:
+            await keep_tokens(session, who)
+        else:
+            # 丢弃 ORM 待写的改动，避免在条件更新之前覆盖成员刚扫码换来的登录。
+            account_id = user.id
+            session.expire(user)
+            await keep_renewed(session, account_id, began, renewed, who)
+
+
 async def inventory_login(session: AsyncSession, user: SkUser) -> CredentialState:
     """角色卡刚提交过，重新取出凭证后释放连接，读背包和武器时不占用会话。"""
     await session.refresh(user)
@@ -289,7 +311,7 @@ async def read_bag[T](
 
 # ── 筛选词 ───────────────────────────────────────────────────────
 
-def parse_levels(text: str, label: str, highest: int = 6) -> set[int]:
+def parse_levels(text: str, label: str, highest: int) -> set[int]:
     """读出 "5" 或者 "3-5" 这样的星级、潜能，最高是 highest。读不懂抛 ValueError，文字直接回给成员。"""
     text_range = text.replace("~", "-").removesuffix("星").removesuffix("潜")
     first, dash, last = text_range.partition("-")

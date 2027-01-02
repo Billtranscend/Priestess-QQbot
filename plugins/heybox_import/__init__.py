@@ -35,6 +35,7 @@ import asyncio
 import contextlib
 import json
 import math
+import os
 import re
 import socket
 import time
@@ -214,9 +215,10 @@ class HeyboxRefused(Exception):
 CDN_HOST = "static.max-c.com"
 CDN_BACKUPS = ("121.12.126.87", "61.170.82.68", "117.135.148.28")  # 同一 CDN 的其他节点，DNS 给的都连不上时备用
 CDN_PICK_TTL = 600
+CDN_RETRY_AFTER = 5  # 探测全败或选中的节点取不到脚本时，同一页排队的脚本先按主机名取
 CDN_PROBE_TIMEOUT = 3
 DROPPED_HEADERS = {"content-encoding", "content-length", "transfer-encoding", "connection"}
-_cdn_pick: tuple[str | None, float] = (None, 0.0)
+_cdn_pick: tuple[str | None, float] = (None, float("-inf"))
 _cdn_lock = asyncio.Lock()  # 同一页面的几个脚本同时来问时，只试连一次
 
 
@@ -244,7 +246,7 @@ async def _cdn_address() -> str | None:
     """连得最快的 CDN 地址（缓存一段时间）；一个都连不上时为 None。"""
     async with _cdn_lock:
         address, picked = _cdn_pick
-        if address and time.monotonic() - picked < CDN_PICK_TTL:
+        if time.monotonic() - picked < (CDN_PICK_TTL if address else CDN_RETRY_AFTER):
             return address
         return await _pick_cdn()
 
@@ -268,6 +270,7 @@ def _via(client: httpx.AsyncClient):
     async def handle(route) -> None:
         global _cdn_pick
         address = await _cdn_address()
+        selection = _cdn_pick
         url = httpx.URL(route.request.url)
         headers = {"User-Agent": USER_AGENT, "Referer": "https://www.xiaoheihe.cn/"}
         try:
@@ -276,7 +279,8 @@ def _via(client: httpx.AsyncClient):
             else:
                 response = await client.get(url, headers=headers)
         except httpx.HTTPError:
-            _cdn_pick = (None, 0.0)  # 下次重新挑
+            if address and selection == _cdn_pick:  # 旧请求可能在同一地址被重新选中后才失败
+                _cdn_pick = (None, time.monotonic())
             await route.continue_()  # 让浏览器自己去试
             return
         headers = {k: v for k, v in response.headers.items() if k.lower() not in DROPPED_HEADERS}
@@ -328,7 +332,7 @@ def _endfield_official(*columns):
     return select(*columns).join(Character, Character.id == GachaRecord.character_id).where(Character.app_code == "endfield", GachaRecord.pos >= 0)
 
 
-async def _known_names(session, rows: list[dict]) -> tuple[dict[tuple[str, str], str], dict[str, str]]:
+async def _known_names(session: AsyncSession, rows: list[dict]) -> tuple[dict[tuple[str, str], str], dict[str, str]]:
     """rows 用到的 (item_type, name) -> 物品 id，和 pool_id -> 卡池名称（只有卡池表里没有的）。
 
     先看 wiki 索引，它不认识的名字才查所有成员的官方行：抽卡表上没有按名字的索引，查一次要整张扫一遍。"""
@@ -350,8 +354,14 @@ async def _known_names(session, rows: list[dict]) -> tuple[dict[tuple[str, str],
         )
         ids |= {(item_type, name): item_id for item_type, name, item_id in found if item_id}
     pools = {}
-    for pool_id in {row["pool_id"] for row in rows if ef_gacha_pool_data.get_pool(row["pool_id"]) is None}:
-        if name := await session.scalar(_endfield_official(GachaRecord.pool_name).where(GachaRecord.pool_id == pool_id).limit(1)):
+    for pool_id in {row["pool_id"] for row in rows}:
+        if ef_gacha_pool_data.get_pool(pool_id) is not None:
+            continue
+        # 按池索引找到一条官方记录就够了，聚合会读完所有成员在这个池里的记录。
+        name = await session.scalar(
+            _endfield_official(GachaRecord.pool_name).where(GachaRecord.pool_id == pool_id).limit(1)
+        )
+        if name:
             pools[pool_id] = name
     return ids, pools
 
@@ -455,7 +465,10 @@ def _compared(row: dict) -> tuple:
     return row["pool_id"], row["ts"], row["pos"], row["name"], row.get("is_free", False)
 
 
-async def _replace(session, character_id: int, rows: list[dict]) -> None:
+async def _replace(session: AsyncSession, character_id: int, rows: list[dict]) -> None:
+    # 和解绑一样先锁角色，避免删完抽卡行后，插入时的外键检查反过来等角色锁。
+    locked = await session.execute(select(Character.id).where(Character.id == character_id).with_for_update())
+    locked.one()  # 等锁期间可能已经解绑，角色不在就中止这次写入。
     await session.execute(delete(GachaRecord).where(*_imported(character_id)))
     for start in range(0, len(rows), 500):
         await session.execute(insert(GachaRecord), rows[start : start + 500])
@@ -498,7 +511,7 @@ def _snapshot(owner_id: int, key: str, uid: str) -> dict | None:
 @scheduler.scheduled_job(
     "cron", hour=4, minute=45, timezone="Asia/Shanghai", id="heybox_drop_unbound", misfire_grace_time=3600)
 async def drop_unbound() -> int:
-    """删掉已经解绑的角色保存的小黑盒回答，返回删了几份。封禁时 skland_health 也叫它，不等每天这一次。"""
+    """删除已解绑角色的小黑盒回答，返回删了几份。封禁时 bans.erasing 也会调用，不等定时清理。"""
     files = await asyncio.to_thread(lambda: set(DATA_DIR.glob("*.json")))  # 先列文件再查绑定：这中间新导入的不会被误删
     async with get_session() as session:
         rows = await session.execute(
@@ -513,20 +526,12 @@ async def drop_unbound() -> int:
     return len(gone)
 
 
-async def reconcile(character_id: int) -> str:
+async def reconcile(character_id: int, owner_id: int) -> str:
     """用导入时保存的小黑盒回答，重建某个角色的导入。
 
     从没导入过的角色（没有保存的回答，或者没有导入的行）什么都不会发生。计划不再接受的卡池，
     会失去导入的行：两边重叠的地方以官方行为准。
     """
-    async with get_session() as session:
-        owner_id = await session.scalar(
-            select(SkUser.owner_id)
-            .join(Character, Character.account_id == SkUser.id)
-            .where(Character.id == character_id)
-        )
-    if owner_id is None:
-        return "no role"
     async with _write_lock(owner_id), get_session() as session:
         character = await session.scalar(
             select(Character).join(Character.account).where(Character.id == character_id, SkUser.owner_id == owner_id)
@@ -551,29 +556,45 @@ async def reconcile(character_id: int) -> str:
     return f"{len(before)} -> {len(after)} rows"
 
 
-_due: set[int] = set()
+_due: dict[int, dict[int, str]] = {}  # 成员 → 等待核对的角色编号和快照名
 
 
-async def _reconcile_later(character_id: int) -> None:
+def _with_snapshots(owner_id: int, keys: dict[int, str]) -> list[int]:
+    return [role for role, key in keys.items() if os.path.isfile(_snapshot_path(owner_id, key))]
+
+
+async def _reconcile_later(owner_id: int) -> None:
     await asyncio.sleep(1)  # 写入官方行的事务得先提交
-    _due.discard(character_id)
+    keys = _due.pop(owner_id)  # 核对期间再来新记录要另排一次
+    async with _write_lock(owner_id):
+        # 导入先提交再保存快照。必须等它放锁才能排除没有快照的角色。
+        pending = await asyncio.to_thread(_with_snapshots, owner_id, keys)
     for attempt in range(RECONCILE_ATTEMPTS):
-        try:
-            outcome = await reconcile(character_id)
-        except Exception as e:  # 例如数据库正忙于触发这次重建的那次同步
-            logger.warning(f"Heybox reconcile attempt {attempt + 1} failed: {type(e).__name__}")
-            await asyncio.sleep(RECONCILE_DELAY)
-            continue
-        if outcome not in ("no role", "no snapshot", "nothing imported", "unchanged"):
-            logger.info(f"Heybox import reconciled after new official rows: {outcome}")
-        return
+        if not pending:
+            return
+        if attempt:
+            await asyncio.sleep(RECONCILE_DELAY)  # 先核对完其他角色，重试时不占写锁
+        failed = []
+        for character_id in pending:
+            try:
+                outcome = await reconcile(character_id, owner_id)
+            except Exception as e:
+                failed.append(character_id)
+                logger.warning(f"Heybox reconcile attempt {attempt + 1} failed: {type(e).__name__}")
+                continue
+            if outcome not in ("no role", "no snapshot", "nothing imported", "unchanged"):
+                logger.info(f"Heybox import reconciled after new official rows: {outcome}")
+        pending = failed
 
 
-def _schedule_reconcile(character_id: int) -> None:
-    if character_id in _due:
+def _schedule_reconcile(owner_id: int, keys: dict[int, str]) -> None:
+    if not keys:
         return
-    _due.add(character_id)
-    in_background(_reconcile_later(character_id), "Heybox import: rebuilding after new official rows")
+    if owner_id in _due:
+        _due[owner_id].update(keys)
+        return
+    _due[owner_id] = keys
+    in_background(_reconcile_later(owner_id), "Heybox import: rebuilding after new official rows")
 
 
 async def _after_official_sync(owner_id: int, status: str, records: int, final: bool, app_code: str = "endfield") -> None:
@@ -582,10 +603,11 @@ async def _after_official_sync(owner_id: int, status: str, records: int, final: 
     if not rebuild and entry is None:
         return
     async with get_session() as session:
-        roles = {role.id: _uid(role) for role in await _roles(owner_id, session, app_code)}
-    if rebuild:
-        for character_id in roles:
-            _schedule_reconcile(character_id)
+        characters = await _roles(owner_id, session, app_code)
+        if rebuild:
+            _schedule_reconcile(owner_id, {role.id: _snapshot_key(role) for role in characters})
+        if entry is not None:
+            roles = {role.id: _uid(role) for role in characters}
     # 查角色期间同时结束的另一次同步可能已经处理了这条记录。
     if entry is not None and _waiting(owner_id, app_code) is entry:
         await _retry_if_bound(owner_id, app_code, entry, roles)
@@ -707,6 +729,7 @@ async def _sync_first(session: AsyncSession, owner_id: int, character: Character
     app_code, token = character.app_code, await session.scalar(select(SkUser.access_token).where(SkUser.id == character.account_id))
     if not token:
         return
+    key = _snapshot_key(character)
     role = SimpleNamespace(
         id=character.id, uid=character.uid, role_id=character.role_id, channel_master_id=character.channel_master_id, access_token=token)
     await session.rollback()  # 请求期间不持有事务
@@ -714,7 +737,7 @@ async def _sync_first(session: AsyncSession, owner_id: int, character: Character
         async with asyncio.timeout(SYNC_WAIT):
             added = await (auto_gacha if app_code == "endfield" else ark_gacha).sync_role(owner_id, role, token)
         if added and not isinstance(added, str):
-            _schedule_reconcile(role.id)  # 接下来的导入写不成时，以前导入的也要照新的官方记录重建
+            _schedule_reconcile(owner_id, {role.id: key})  # 导入写不成时也要按新的官方记录重建
     except Exception as e:  # 拉不了就按已有的导，每晚的同步会补上
         logger.info(f"Heybox import ({app_code}): official rows not fetched first ({type(e).__name__})")
     await session.refresh(character)

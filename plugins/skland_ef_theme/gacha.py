@@ -54,9 +54,11 @@ from plugins.skland.db_handler import keep_renewed
 from plugins.skland.errors import SklandException
 from plugins.skland.replies import OTHER_RESCAN, check_user_character, refused
 from plugins.skland.schemas.account import CRED
+from plugins.skland.schemas.ef_gacha import EfGachaContentPool
 from plugins.skland.services.auth import CredentialState, refresh_credentials
 from plugins.skland.services.gacha import (
-    EF_SIX, Carried, EfPool, EfRecord, Pull, ef_pulls_to_up, group_ef_gacha_records, limited_ups, mark_ups, read_pulls, up_pools,
+    EF_SIX, WEAPON, Carried, EfPool, EfRecord, Pull, ef_pulls_to_up, group_ef_gacha_records, limited_ups, mark_ups,
+    read_pulls, up_pools,
 )
 from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data, record_page
 from priestess import Asked, AsyncSession, answer, command, escaped, finish, logger, send_buttons
@@ -359,26 +361,29 @@ async def weapon_banner(client, pool_id: str, up6_banner: str) -> Path:
     return cached
 
 
-async def _pool_art(pools: list[EfPool], server_id: str) -> None:
-    """没有横幅图的武器池，横幅换成拼出来的那张。武器图的地址在卡池表里，还没有的去问卡池页。"""
+async def _pool_art(pools: list[EfPool], server_id: str, cutouts: dict[str, str]) -> None:
+    """只补这一页缺的武器横幅。每池单独限时，一张没取完也得继续画后面的。"""
     wanted = [pool for pool in pools if not pool.banner]
     if not wanted:
         return
     async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=5), follow_redirects=True) as client:
         for pool in wanted:
-            known = ef_gacha_pool_data.get_pool(pool.pool_id)
-            weapon = known.up6_banner if known else ""
-            if not weapon:
-                params = {"pool_id": pool.pool_id, "server_id": server_id, "lang": "zh-cn"}
-                response = await client.get(POOL_CONTENT_URL, params=params)
-                data = (response.json().get("data") or {}).get("pool") or {}
-                if data.get("up6_image"):
-                    pool.banner = data["up6_image"]  # 卡池表生成之后才公布的
-                    continue
-                weapon = data.get("up6_banner")
-            if weapon:
-                picture = (await weapon_banner(client, pool.pool_id, weapon)).read_bytes()
-                pool.banner = "data:image/webp;base64," + base64.b64encode(picture).decode()
+            try:
+                async with asyncio.timeout(60):
+                    weapon = cutouts.get(pool.pool_id)
+                    if weapon is None:  # 空串是卡池页已经答过但没有图
+                        params = {"pool_id": pool.pool_id, "server_id": server_id, "lang": "zh-cn"}
+                        response = await client.get(POOL_CONTENT_URL, params=params)
+                        data = EfGachaContentPool.model_validate((response.json().get("data") or {}).get("pool") or {})
+                        if data.up6_image:
+                            pool.banner = data.up6_image
+                            continue
+                        weapon = data.up6_banner
+                    if weapon:
+                        picture = (await weapon_banner(client, pool.pool_id, weapon)).read_bytes()
+                        pool.banner = "data:image/webp;base64," + base64.b64encode(picture).decode()
+            except Exception as e:
+                logger.warning(f"Endfield weapon banner unavailable: {type(e).__name__}")
 
 
 def month_day(ts: int) -> str:
@@ -424,7 +429,8 @@ def _tally(pools: Sequence[EfPool], item_id: str) -> Tally:
 
 
 async def render_one(
-    record: EfRecord, *, kind: str, page: int | None, avatar_url: str, nickname: str, role_id: str, item_id: str = "",
+    record: EfRecord, *, kind: str, page: int | None, avatar_url: str, nickname: str, role_id: str,
+    server_id: str, cutouts: dict[str, str], item_id: str = "",
     picked: Sequence[EfPool] = (),
 ) -> tuple[Sheet, bytes, int, int]:
     """只画所选的一页，返回排版、图片、实际页码和总页数。这一类里得有卡池。"""
@@ -436,6 +442,7 @@ async def render_one(
         gifts = {}
     sheets = plan(record, kind, gifts, item_id, picked)
     sheet = sheets[min(max(page or 1, 1), len(sheets)) - 1]
+    await _pool_art([part.pool for part in sheet.parts if part.pool.kind == WEAPON], server_id, cutouts)
     image = await render.template_to_pic(
         LOCAL_DIR, TEMPLATE, width=PAGE_WIDTH, scale=SCALE, filters=FILTERS,
         **_templates(record, sheet, avatar_url=avatar_url, nickname=nickname, role_id=role_id))
@@ -446,7 +453,7 @@ async def render_one(
 
 
 def kind_menu(
-    kinds: list[str], suffix: str, total: int, fetched: int | None = None, *, own: bool = True
+    kinds: list[str], suffix: str, total: int, fetched: int | None, *, own: bool
 ) -> tuple[str, list[list[tuple[str, str]]]]:
     """还没画任何东西之前给成员的选项：记录里每类卡池一个按钮，外加一个拉取最新记录的按钮，
     刚拉取过时（`fetched` 是新增的记录数）和看群友的记录时（只有本人能拉取）除外。
@@ -499,23 +506,31 @@ def _partner(item_id: str, record: EfRecord) -> str:
     return name if other and up_pools(record, other) else ""
 
 
-async def _fill_pools(record: EfRecord, server_id: str) -> None:
-    """各卡池的横幅图和 UP。卡池表里还没有的卡池，去问游戏的卡池页。"""
-    for pool in (*record.limited, *record.weapon):
-        content = ef_gacha_pool_data.get_pool(pool.pool_id)
-        if content is None:
+async def _fill_pools(record: EfRecord, server_id: str) -> dict[str, str]:
+    """统计前补全所有池的 UP，留下本服武器图地址，选好页再拼图。"""
+    pools = (*record.limited, *record.weapon)
+    fetched = {}
+    for pool in pools:
+        if ef_gacha_pool_data.get_pool(pool.pool_id) is None:
             try:
                 content = (await SklandAPI.get_ef_gacha_content(pool.pool_id, server_id)).pool
+                if content.model_fields_set:  # 空对象无法确认有没有图，显示这一页时还可以补查
+                    fetched[pool.pool_id] = content
             except Exception as e:
                 logger.warning(f"Endfield pool metadata unavailable: {type(e).__name__}")
+    # 等卡池页和头像时本地表都可能更新，读图和 mark_ups 之间不能让出执行权。
+    cutouts = {}
+    for pool in pools:
+        content = ef_gacha_pool_data.get_pool(pool.pool_id)
+        if content is None:
+            if (content := fetched.get(pool.pool_id)) is None:
                 continue
             pool.up_six = content.up_six_char_ids
+        if content.up6_banner or pool.pool_id in fetched:
+            cutouts[pool.pool_id] = content.up6_banner
         pool.banner = content.up6_image or content.rotate_image or content.mail_banner
     mark_ups(record)
-    try:
-        await _pool_art(record.weapon, server_id)
-    except Exception as e:  # 卡片画出来没有横幅图
-        logger.warning(f"Endfield pool art unavailable: {type(e).__name__}")
+    return cutouts
 
 
 async def show(owner: int, session: AsyncSession, wanted: PullsAsked, *, update: bool = False) -> None:
@@ -600,7 +615,10 @@ async def _pull_new(owner_id: int, role: SimpleNamespace, login: CredentialState
 
 
 async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, update: bool) -> None:
-    """自己的、群友的记录都一次只显示一类卡池。没说看哪类的，先回答可选的类型：选中之前什么都不画，也用不到卡池图和头像。"""
+    """一次只画一类卡池。没指定时先发菜单，按钮发不出就画第一类。
+
+    菜单通常不用头像。给本人补小黑盒提醒时，缺建号时间才取角色卡。
+    """
     own, kind, item_id, reason, picked = wanted.at is None, wanted.kind, "", "", []
     if wanted.name:
         kind, item_id, reason = await _wanted_up(wanted)
@@ -634,7 +652,7 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, up
     if not (menu := kind is None):
         if not item_id and not picked and kind not in kinds:
             await finish(NOT_ON_RECORD.format(kind, "、".join(kinds)), reply_to=True)
-        await _fill_pools(record, server_id)
+        cutouts = await _fill_pools(record, server_id)
         if item_id and not up_pools(record, item_id):
             await finish((NOT_PULLED if own else OTHER_NOT_PULLED).format(kind) + older, reply_to=True)
     # 小黑盒提醒只对看自己记录的人说，还没说满次数时要看建号时间（角色卡上，取到过就记着）
@@ -658,10 +676,10 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, up
         kind = kinds[0]
         if card is None:
             avatar_url, _ = await _avatar_of(role_card, key)
-        await _fill_pools(record, server_id)
+        cutouts = await _fill_pools(record, server_id)
     sheet, image, number, total = await render_one(
         record, kind=kind, page=wanted.page, avatar_url=avatar_url, nickname=nickname, role_id=role_id, item_id=item_id,
-        picked=picked)
+        server_id=server_id, cutouts=cutouts, picked=picked)
     await answer(image, at_sender=own, reply_to=not own)
     try:  # 图已经发出去了：后面补的一句和按钮发不出时只记一条，不再说“生成失败”
         partner = _partner(item_id, record) if item_id else ""
@@ -676,7 +694,7 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, up
 
 
 async def _follow_picture(
-    kinds: list[str], shown: str, number: int, total: int, suffix: str, hint: str, other: int | None, partner: str = "",
+    kinds: list[str], shown: str, number: int, total: int, suffix: str, hint: str, other: int | None, partner: str,
 ) -> None:
     """图后面的翻页、其他卡池和拉取按钮。other：看的是哪位群友，他的登录过期了就先说一句（记录停在过期之前）。
     partner：只看一位 UP 时，他的专武，或者这把武器是谁的专武。"""

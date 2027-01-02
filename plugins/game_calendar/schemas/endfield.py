@@ -70,10 +70,10 @@ class Event(BaseModel):
 
 
 class Coming(BaseModel):
-    """下个版本的一个卡池或活动，照官方导览页写的。"""
+    """下个版本的一个卡池、活动或一套干员服装，照官方导览页写的。"""
 
     id: str
-    category: Literal["limited", "operator", "arsenal"]
+    category: Literal["limited", "operator", "arsenal", "outfit"]
     title: str = Field(min_length=1)
     kind: str = ""
     start: Moment | None = None

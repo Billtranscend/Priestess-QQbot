@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection, Sequence
+
 from plugins import skland_roles
 from plugins.command_words import alone
 from plugins.members import MemberId
@@ -12,11 +14,12 @@ from priestess import Asked, AsyncSession, answer, command, escaped, finish, log
 from priestess.buttons import Button, Rows, rows_fit, rows_of
 from priestess.database import get_session
 
-from ..db_handler import get_accounts, get_default_character, get_user_characters
+from ..db_handler import character_by_index, get_accounts
 from ..errors import AccountOperationInProgress
 from ..model import Character
 from ..replies import BUSY, CANCELLED, DROPPED, NO_SUCH_ROLE, RESCAN, SHORT_NAMES, SWITCHES, not_bound, send_roles
-from ..services.accounts import GAME_NAMES, managing, sync_account
+from ..schemas.account import BoundRolesCard
+from ..services.accounts import GAME_NAMES, listed_key, managing, numbered_roles, stored_key, sync_account
 
 UPDATED = "角色更新完成\n成功: {}, 失败: {}"
 NOT_LISTED = f"森空岛这次没有列出你的{{}}角色，我先留着。{CANCELLED}"
@@ -42,13 +45,38 @@ Offers = dict[str, list[Role]]  # 每款游戏里可以换过去的角色
 
 # ── 切换按钮 ───────────────────────────────────────────────────
 
-async def switchable(owner_id: int, session: AsyncSession) -> Offers:
-    """成员有多个角色的每款游戏：默认角色以外的角色。"""
+def switchable(current: Sequence[tuple[Character, bool]]) -> Offers:
+    """每款游戏按指令序号列出默认以外的角色。"""
     offers = {}
     for game in SWITCHES:
-        if others := await skland_roles.other_roles(session, owner_id, game):
-            offers[game] = [(number, role.nickname) for number, role in others]
+        roles = [(r, default) for r, default in current if r.app_code == game]
+        if len(roles) > 1:
+            offers[game] = [(n, r.nickname) for n, (r, default) in enumerate(roles, 1) if not default]
     return offers
+
+
+async def _offer_card(owner_id: int, session: AsyncSession, card: BoundRolesCard, games: Collection[str]) -> None:
+    """按钮只带序号，画图期间换过绑定或默认角色就不再发旧选项。"""
+    shown = {game: [(a.account_id, r) for a in card.accounts for r in a.roles if r.app_code == game and r.index]
+             for game in games}
+    choices = {game for game, roles in shown.items() if len(roles) > 1}
+    if not choices:
+        return
+    try:
+        current = await numbered_roles(owner_id, choices, session)
+        offers = switchable(current)
+        for game in choices:
+            before = [(account, listed_key(r), r.binding_uid, r.nickname, r.is_local_default)
+                      for account, r in shown[game]]
+            after = [(r.account_id, stored_key(r), r.uid, r.nickname, default)
+                     for r, default in current if r.app_code == game]
+            if before != after:
+                offers.pop(game, None)
+        await session.rollback()
+        if offer := role_offer(offers):
+            await send_buttons(*offer)  # 无文字兜底：图上已有结果
+    except Exception as e:
+        logger.warning(f"Skland role buttons not sent: {type(e).__name__}")
 
 
 def role_choices(game: str, roles: list[Role]) -> list[Button]:
@@ -88,8 +116,8 @@ async def _explain(game: str, text: str, offers: Offers) -> None:
 
 @command("skl角色", "森空岛角色", "skd角色", rule=alone)
 async def show(owner_id: MemberId, session: AsyncSession) -> None:
-    if await send_roles(owner_id, session) and (offer := role_offer(await switchable(owner_id, session))):
-        await send_buttons(*offer)  # 无文字兜底：图上已有结果，图后再跟一条文字会刷屏
+    if card := await send_roles(owner_id, session):
+        await _offer_card(owner_id, session, card, SWITCHES)
 
 
 @command("skl角色更新", "森空岛角色更新", "skd角色更新", "角色更新", rule=alone)
@@ -115,11 +143,9 @@ async def update(owner_id: MemberId, session: AsyncSession) -> None:
     listed = set().union(*(account.listed for account in done))  # 别的登录下还有的，图上看得到，不说
     for game in sorted(set().union(*(account.missing for account in done)) - listed):
         text += "\n" + NOT_LISTED.format(SHORT_NAMES[game])
-    if not await send_roles(owner_id, session, text):
-        return
-    offers = await switchable(owner_id, session) if lost else {}
-    if offer := role_offer({game: roles for game, roles in offers.items() if game in lost}):
-        await send_buttons(*offer)  # 无文字兜底：默认角色已经补了一个，图上看得到，想换别的才点
+    card = await send_roles(owner_id, session, text)
+    if card and lost:
+        await _offer_card(owner_id, session, card, lost)
 
 
 # ── 换默认角色 ─────────────────────────────────────────────────
@@ -165,28 +191,29 @@ async def switch(asked: Asked, owner_id: MemberId, session: AsyncSession) -> Non
     if asked.text and number is None:
         await finish(SWITCH_USAGE.format(SWITCHES[game]), at_sender=True)
 
-    roles = await get_user_characters(owner_id, game, session)
     accounts = len(await get_accounts(owner_id, session))
     if not accounts:
         await session.rollback()
         await finish(await not_bound(owner_id), at_sender=True)
-    offers = await switchable(owner_id, session)
-    current = await get_default_character(owner_id, game, session)
+    numbered = await numbered_roles(owner_id, SWITCHES, session)
+    roles = [r for r, _ in numbered if r.app_code == game]
+    current = next((r for r, default in numbered if default and r.app_code == game), None)
     if number is None and current is None and len(roles) == 1:
         number = 1  # 原来的默认角色没了，只剩这一个：不用他选，直接设上
-    if number is None:
-        text = nothing_to_switch(game, roles)
-        await session.rollback()
-        await (_offer_roles(game, offers) if game in offers else _explain(game, text, offers))
-        return
-    picked = roles[number - 1] if 1 <= number <= len(roles) else None
+    picked = character_by_index(roles, number) if number is not None else None
     in_use = picked is not None and current is not None and picked.id == current.id
-    if (picked is None or in_use) and len({role.account_id for role in roles}) < accounts:
-        text = number_explained(game, number, accounts, roles, picked)
-        await session.rollback()
-        await _explain(game, text, offers)
+    explain = (picked is None or in_use) and len({role.account_id for role in roles}) < accounts
+    if number is not None and not explain:
+        await _switch(owner_id, game, picked, in_use, session)
         return
-    await _switch(owner_id, game, picked, in_use, session)
+    offers = switchable(numbered)
+    if number is None and len(roles) > 1:
+        await session.rollback()
+        await _offer_roles(game, offers)
+        return
+    text = nothing_to_switch(game, roles) if number is None else number_explained(game, number, accounts, roles, picked)
+    await session.rollback()
+    await _explain(game, text, offers)
 
 
 async def _switch(

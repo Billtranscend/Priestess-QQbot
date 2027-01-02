@@ -44,7 +44,7 @@ def _due_today(roles: dict[int, list[int | None]], today: date) -> list[int]:
     """今天要细查的账号（roles：每个账号的角色，数据库 id）。
 
     昨晚每个角色都签上了的，登录和角色就都是好的，不用天天问；只有角色列表（有没有新角色、改没改名）和 14 天规则要看，
-    每人一周一次，按账号编号摊到每一天。没签上的、签完以后才绑的、疑似已离开而没替他签的，每天都查；
+    每个账号一周一次，按账号编号摊到每一天。没签上的、签完以后才绑的、疑似已离开而没替他签的，每天都查；
     昨晚签到没跑成时就是所有人。
     """
     return [account for account, mine in roles.items() if weekly_turn(account, today) or not probing.signed.issuperset(mine)]

@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -197,20 +197,31 @@ async def _save_sync(
     return synced
 
 
+async def numbered_roles(
+    owner_id: int, games: Collection[str], session: AsyncSession,
+) -> Sequence[tuple[Character, bool]]:
+    """按指令序号查角色和默认标记。旧记录可能把另一款游戏的角色设成默认。"""
+    rows = await session.execute(
+        select(Character, CharacterDefault.character_id.is_not(None))
+        .join(Character.account)
+        .outerjoin(Character.default_records.and_(
+            CharacterDefault.owner_id == owner_id, CharacterDefault.app_code == Character.app_code))
+        .where(SkUser.owner_id == owner_id, Character.app_code.in_(games))
+        .order_by(SkUser.id, Character.channel_master_id, Character.role_id))
+    return rows.tuples().all()
+
+
 async def roles_card(
     owner_id: int, session: AsyncSession, *, mode: BindingCardMode = "overview",
     adding: BindingAccountSnapshot | None = None, unbinding: Collection[int] = (),
 ) -> BoundRolesCard:
     """角色列表卡片的内容。adding：正要添加、还没存的账号；unbinding：正要解绑的账号 id。"""
-    defaults = set(await session.scalars(
-        select(CharacterDefault.character_id).where(CharacterDefault.owner_id == owner_id)))
     shown: dict[int, list[tuple[BindingRoleSnapshot, bool]]] = {}
     had: set[str] = set()
-    for role in await get_user_characters(owner_id, None, session):
-        if role.app_code in GAME_NAMES:
-            had.add(role.app_code)
-            is_default = role.id in defaults and role.account_id not in unbinding
-            shown.setdefault(role.account_id, []).append((stored_role(role), is_default))
+    for role, default in await numbered_roles(owner_id, GAME_NAMES, session):
+        had.add(role.app_code)
+        is_default = default and role.account_id not in unbinding
+        shown.setdefault(role.account_id, []).append((stored_role(role), is_default))
     accounts = [
         (account.id, "pending_unbind" if account.id in unbinding else "bound", shown.get(account.id, []))
         for account in await get_accounts(owner_id, session)

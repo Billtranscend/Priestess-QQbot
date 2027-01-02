@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable
-from typing import Any
+from typing import Any, NamedTuple
 
 from httpx import AsyncClient
 from loguru import logger
@@ -34,13 +34,23 @@ PRTS_QUERY = {
 }
 
 
-async def update(client: AsyncClient, refresh_profiles: bool) -> bool:
-    """有变化时返回 True。数据表更新不了时抛 RequestException，旧的照用。
+class Revision(NamedTuple):
+    """同一提交的版本和本轮下载的卡池表。日历需要未裁剪的 dynMeta。"""
+
+    commit: str
+    version: str
+    pools: dict | None = None
+
+
+async def update(
+    client: AsyncClient, refresh_profiles: bool, expected_version: str | None = None,
+) -> tuple[bool, Revision]:
+    """返回是否有变化和已核实的提交。数据表更新不了时抛 RequestException，旧的照用。
     refresh_profiles：数据表没有新版本，也重新取一遍 PRTS 上的干员资料。"""
-    changed = await _update_tables(client)
+    changed, revision = await _update_tables(client, expected_version)
     if refresh_profiles or changed or not gacha_table_data.has_profiles:
         changed |= await _supplement("operator profiles", _update_profiles(client))
-    return await _supplement("pool details", _update_details(client)) or changed
+    return await _supplement("pool details", _update_details(client)) or changed, revision
 
 
 def _check_recruitment(table: dict) -> bool:
@@ -63,25 +73,28 @@ def _check_recruitment(table: dict) -> bool:
         return False
 
 
-async def _update_tables(client: AsyncClient) -> bool:
+async def _update_tables(client: AsyncClient, expected_version: str | None) -> tuple[bool, Revision]:
     global _list_alerted
     if _list_alerted is False:
         _list_alerted = await tell_superusers(BAD_LIST, "Arknights recruit")
     try:
         # 先认准分支现在的提交，后面都从这个提交取：取到一半仓库更新了，几张表也还对得上
-        base = f"{RAW}/{await fetch(client, f'{API}/git/ref/heads/main', _commit)}"
+        commit = await fetch(client, f"{API}/git/ref/heads/main", _commit)
+        base = f"{RAW}/{commit}"
         version = await fetch(client, f"{base}/version", one_word)
-        if gacha_table_data.is_current(version):
-            return False
+        # 日历读到的分支版本可能比提交接口新，不能让滞后的提交覆盖本地表。
+        if (expected_version is not None and version != expected_version) or gacha_table_data.is_current(version):
+            return False, Revision(commit, version)
         logger.info(f"Arknights game tables: downloading {version}, had {gacha_table_data.version}")
         tables = {name: await fetch(client, f"{base}/gamedata/excel/{name}", json_object) for name in TABLES}
+        pools = tables[POOL_TABLE].copy()  # 公招校验可能用本地名单替换顶层字段
         valid = _check_recruitment(tables[POOL_TABLE])
         changed = gacha_table_data.replace_tables(tables, version)
         if valid:
             _list_alerted = None
         elif _list_alerted is None:
             _list_alerted = await tell_superusers(BAD_LIST, "Arknights recruit")
-        return changed
+        return changed, Revision(commit, version, pools)
     except (RequestException, *BROKEN) as e:
         reason = str(e) if isinstance(e, RequestException) else type(e).__name__
         raise RequestException(TABLES_FAILED.format(reason)) from e

@@ -71,14 +71,14 @@ def _bonds(text: str) -> list:
 
 
 class History:
-    """每个角色本赛季记录到的对局。读写都是同步的：几个查询同时到也不会交错。"""
+    """按角色和赛季保存对局。读写都是同步的，几个查询同时到也不会交错。"""
 
     def __init__(self, path: Path) -> None:
         self.path = path
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=5)
-        db.execute("PRAGMA auto_vacuum = FULL")  # 只在建库时生效：删了旧赛季，文件跟着变小
+        db.execute("PRAGMA auto_vacuum = FULL")  # 建库时启用，清理不再保留的角色后能回收文件空间
         db.execute(SCHEMA)
         return db
 
@@ -115,20 +115,25 @@ class History:
             logger.warning(f"Arknights stronghold: season records not saved ({type(e).__name__})")
             return fresh
 
-    def played(self, uid: str, since: int, until: int) -> tuple[int, int]:
-        """一个角色在这段时间里开始的对局：（几局，一共几秒），不分赛季。库读不了时当作没有。"""
+    def played(self, uid: str, since: int, until: int, far: int) -> tuple[int, int, int]:
+        """按开始时间统计一个角色的年内局数、年内秒数和年后局数，不分赛季。"""
         if not self.path.is_file():
-            return 0, 0
+            return 0, 0, 0
         try:
             with closing(self._connect()) as db:
-                return db.execute("SELECT count(*), coalesce(sum(max(ended - started, 0)), 0) FROM games "
-                                  "WHERE role = ? AND started >= ? AND started < ?", (role_key(uid), since, until)).fetchone()
+                return db.execute(
+                    "SELECT count(*) FILTER (WHERE started < ?), "
+                    "coalesce(sum(max(ended - started, 0)) FILTER (WHERE started < ?), 0), "
+                    "count(*) FILTER (WHERE started >= ?) FROM games WHERE role = ? AND started >= ? AND started < ?",
+                    (until, until, until, role_key(uid), since, far),
+                ).fetchone()
         except sqlite3.Error as e:
             logger.warning(f"Arknights stronghold: season records not read ({type(e).__name__})")
-            return 0, 0
+            return 0, 0, 0
 
     def prune(self, uids: set[str]) -> int:
-        """删掉不在 uids（还绑定着的明日方舟角色）里的角色的全部对局。
+        """删掉保留名单 uids 以外角色的全部对局。
+
         uids 为空时什么也不删（多半是没读到角色表，不是真的没人了）。返回删掉了几个角色。"""
         if not uids or not self.path.is_file():
             return 0

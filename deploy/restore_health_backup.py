@@ -30,7 +30,9 @@ import importlib.util
 import re
 import sqlite3
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Iterator
+from itertools import batched
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,6 +47,8 @@ NATURAL = {
 }
 PARENT = {"skland_characters": ("account_id", "skland_user"), "skland_gacha_record": ("character_id", "skland_characters")}
 BACK, THERE, CLASH = "写回", "已在库里", "冲突"
+PULLS = "skland_gacha_record"
+PULL_BATCH = 200
 
 
 class Postgres:
@@ -97,17 +101,26 @@ def read(path: Path) -> tuple[dict[str, list[dict]], int]:
     return {table: list(found.values()) for table, found in rows.items()}, unreadable
 
 
-def _has(db: sqlite3.Connection, table: str, row_id: int) -> bool:
+def _has(db: sqlite3.Connection | Postgres, table: str, row_id: int) -> bool:
     return db.execute(f"SELECT 1 FROM {table} WHERE id = ?", (row_id,)).fetchone() is not None
 
 
-def verdict(db: sqlite3.Connection, table: str, row: dict, settled: dict[str, dict[int, str]]) -> str:
+def _parent_conflict(
+    db: sqlite3.Connection | Postgres, table: str, row: dict, settled: dict[str, dict[int, str]],
+) -> bool:
+    if table not in PARENT:
+        return False
+    column, parent = PARENT[table]
+    key = row[column]
+    if key not in settled[parent]:  # 同一角色可能有上千抽，事务内只查一次备份外的父行
+        settled[parent][key] = THERE if _has(db, parent, key) else CLASH
+    return settled[parent][key] == CLASH
+
+
+def verdict(db: sqlite3.Connection | Postgres, table: str, row: dict, settled: dict[str, dict[int, str]]) -> str:
     """这一行是写回、已在库里还是冲突；settled 是上一级表已经下过的结论。"""
-    if table in PARENT:
-        column, parent = PARENT[table]
-        known = settled[parent].get(row[column])
-        if known == CLASH or (known is None and not _has(db, parent, row[column])):
-            return CLASH
+    if _parent_conflict(db, table, row, settled):
+        return CLASH
     keys = NATURAL[table]
     natural = tuple(row[key] for key in keys)
     found = db.execute(f"SELECT {', '.join(keys)} FROM {table} WHERE id = ?", (row["id"],)).fetchone()
@@ -121,21 +134,53 @@ def verdict(db: sqlite3.Connection, table: str, row: dict, settled: dict[str, di
     return CLASH if taken else BACK
 
 
-def plan(db: sqlite3.Connection, rows: dict[str, list[dict]]) -> tuple[dict[str, list[dict]], Counter]:
+def _pull_verdicts(
+    db: sqlite3.Connection | Postgres, rows: list[dict], settled: dict[str, dict[int, str]],
+) -> Iterator[str]:
+    keys = NATURAL[PULLS]
+    columns = ", ".join(keys)
+    for batch in batched(rows, PULL_BATCH):
+        ids = [row["id"] for row in batch]
+        found = db.execute(f"SELECT id, {columns} FROM {PULLS} WHERE id IN ({', '.join('?' * len(ids))})", ids)
+        by_id = {row[0]: tuple(row[1:]) for row in found}
+        natural = [tuple(row[k] for k in keys) for row in batch]
+        missing = [key for key, row_id in zip(natural, ids) if row_id not in by_id]
+        taken = set()
+        if missing:
+            values = ", ".join(["(?, ?, ?)"] * len(missing))
+            found = db.execute(
+                f"SELECT {columns} FROM {PULLS} WHERE ({columns}) IN (VALUES {values})",
+                [value for key in missing for value in key],
+            )
+            taken = {tuple(row) for row in found}
+        for row, key in zip(batch, natural):
+            if _parent_conflict(db, PULLS, row, settled):
+                yield CLASH
+            elif row["id"] in by_id:
+                yield THERE if by_id[row["id"]] == key else CLASH
+            else:
+                yield CLASH if key in taken else BACK
+
+
+def plan(db: sqlite3.Connection | Postgres, rows: dict[str, list[dict]]) -> tuple[dict[str, list[dict]], Counter]:
     """每张表要写回的行，以及每种结论的行数（"表名 结论" -> 行数）。按账号、角色、记录的顺序核对。"""
     settled: dict[str, dict[int, str]] = {table: {} for table in backup.TABLES}
     todo: dict[str, list[dict]] = {table: [] for table in backup.TABLES}
     counts: Counter = Counter()
     for table in backup.TABLES:
-        for row in rows[table]:
-            said = settled[table][row["id"]] = verdict(db, table, row, settled)
+        if table == PULLS:
+            decisions = _pull_verdicts(db, rows[table], settled)
+        else:
+            decisions = (verdict(db, table, row, settled) for row in rows[table])
+        for row, said in zip(rows[table], decisions, strict=True):
+            settled[table][row["id"]] = said
             counts[f"{table} {said}"] += 1
             if said == BACK:
                 todo[table].append(row)
     return todo, counts
 
 
-def missing_columns(db: sqlite3.Connection, todo: dict[str, list[dict]]) -> list[str]:
+def missing_columns(db: sqlite3.Connection | Postgres, todo: dict[str, list[dict]]) -> list[str]:
     """备份里有、数据库里已经没有的列（数据库结构变了）。"""
     missing = set()
     for table, rows in todo.items():
@@ -144,11 +189,18 @@ def missing_columns(db: sqlite3.Connection, todo: dict[str, list[dict]]) -> list
     return sorted(missing)
 
 
-def write(db: sqlite3.Connection, todo: dict[str, list[dict]]) -> None:
+def write(db: sqlite3.Connection | Postgres, todo: dict[str, list[dict]]) -> None:
     for table in backup.TABLES:
+        # 不同版本的记录可能缺列，让数据库为缺列填默认值，不能统一补 NULL。
+        groups: dict[tuple[str, ...], list[dict]] = defaultdict(list)
         for row in todo[table]:
-            names = list(row)
-            db.execute(f"INSERT INTO {table} ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})", [row[name] for name in names])
+            groups[tuple(sorted(row))].append(row)
+        for names, rows in groups.items():
+            placeholders = f"({', '.join('?' * len(names))})"
+            for batch in batched(rows, PULL_BATCH):
+                values = ", ".join([placeholders] * len(batch))
+                db.execute(f"INSERT INTO {table} ({', '.join(names)}) VALUES {values}",
+                           [row[name] for row in batch for name in names])
 
 
 def main(argv: list[str]) -> int:

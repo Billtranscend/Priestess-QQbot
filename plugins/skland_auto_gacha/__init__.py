@@ -1,7 +1,7 @@
 """绑定后以及每天北京时间 00:05 起，签到完了，在后台更新终末地抽卡记录。
 
-队列以成员（plugins/members 的编号，即 `SkUser.owner_id`）为键。一项任务同步该成员绑定的
-每个森空岛账号下的每个终末地角色。登录已过期的成员不重试，之后每周只再试一次，重新扫码即恢复。
+队列以成员（plugins/members 的编号，即 `SkUser.owner_id`）为键。取出每日任务后先看活跃档和完整核对的轮次，
+需要读时才同步该成员各账号下的终末地角色。绑定后的任务直接同步。登录已过期的成员每周只排一次，重新扫码即恢复。
 /zmd抽卡记录更新 用 sync_role 同步一个角色，读法和存法与每晚相同。
 """
 from __future__ import annotations
@@ -40,7 +40,7 @@ from .core import DAY_STARTS, FULL_CHECK_DAYS, TZ, Queue, full_check_turn, login
 # 往回读，读到第一条已存的记录为止。一个角色的记录在所有卡池都读完后一次性保存，所以存下的
 # 始终是从最新往旧、连续完整的一段。
 # 兜底核对覆盖上次核对以来的记录，多看五天以免两晚同步时刻不同留下空隙。最新一段以外的漏行记为 missed。
-WORKERS = 10  # 同时同步的成员数，每个出口各这么多；问森空岛的速度由 skland_exits 封顶
+WORKERS = 10  # 每个出口的并发人数。skland_exits 只给 zonai.skland.com/api/ 排队，官网和换授权不在其中
 REQUEST_GAP = 2  # 同一个 worker 两个成员之间的秒数
 PAUSE_SECONDS = 300  # 队列写不进去（磁盘满等）时歇这么久：每 10 秒重来一次，只会反复同步排在最前面的那几个人
 POOL_GAP = 0.5  # 每晚同步时同一个角色两个卡池之间的秒数
@@ -267,7 +267,7 @@ def queue_after_binding(owner_id: int) -> bool:
     return True
 
 
-def bind_sync_pending(user_id: int, *, retries: bool = False) -> bool:
+def bind_sync_pending(user_id: int, *, retries: bool) -> bool:
     """绑定时排入的同步，第一次尝试还没结束；retries：失败过、还会重试的也算。"""
     return _queue is not None and _queue.waiting(user_id, retries=retries)
 
@@ -372,7 +372,7 @@ async def _skip(item) -> str | None:
 
 async def _work(address: str | None) -> None:
     """一个 worker：反复取下一个没人在处理的成员来同步，直到队列里没有到期的任务项。"""
-    exits.send_from(address, paced=True)  # 每晚同步前要先问每个角色的在线状态，这些请求算在森空岛的限额里
+    exits.send_from(address, paced=True)  # 名片走 /web/v1，不用排队，续期等 /api/ 请求仍要排队
     while not _stopping and (item := _queue.next(_working)) is not None:
         _working.add(item[0])
         try:

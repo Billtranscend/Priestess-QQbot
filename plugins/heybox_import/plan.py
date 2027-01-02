@@ -225,7 +225,7 @@ def _paid_events(
 
 
 def _pool_events(
-    pool: dict, official: list[Official], weapon: bool, window: tuple[int, int] | None = None, account_start: int = 0
+    pool: dict, official: list[Official], weapon: bool, window: tuple[int, int] | None, account_start: int
 ) -> tuple[list[dict], str]:
     """某个卡池里早于已有官方记录的抽卡，含免费十连；或者跳过它的原因。"""
     events, reason = _paid_events(pool, official, weapon, window, account_start)

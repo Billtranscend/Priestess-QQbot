@@ -14,6 +14,7 @@ from typing import NamedTuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import ScalarSelect
 
 from plugins.ark_tables import gacha_table_data
 from plugins.skland_pools import ef_gacha_pool_data
@@ -48,8 +49,8 @@ PULL_COLUMNS = (
 )
 
 
-async def read_pulls(character_id: int, session: AsyncSession) -> list[Pull]:
-    """一个角色的全部记录，按存下的先后。"""
+async def read_pulls(character_id: int | ScalarSelect[int], session: AsyncSession) -> list[Pull]:
+    """一个角色的全部记录，按存下的先后。跨事务时可用子查询核对归属。"""
     rows = await session.execute(
         select(*PULL_COLUMNS).where(GachaRecord.character_id == character_id).order_by(GachaRecord.id))
     return [Pull(*row) for row in rows]

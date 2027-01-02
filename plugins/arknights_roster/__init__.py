@@ -29,9 +29,8 @@ from plugins import ark_theme, ef_theme
 from plugins.ark_tables import BADGE, OperatorCatalog, OperatorCatalogEntry, gacha_table_data, numeral
 from plugins.command_words import CODE_EXPIRED, MENTION_NOT_SEEN, glues, typed_mention
 from plugins.members import MemberId, member_id
-from plugins.open_box import NO_OPERATORS, PAGE, CardRequest, page_of, read_bag
+from plugins.open_box import CARD_FAILED, NO_OPERATORS, PAGE, CardRequest, card_session, page_of, read_bag
 from plugins.skland.api import SklandAPI
-from plugins.skland.db_handler import keep_tokens
 from plugins.skland.errors import RequestException, SklandException
 from plugins.skland.model import Character, SkUser
 from plugins.skland.replies import check_user_character, refused, request_failed
@@ -50,7 +49,6 @@ from .tiles import (
     rank_icon,
 )
 
-CARD_FAILED = "角色卡生成失败，请稍后再试"
 STAGE = " · 主线 {}"
 CLEARED = " · 主线已全部通关"
 MASTERY_LABEL = "专精{}技能"
@@ -286,19 +284,16 @@ async def _fetch_card(user: SkUser, char: Character, model: type[ArkCard]) -> Ar
 async def load_card(
     session: AsyncSession, user: SkUser, character: Character, own: bool, model: type[ArkCard] = ArkCard, *, home: bool = True,
 ) -> ArkCard:
-    await session.close()  # 问森空岛的时候不占着数据库连接；两个对象已经读出来的照样能用
-    try:
-        return await _fetch_card(user, character, model)
-    except Exception as e:
-        if text := await refused(e, user, character, own=own):
-            await finish(text)
-        if not home and isinstance(e, SklandException):
-            await finish(request_failed(e), at_sender=True)
-        logger.warning(f"Arknights roster request failed: {type(e).__name__}")
-        await finish(CARD_FAILED if home else operators.OPERATORS_FAILED)
-    finally:
-        session.add(user)  # 途中续期的 token 改在它上面
-        await keep_tokens(session, "Arknights roster")
+    async with card_session(session, user, "Arknights roster"):
+        try:
+            return await _fetch_card(user, character, model)
+        except Exception as e:
+            if text := await refused(e, user, character, own=own):
+                await finish(text)
+            if not home and isinstance(e, SklandException):
+                await finish(request_failed(e), at_sender=True)
+            logger.warning(f"Arknights roster request failed: {type(e).__name__}")
+            await finish(CARD_FAILED if home else operators.OPERATORS_FAILED)
 
 
 async def _prepare_avatars(cards: list[OperatorCard], home_card: ArkCard | None) -> None:

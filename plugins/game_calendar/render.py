@@ -198,8 +198,10 @@ def _no_upcoming(data: dict, now: datetime) -> str:
     return NO_UPCOMING_THROUGH.format(end=until) if until == data.get("version_end") else NO_UPCOMING.format(days=UPCOMING_DAYS)
 
 
-def calendar_html(game: Game, now: datetime, art: dict[str, str] | None = None) -> str:
-    data, theme = game.load(), game.theme
+def calendar_html(game: Game, now: datetime, art: dict[str, str] | None = None, data: dict | None = None) -> str:
+    if data is None:
+        data = game.load()
+    theme = game.theme
     endless, stops = timeline(data, now, art or {})
     head = theme.head(f"{game.kicker} · Event Calendar", f"{game.name} <em>活动日历</em>", f"{now:%Y/%m/%d} {weekday(now)} {now:%H:%M} · 北京时间")
     tiles = _tile(CLOSE, stops, now) + _tile(OPEN, stops, now, _no_upcoming(data, now))
@@ -211,7 +213,7 @@ def calendar_html(game: Game, now: datetime, art: dict[str, str] | None = None) 
 # ── 开放通知 ────────────────────────────────────────────────────────────
 
 
-def _deadline(end: datetime | None, now: datetime, shop_end: datetime | None = None) -> str:
+def _deadline(end: datetime | None, now: datetime, shop_end: datetime | None) -> str:
     """一行右侧的单元格：截止时间、剩余时间（以及商店兑换到什么时候）。"""
     if end is None or end - now > FAR_END:
         return f'<div class="dl"><b class="perm">{PERMANENT}</b></div>'
@@ -248,9 +250,13 @@ def _upcoming_rows(theme, items: list[dict], now: datetime, art: dict[str, str])
     return rows
 
 
-def notice_html(game: Game, opened: list[dict], now: datetime, art: dict[str, str] | None = None) -> str:
+def notice_html(
+    game: Game, opened: list[dict], now: datetime, art: dict[str, str] | None = None, data: dict | None = None,
+) -> str:
     """开放通知：每个新活动一块大板，带截止时间，下面是其他正在进行的活动。"""
-    data, theme, art = game.load(), game.theme, art or {}
+    if data is None:
+        data = game.load()
+    theme, art = game.theme, art or {}
     keys = {a["key"] for a in opened}
     head = theme.head(
         f"{game.kicker} · Event Notice",

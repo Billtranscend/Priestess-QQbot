@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 
 from plugins import ef_theme
-from plugins.members import lists, member_id, members_by_openid, names_here, owner_id_of
+from plugins.members import lists, member_id, members_by_openid, names_here, owner_id_of, roster
 from plugins.skland.model import Character, CharacterDefault
 from priestess import Asked, answer, command, finish, logger, send_buttons
 from priestess.app import in_background, on_start, scheduler
@@ -137,15 +137,16 @@ async def _collect(game: Game, asked: Asked) -> tuple[list, int | None]:
     stats = await game.stats(asker)
     if not stats:
         return [], asker
+    people = roster(asked)
     async with get_session() as session:
-        members = await members_by_openid(session)
+        members = await members_by_openid(session, {one.id for one in people}) if people else {}
         roles = await session.execute(
             select(CharacterDefault.owner_id, Character.nickname)
             .join(Character, Character.id == CharacterDefault.character_id)
             .where(CharacterDefault.app_code == game.app_code)
         )
         roles = {owner: game.role_name(name or "") for owner, name in roles}
-    here = names_here(asked, members)
+    here = names_here(people, members)
     return entries_of(stats, here, roles, lists.read(game.optout), game.entry), asker
 
 

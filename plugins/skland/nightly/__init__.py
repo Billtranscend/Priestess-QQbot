@@ -1,6 +1,6 @@
 """每晚签到：23:30 起先续 token，零点一过一轮签完两款游戏，按批读取账号，每个账号刷了凭证就单独保存。
 
-/全体签到 也用这一轮；成员自己的 /zmd签到、绑定之后的那次用 sign_account。超级用户自己的账号在零点那轮
+/全体签到 也用这一轮；成员自己的 /zmd签到、绑定之后的那次用 sign_accounts。超级用户自己的账号在零点那轮
 说登录已过期时私聊告诉他一次，重新签上之前不再说。
 
     accounts.py   要处理哪些账号，读凭证和角色，存回刷新过的凭证
@@ -24,7 +24,7 @@ from ..services.sign import BEIJING
 from .rounds import SIGN_GAMES as SIGN_GAMES
 from .rounds import run_daily_sign as run_daily_sign
 from .rounds import signing_now
-from .signing import sign_account as sign_account
+from .signing import sign_accounts as sign_accounts
 from .warming import WARM_AT, warm_seconds
 from .warming import warm_tokens as warm_tokens
 

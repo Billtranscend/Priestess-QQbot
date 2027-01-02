@@ -26,10 +26,10 @@ from plugins.command_words import CODE_EXPIRED, MENTION_NOT_SEEN, glues, typed_m
 from plugins.endfield_wiki import ZMD_NOT_READY
 from plugins.members import MemberId, member_id
 from plugins.open_box import (
-    COUNT, NO_OPERATORS, TRAINING, UNOWNED, Box, CardRequest, inventory_login, page_of, read_bag,
+    CARD_FAILED, COUNT, NO_OPERATORS, TRAINING, UNOWNED, Box, CardRequest, card_session, inventory_login, page_of,
+    read_bag,
 )
 from plugins.skland.api import SklandAPI
-from plugins.skland.db_handler import keep_tokens
 from plugins.skland.model import Character, SkUser
 from plugins.skland.replies import check_user_character, refused
 from plugins.skland.schemas.account import CRED
@@ -55,7 +55,6 @@ BOX = Box(
 EVERYONE = {"all", "全部"}  # 不筛选，和没写一样
 GAME_UID = re.compile(r"\d{6,12}")
 UID_NOT_FOUND = "没找到这个游戏 UID：只能查绑定了我的终末地角色"
-CARD_FAILED = "角色卡生成失败，请稍后再试"
 NOTHING_MISSING = "没有匹配的干员和武器（持有 {} 位干员） · {}"
 ALL_OWNED = "干员都齐了，{}的武器也都齐了"
 WEAPONS_FAILED = "\n武器这次没读到，请稍后再试"
@@ -108,18 +107,15 @@ async def _role_with_uid(session: AsyncSession, uid: str) -> tuple[SkUser, Chara
 async def load_card(
     session: AsyncSession, user: SkUser, character: Character, own: bool, model: type[EndfieldCard],
 ) -> EndfieldCard:
-    await session.close()  # 问森空岛的时候不占着数据库连接；两个对象已经读出来的照样能用
-    try:
-        return await _fetch_card(user, character, model)
-    except Exception as e:
-        if text := await refused(e, user, character, own=own):
-            logger.info(f"Endfield roster: login expired or role gone ({type(e).__name__})")
-            await finish(text)
-        logger.warning(f"Endfield roster: card failed ({type(e).__name__})")  # 异常详情里可能有游戏 UID
-        await finish(CARD_FAILED)
-    finally:
-        session.add(user)  # 途中续期的 token 改在它上面
-        await keep_tokens(session, "Endfield roster")
+    async with card_session(session, user, "Endfield roster"):
+        try:
+            return await _fetch_card(user, character, model)
+        except Exception as e:
+            if text := await refused(e, user, character, own=own):
+                logger.info(f"Endfield roster: login expired or role gone ({type(e).__name__})")
+                await finish(text)
+            logger.warning(f"Endfield roster: card failed ({type(e).__name__})")  # 异常详情里可能有游戏 UID
+            await finish(CARD_FAILED)
 
 
 async def _owned_weapons(session: AsyncSession, user: SkUser, role_id: str, server_id: str) -> set[str] | None:

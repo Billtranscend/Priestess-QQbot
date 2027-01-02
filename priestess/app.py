@@ -41,6 +41,7 @@ Hook = Callable[[], Awaitable[None] | None]  # 普通函数也行
 _starting: list[Hook] = []
 _stopping: list[Hook] = []
 _background: set[asyncio.Task[None]] = set()
+_address: asyncio.Task[None] | None = None
 _connection: asyncio.Task[None] | None = None
 
 
@@ -167,11 +168,11 @@ async def start() -> None:
 
     等最后再启动它的话，时间从那时算起：每晚一次的任务正好落在这几秒里，当晚就没有了。
     """
-    global _connection
+    global _address, _connection
     await database.ready()
     scheduler.start(paused=True)
     if bot.gateway is not None:  # 换 token、问网关地址要一秒多：趁别的还在准备先问好，重启时就少聋这么久
-        in_background(bot.gateway.find_address(), "Asking for the address of the platform")
+        _address = in_background(bot.gateway.find_address(), "Asking for the address of the platform")
     for hook in _starting:
         await _run(hook)
     scheduler.resume()
@@ -201,8 +202,11 @@ async def _cut() -> None:
     """和平台断开，等它道完别：不说一声就走的话，平台要过一阵才知道我不在了。"""
     if _connection is not None:
         _connection.remove_done_callback(_ended_by_itself)
-        _connection.cancel()
-        await asyncio.wait([_connection], timeout=GOODBYE_SECONDS)
+    pending = [task for task in (_address, _connection) if task is not None and not task.done()]
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.wait(pending, timeout=GOODBYE_SECONDS)
 
 
 async def _run(hook: Hook) -> None:

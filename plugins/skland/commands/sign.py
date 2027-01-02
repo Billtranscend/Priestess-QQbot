@@ -17,7 +17,7 @@ from priestess.commands import FAILED
 
 from ..db_handler import get_accounts
 from ..errors import NOT_YOURS, SignCacheFormatError, says_expired
-from ..nightly import run_daily_sign, sign_account
+from ..nightly import run_daily_sign, sign_accounts
 from ..replies import NEW_ROLE, SHORT_NAMES, check_user_character, no_role, not_bound, reason
 from ..schemas.sign import SignCacheEntry, SignGame
 from ..services.sign import BEIJING, read_sign_cache, sign_failed
@@ -90,19 +90,17 @@ def _game_of(asked: Asked) -> SignGame:
 
 @command("zmd签到", "终末地签到", "ef签到", "mrfz签到", "方舟签到", "明日方舟签到", rule=with_role)
 async def sign(asked: Asked, owner_id: MemberId, session: AsyncSession) -> None:
-    """签自己这款游戏的全部角色；指令后面写了角色序号也一样，签过的不会再签。"""
+    """即使写了角色序号，也为自己这款游戏的全部角色请求签到。森空岛回答“请勿重复签到”也算成功。"""
     game = _game_of(asked)
     account_ids = [account.id for account in await get_accounts(owner_id, session)]
     await session.rollback()
     if not account_ids:
         await finish(await not_bound(owner_id), at_sender=True)
-    entries, broken = [], [0]
-    for account_id in account_ids:
-        entries += await sign_account(account_id, game, broken, "Sign-in command")
-    if not entries and not broken[0]:
+    entries, broken = await sign_accounts(account_ids, (game,), "Sign-in command")
+    if not entries[game] and not broken[game]:
         await finish(await no_role(owner_id, game, session), at_sender=True)
-    lines = [_just_signed(game, entry) for entry in entries]
-    if broken[0]:
+    lines = [_just_signed(game, entry) for entry in entries[game]]
+    if broken[game]:
         lines.append(FAILED)
     await finish("\n".join(lines), at_sender=True)
 

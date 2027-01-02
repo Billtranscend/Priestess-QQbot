@@ -20,6 +20,7 @@ LETTERS = {"n": "\n", "t": "\t", "r": "\r"}
 FORMATS = ("%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M")
 PICTURE = re.compile(r'"([\w.]+\.thumbnail)":(?:\w+\.p\+"([^"]+)"|([\w$]+)(?=[,}]))')
 UNTIL_UPDATE, FOREVER = "beforeUpdate", "alwaysAvailable"
+OUTFIT = "干员服装"  # 免费的网页会写明，别的只有名字
 
 
 class Unreadable(ValueError):
@@ -86,6 +87,10 @@ def _rows(content: Mapping[str, Any], art: Mapping[str, str], opens: datetime) -
         if (name := _cn(one.get("name"))) and (tags := [tag for tag in map(_cn, one.get("tags") or []) if tag]):  # 没有类型的，页面自己也不列
             yield Coming(id=one["id"], category="limited", title=name, kind=tags[0].removesuffix("活动"),
                          art=picture(one), **_span(one.get("timeByServer"), opens))
+    for one in content.get("outfits") or []:
+        if name := _cn(one.get("name")):  # 网页没写哪天上架，跟着版本列
+            yield Coming(id=one["id"], category="outfit", title=name, kind=_cn(one.get("availabilityLabel")) or OUTFIT, at_update=True,
+                         up=[who for who in [_cn(one.get("characterName"))] if who], art=picture(one))
 
 
 def read(script: str, address: str) -> Guide:

@@ -34,8 +34,13 @@ class Switch:
     def allows(self, chat: Chat) -> bool:
         return chat.kind != "group" or not self.marks.muted(chat.id)
 
-    def set(self, chat: Chat, allowed: bool, why: str) -> None:
-        """平台的事件，或者它收下、拒收了一条主动消息。"""
+    def version(self, chat: Chat) -> int:
+        return self._news[chat.id]
+
+    def set(self, chat: Chat, allowed: bool, why: str, *, since: int | None = None) -> None:
+        """请求发出后又有了新消息，旧回答不能改开关。"""
+        if since is not None and since != self.version(chat):
+            return
         self._news[chat.id] += 1
         if chat.kind == "group" and self.allows(chat) != allowed:
             self.marks.mute(chat.id, not allowed)
@@ -43,12 +48,11 @@ class Switch:
 
     async def ask(self, chat: Chat) -> bool | None:
         """现在问平台一次，顺便记下；问不到是 None。"""
-        news = self._news[chat.id]
+        news = self.version(chat)
         try:
             allowed = await self.platform.takes_unprompted(chat.id)
         except PlatformError as e:
             logger.info(f"Switch: bot_state not read ({type(e).__name__})")
             return None
-        if news == self._news[chat.id]:
-            self.set(chat, allowed, "asked")
+        self.set(chat, allowed, "asked", since=news)
         return self.allows(chat)

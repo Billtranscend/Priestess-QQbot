@@ -12,7 +12,7 @@ from priestess import AsyncSession, answer, logger
 from priestess.qq.outbox import NotSent
 
 from .api import BAD_ANSWER
-from .db_handler import get_accounts, get_character_by_index, get_default_character, get_user_characters
+from .db_handler import character_by_index, get_accounts, get_default_character, get_user_characters
 from .errors import SklandException, role_refused, says_expired
 from .model import Character, SkUser
 from .render import render_bound_roles_card
@@ -106,26 +106,26 @@ async def drawn(card: BoundRolesCard) -> bytes | None:
         return None
 
 
-async def send_roles(owner_id: int, session: AsyncSession, text: str = "") -> bool:
-    """发角色列表的图，text 写在下面。没绑定、画不出来时只发文字，返回 False。"""
+async def send_roles(owner_id: int, session: AsyncSession, text: str = "") -> BoundRolesCard | None:
+    """返回成功发出的角色卡，便于按钮沿用图上的序号。只发文字时返回 None。"""
     try:
         card = await roles_card(owner_id, session)
     finally:
         await session.rollback()  # 画图时不占数据库连接
     if not card.accounts:
         await answer(await not_bound(owner_id), at_sender=True)
-        return False
+        return None
     if (image := await drawn(card)) is None:
         await answer(text or LIST_NOT_DRAWN, at_sender=True)
-        return False
+        return None
     try:
         await answer([image, f"\n{text}"] if text else image, at_sender=True, reply_to=True)
     except NotSent as e:
         if not (text and e.picture):
             raise
         await answer(text, at_sender=True)  # 要办的已经办好了，只是图平台没收
-        return False
-    return True
+        return None
+    return card
 
 
 async def no_role(owner_id: int, app_code: str, session: AsyncSession) -> str:
@@ -140,10 +140,15 @@ async def check_user_character(
 ) -> tuple[SkUser, Character] | None:
     """这条指令要用的 owner_id 的账号和角色：给了序号就用那个，否则用默认角色。没有时把原因告诉发指令的人（asker），返回 None。"""
     own, game = owner_id == asker, SHORT_NAMES[app_code]
+    roles = None
     if role_index is None:
         role = await get_default_character(owner_id, app_code, session)
+    elif own:
+        roles = await get_user_characters(owner_id, app_code, session)
+        # 每款游戏各数各的：只有一个时，写的可能是账号序号。
+        role = roles[0] if len(roles) == 1 else character_by_index(roles, role_index)
     else:
-        role = await get_character_by_index(owner_id, app_code, role_index, session) if own else None
+        role = None
     if role is not None:
         return role.account, role
     if not own:
@@ -151,9 +156,8 @@ async def check_user_character(
         why = OTHER_NO_ROLE.format(game) if role_index is None else OTHER_BY_NUMBER
         await answer(why, at_sender=True)
         return None
-    roles = await get_user_characters(owner_id, app_code, session)
-    if role_index is not None and len(roles) == 1:  # 每款游戏各数各的：只有一个，写几号都是它（多半写的是账号的序号）
-        return roles[0].account, roles[0]
+    if roles is None:
+        roles = await get_user_characters(owner_id, app_code, session)
     if not roles:
         await answer(await no_role(owner_id, app_code, session), at_sender=True)
         return None
