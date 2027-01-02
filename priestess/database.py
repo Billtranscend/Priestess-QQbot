@@ -128,8 +128,11 @@ def _migrate(connection: Connection, steps: Callable[[ScriptDirectory, Any], Any
     """没有脚本的那几个编号不管：是别的插件留下的，它的表照旧放着。"""
     scripts = _scripts()
     with EnvironmentContext(Config(), scripts, fn=lambda now, _: steps(scripts, now)) as environment:
-        environment.configure(connection=connection, target_metadata=Model.metadata)
+        environment.configure(connection=connection, target_metadata=Model.metadata, transactional_ddl=True)
         with environment.begin_transaction():
+            # SQLite 默认不为 DDL 开事务，autocommit=False 时却已经开了。以驱动为准，确保索引和版本一起回滚。
+            if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+                connection.exec_driver_sql("BEGIN")
             now = (context := environment.get_context()).get_current_heads()
             if unknown := _unknown(scripts, now):
                 if any(branch.isdisjoint(now) for branch in _branches(scripts)):  # 有一支一个编号都没记着：是更新的版本换掉了它

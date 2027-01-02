@@ -74,7 +74,7 @@ plugins/
   endfield_wiki/               终末地资料库（AKEData 同步、检索、资料卡）
   arknights_wiki/              明日方舟干员资料卡（数据和图来自 PRTS）和练度统计；/干员 两款游戏一起查也在这里
   endfield_guide/              高难关卡资料、竞速榜
-  endfield_roster/             终末地角色卡、分页干员列表、未拥有的干员和武器（/zmd开盒）
+  endfield_roster/             终末地角色卡、分页干员列表、未拥有的干员和武器（/zmd开盒）；首页的三种货币读官方客服中心（money.py）
   open_box.py                  两款游戏的开盒共用：读筛选词和页码，翻页和筛选按钮
   arknights_roster/            明日方舟角色卡和分页干员列表（/mrfz开盒，query.py 认筛选词，roster.py 选出干员）、
                                肉鸽战绩（rogue.py）
@@ -84,8 +84,6 @@ plugins/
   skland_gacha_rank/           两款游戏的欧非榜，全部绑定用户一起排；统计结果缓存在 data/skland_gacha_rank/，
                                snapshot.json 是终末地的，arknights_snapshot.json 是明日方舟的
   heybox_import/               从小黑盒导入早期抽卡记录
-  my_year/                     我的2026（/我的2026、/zmd2026、/mrfz2026）：两款游戏的名片和存下的记录各自变成同样的几件事
-                               （story.py，抽卡在 pulls.py），再用一个版式画（page.py）；每年十二月换一次年份
   game_calendar/               两款游戏的活动日历和活动开启通知：读游戏内的公告（api/），认出活动和卡池，
                                再和解包的游戏数据合在一起（services/）
   group_notice.py              一条通知发到各个群（活动开启、资料库更新）：能主动发言的群一起发，中途重启也不重复

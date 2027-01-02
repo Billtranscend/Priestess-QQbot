@@ -14,15 +14,17 @@ from pathlib import Path
 
 from plugins import ef_theme
 from plugins import endfield_wiki as wiki
-from plugins.endfield_wiki.data import element_icon_url, profession_icon_url
-from plugins.endfield_wiki.facts import Limits, limits, words
+from plugins.endfield_wiki.data import element_icon_url, item_icon_url, profession_icon_url
+from plugins.endfield_wiki.facts import WORDS, Limits, limits, words
 from plugins.open_box import COUNT, PAGE, UNOWNED
 from plugins.skland.schemas.ef_card import Domain, EndfieldCard, Equip, Operator, PlayerBase, Weapon
 
 from .missing import Missing, MissingOperator, MissingWeapon
+from .money import KINDS, Held
 from .query import ELEMENTS, PROFESSIONS, OperatorQuery, rarity_of, skill_levels
 
 WIDTH = 1000
+HIDDEN = "***"
 QUALITY = 55  # 晚上往 QQ 上传慢，等待时间取决于大小
 PER_PAGE = 20  # 按屏幕宽度看，首页约一屏多一点，后面的页不到一屏
 WEAPONS_PER_PAGE = 32  # 未拥有的武器，八排：大多数人缺的一页放得下
@@ -85,6 +87,14 @@ i, s, u, em { font-style: normal; text-decoration: none; }
 .kv b { flex: 1; text-align: center; font: 700 24px/34px var(--ef-num); }
 .kv s { font-size: .8em; color: #7c7c7c; }
 .kv div:first-child i { background: var(--ef-yellow); color: var(--ef-on); }
+
+/* 三种货币 */
+.money { position: relative; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 0 0 16px 18px; }
+.money div { display: flex; align-items: center; gap: 9px; height: 52px; padding: 0 14px 0 9px; background: var(--ef-panel); border-top: 2px solid var(--ef-chip); font-size: 19px; color: var(--ef-sub); white-space: nowrap; }
+.money img, .money .ph { width: 40px; height: 40px; }
+.money b { margin-left: auto; font: 700 27px/50px var(--ef-num); color: var(--ef-ink); }
+.money b.hid { padding-top: 9px; }  /* 星号在字的上半截 */
+.money b.no { font: 400 19px/50px var(--ef-cjk); color: var(--ef-faint); }
 
 /* 攒下的数字 */
 .saved { position: relative; display: grid; grid-template-columns: repeat(6, 1fr); margin-left: 18px; border-top: 1px solid #4d4d4d; }
@@ -254,6 +264,17 @@ def _home_head(card: EndfieldCard, now: float, said: dict[str, str]) -> str:
     ))
     more = " · ".join(filter(None, (f"{escape(said['理智'])} {note}", escape(base.serverName), day and f"{escape(said['苏醒日'])} {day}")))
     return hero(base, f'<div class="kv">{numbers}</div>{more}')
+
+
+def _money(held: Held | None, said: dict[str, str]) -> str:
+    """held 为 None 时看的是别人的，数字遮住。"""
+    def amount(name: str) -> str:
+        if held is None:
+            return f'<b class="hid">{HIDDEN}</b>'
+        return '<b class="no">没读到</b>' if (left := held[name]) is None else f"<b>{left:,}</b>"
+
+    cells = "".join(f"<div>{_img(item_icon_url(WORDS[name][1]))}{escape(said[name])}{amount(name)}</div>" for name in KINDS)
+    return f'<div class="money">{cells}</div>'
 
 
 def _saved(card: EndfieldCard, said: dict[str, str]) -> str:
@@ -476,13 +497,13 @@ def title(kicker: str, text: str, note: str = "") -> str:
     return f'<div class="title"><div><div class="ef-kick">{kicker}</div><h3>{text}</h3></div><p>{note}</p></div>'
 
 
-def home_html(card: EndfieldCard, chars: list[Operator], total: int) -> str:
-    """首页：chars 是练度最高的一页，一共 total 页。"""
+def home_html(card: EndfieldCard, chars: list[Operator], total: int, held: Held | None = None) -> str:
+    """首页：chars 是练度最高的一页，一共 total 页。held 是三种货币，看别人的时候不给。"""
     now, index = taken_at(card), wiki._index() or {}
     said, regions = words(index), index.get("domains") or {}
     areas = f'<div class="areas">{"".join(_area(domain, regions) for domain in card.domain)}</div>' if card.domain else ""
     place = f"<b>{PAGE.format(1, total)}</b>" if total > 1 else ""
-    return page_html(f'{_home_head(card, now, said)}{_saved(card, said)}{areas}{title("Operators", "干员", ORDER + place)}', wall(chars), now)
+    return page_html(f'{_home_head(card, now, said)}{_money(held, said)}{_saved(card, said)}{areas}{title("Operators", "干员", ORDER + place)}', wall(chars), now)
 
 
 def list_html(card: EndfieldCard, summary: str, tiles: str, *, count: str, number: int, total: int) -> str:

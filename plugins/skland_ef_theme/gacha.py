@@ -69,7 +69,7 @@ from priestess.qq.outbox import NotSent
 
 LOCAL_DIR = Path(__file__).with_name("templates")
 TEMPLATE = "ef_gacha.html.jinja2"
-PAGE_WIDTH, SCALE = 860, 1.5  # CSS 像素、设备缩放：这么宽的图在手机上不放大也看得清
+PAGE_WIDTH, SCALE = 720, 1.5  # CSS 像素、设备缩放：这么宽的图在手机上不放大也看得清
 # 分页用的高度，CSS 像素：一张图最高多少，第一张和后面几张的页头（第一张还有说明和统计数字），一个卡池除了各行以外
 # 占多少。页头是按多数记录量的，说明多折一行时图就高一点，不影响画对。
 TALLEST, FIRST_HEAD, LATER_HEAD, POOL_HEAD = 2400, 370, 200, 74
@@ -249,10 +249,6 @@ class Sheet:
     def part(self) -> str:
         """一类卡池要好几张图时为 "1/2" 这样的编号。"""
         return f"{self.number}/{self.total}" if self.total > 1 else ""
-
-    @property
-    def label(self) -> str:
-        return f"{self.title} {self.part}".strip()
 
 
 def paginate(

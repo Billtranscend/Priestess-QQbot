@@ -254,10 +254,10 @@ sudo -u postgres createdb -O priestess priestess
 
 ```
 SQLALCHEMY_DATABASE_URL=postgresql+psycopg://priestess:密码@127.0.0.1/priestess
-SQLALCHEMY_ENGINE_OPTIONS='{"pool_size": 20, "max_overflow": 60}'
+SQLALCHEMY_ENGINE_OPTIONS='{"pool_size": 20, "max_overflow": 80}'
 ```
 
-第二行是连接池的大小，我用的就是这两个数，人少可以不写。
+第二行是连接池的大小，加起来最多开 100 个连接，我用的就是这两个数，人少可以不写。数据库自己的 `max_connections` 要比它大，我设的是 120：默认只有 100，用满了备份就连不进去。
 
 ### 时区
 

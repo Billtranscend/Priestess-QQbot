@@ -87,7 +87,7 @@ async def _forget_on_boards(owners: set[int], names: set[str], ark_roles: set[in
     try:
         return await guide.forget_members(owners)
     except Exception as e:
-        logger.warning(f"Skland health check: board records not removed ({type(e).__name__})")
+        logger.warning(f"Skland blocked: board records not removed ({type(e).__name__})")
         return 0
 
 

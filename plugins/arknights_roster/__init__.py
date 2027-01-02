@@ -277,16 +277,14 @@ def render(card: ArkCard, catalog: dict[str, OperatorCatalogEntry], cards: list[
 
 
 @refresh_credentials
-async def _fetch_card(user: SkUser, char: Character, model: type[ArkCard]) -> ArkCard:
-    return await SklandAPI.ark_card(CRED(cred=user.cred, token=user.cred_token), char.uid, model=model)
+async def _fetch_card(user: SkUser, char: Character) -> ArkCard:
+    return await SklandAPI.ark_card(CRED(cred=user.cred, token=user.cred_token), char.uid)
 
 
-async def load_card(
-    session: AsyncSession, user: SkUser, character: Character, own: bool, model: type[ArkCard] = ArkCard, *, home: bool = True,
-) -> ArkCard:
+async def load_card(session: AsyncSession, user: SkUser, character: Character, own: bool, *, home: bool) -> ArkCard:
     async with card_session(session, user, "Arknights roster"):
         try:
-            return await _fetch_card(user, character, model)
+            return await _fetch_card(user, character)
         except Exception as e:
             if text := await refused(e, user, character, own=own):
                 await finish(text)

@@ -75,7 +75,7 @@ class GachaRecord(Model):
     __tablename__ = "skland_gacha_record"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    character_id: Mapped[int] = mapped_column(ForeignKey("skland_characters.id", ondelete="CASCADE"), index=True)
+    character_id: Mapped[int] = mapped_column(ForeignKey("skland_characters.id", ondelete="CASCADE"))
     character: Mapped[Character] = relationship(back_populates="gacha_records")
     pool_id: Mapped[str] = mapped_column(Text, index=True)
     pool_name: Mapped[str] = mapped_column(Text)

@@ -115,22 +115,6 @@ class History:
             logger.warning(f"Arknights stronghold: season records not saved ({type(e).__name__})")
             return fresh
 
-    def played(self, uid: str, since: int, until: int, far: int) -> tuple[int, int, int]:
-        """按开始时间统计一个角色的年内局数、年内秒数和年后局数，不分赛季。"""
-        if not self.path.is_file():
-            return 0, 0, 0
-        try:
-            with closing(self._connect()) as db:
-                return db.execute(
-                    "SELECT count(*) FILTER (WHERE started < ?), "
-                    "coalesce(sum(max(ended - started, 0)) FILTER (WHERE started < ?), 0), "
-                    "count(*) FILTER (WHERE started >= ?) FROM games WHERE role = ? AND started >= ? AND started < ?",
-                    (until, until, until, role_key(uid), since, far),
-                ).fetchone()
-        except sqlite3.Error as e:
-            logger.warning(f"Arknights stronghold: season records not read ({type(e).__name__})")
-            return 0, 0, 0
-
     def prune(self, uids: set[str]) -> int:
         """删掉保留名单 uids 以外角色的全部对局。
 

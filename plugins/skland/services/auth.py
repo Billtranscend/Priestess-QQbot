@@ -14,6 +14,8 @@ from typing import Concatenate
 
 from loguru import logger
 
+from plugins import skland_exits as exits
+
 from ..api import SklandLoginAPI
 from ..api.login import renewed
 from ..errors import LoginException, UnauthorizedException, says_expired
@@ -71,6 +73,7 @@ def refresh_credentials[C: SkUser | CredentialState, **P, T](
                 logger.info("Refreshed the credential token")
             with contextlib.suppress(UnauthorizedException):
                 return await ask(user, *args, **kwargs)
+            exits.tally["refused tokens"] += 1
             user.cred_token = await SklandLoginAPI.refresh_token(user.cred)
             logger.info("Refreshed the credential token")
             return await ask(user, *args, **kwargs)

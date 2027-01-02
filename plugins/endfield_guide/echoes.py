@@ -36,6 +36,7 @@ from plugins import skland_exits as exits
 from plugins.endfield_wiki.data import RECORDED, TIERS, split_stage_name
 from plugins.members import lists, members_by_openid
 from plugins.shared import tell_superusers, write_json
+from plugins.skland.errors import LoginException, says_expired
 from plugins.skland.model import Character, CharacterDefault, SkUser
 from plugins.skland_activity.status import RecordError, Unreadable, signed_get
 from plugins.skland_away import paused_owners
@@ -438,7 +439,7 @@ class EchoStore:
         user = role.attach(session, owner)
         gap = 0 if build_members is None else REQUEST_GAP  # 间隔是给全员采集的：只读一个人时他在等
         snapshot = None
-        # API 返回错误 code 时不再重试；其他失败（网络、登录）重试一次。仍然失败的留着上一轮的记录。
+        # 接口拒绝或明确未登录时再问也没用，登录服务繁忙和网络失败仍可重试一次。
         for attempt in range(2):
             try:
                 echoes = await _fetch(WAR_ECHOES_URL, user, role)
@@ -453,7 +454,7 @@ class EchoStore:
                 snapshot = {"ts": time.time(), "character_id": role.id, "records": records}
                 break
             except Exception as e:
-                if isinstance(e, RecordError) or attempt:
+                if attempt or isinstance(e, RecordError) or (isinstance(e, LoginException) and says_expired(str(e))):
                     _count_failure(stats, "", e)
                     break
                 await asyncio.sleep(REQUEST_GAP * 2)

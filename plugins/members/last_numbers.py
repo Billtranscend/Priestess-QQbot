@@ -34,6 +34,7 @@ PEOPLE = ("users", "groups", "members", "departed")  # 人名册里不能少一�
 GO_BACK = """\
 {what}
 这些要由 with-numbers 标签那一版来换，这一版已经不认号码，所以什么都没有改。先换到那一版，启动一次，再换回来：
+  .venv/bin/python deploy/orm_cli.py downgrade c8d95f314a62
   .venv/bin/python deploy/orm_cli.py downgrade fc352174a592
   git checkout with-numbers
   .venv/bin/python bot.py       （日志里出现 Application startup complete. 就可以按 Ctrl+C 停掉）

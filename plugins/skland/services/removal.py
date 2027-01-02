@@ -1,6 +1,7 @@
 """删掉一个账号或一个角色，连同它下面的一切；都不提交，由调用方做。
 
 remove_… 把删掉的整行交回去（体检写进备份），erase_… 什么都不留。显式逐表删：不管数据库是否执行 ON DELETE CASCADE 都正确。
+补回抽卡记录时按备份顺序重新编号，同池异名取最先写入的名字，所以备份要按记录编号排。
 """
 
 from __future__ import annotations
@@ -27,7 +28,8 @@ async def remove_role(char: Character, session: AsyncSession, export: dict | Non
     """锁住角色后收集所需的备份，再删掉角色、抽卡记录和默认角色。"""
     await _lock_role(session, char.id)
     if export is not None:
-        records = await session.scalars(select(GachaRecord).where(GachaRecord.character_id == char.id))
+        records = await session.scalars(
+            select(GachaRecord).where(GachaRecord.character_id == char.id).order_by(GachaRecord.id))
         export["skland_gacha_record"] += [_row(r) for r in records]
         export["skland_characters"].append(_row(char))
     await session.execute(delete(GachaRecord).where(GachaRecord.character_id == char.id))
@@ -41,7 +43,8 @@ async def remove_user(user: SkUser, session: AsyncSession, export: dict | None) 
     await lock_account(session, user.id)
     role_ids = select(Character.id).where(Character.account_id == user.id)
     if export is not None:
-        records = await session.scalars(select(GachaRecord).where(GachaRecord.character_id.in_(role_ids)))
+        records = await session.scalars(
+            select(GachaRecord).where(GachaRecord.character_id.in_(role_ids)).order_by(GachaRecord.id))
         export["skland_gacha_record"] += [_row(r) for r in records]
         export["skland_characters"] += [_row(c) for c in await get_account_characters(user.id, session)]
         export["skland_user"].append(_row(user))

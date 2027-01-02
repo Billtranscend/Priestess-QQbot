@@ -62,6 +62,18 @@ class EfWeaponGachaInfo(_Pull):
     is_free_pull: ClassVar[bool] = False
 
 
+class Movement(BaseModel):
+    """一笔货币收支。"""
+
+    after: int  # 这一笔之后还剩多少
+
+
+class Ledger(BaseModel):
+    """一种货币近 90 天的收支，最新的在前；一笔都没有时可能是空的，也可能没有这一项。"""
+
+    movements: list[Movement] | None = Field(default=None, alias="list")
+
+
 class _PullPage[T: _Pull](BaseModel):
     """一页记录，最新的在前。原样的一页里夹着不是抽卡的条目（寻访情报书、保底赠送的武器），kind 不是 draw，读的时候就去掉。"""
 

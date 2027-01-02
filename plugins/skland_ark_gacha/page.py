@@ -256,7 +256,7 @@ def _pity(pools: list[PoolView], left: dict[str, int], now: float) -> list[Pity]
 CSS = """
 img { display: block; }
 i { font-style: normal; }
-body { width: 860px; }
+body { width: 720px; }
 .page { padding: 20px; }
 .red { color: var(--ak-red); }
 
@@ -279,7 +279,7 @@ body { width: 860px; }
 .gh .avatar img { width: 58px; height: 58px; object-fit: cover; }
 .gh .avatar .lv { position: absolute; right: -8px; bottom: -7px; min-width: 28px; height: 20px; padding: 0 4px; background: #101012;
   border: 1px solid var(--ak-blue); font-family: var(--ak-num); font-weight: 700; font-size: 16px; line-height: 18px; text-align: center; color: #fff; }
-.ak-head.gh h1 { max-width: 484px; margin: 0; font-size: 30px; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ak-head.gh h1 { max-width: 344px; margin: 0; font-size: 30px; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ak-head.gh .who p { margin-top: 5px; display: flex; gap: 8px; align-items: center; font-family: var(--ak-num); font-size: 18px; }
 .gh .ak-tag { font-family: var(--ak-cjk); font-size: 14px; }
 .ak-head.gh .code { top: 44px; right: 24px; font-size: 15px; }

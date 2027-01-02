@@ -20,11 +20,7 @@ A QQ group bot for Arknights: Endfield and Arknights players. It talks to the QQ
 |---|---|---|
 | ![明日方舟角色卡](docs/images/ark-card.jpg) | ![活动日历](docs/images/calendar.jpg) | ![养成统计](docs/images/ef-training.jpg) |
 
-| 我的2026（终末地） | 我的2026（明日方舟） |
-|---|---|
-| ![我的2026，终末地](docs/images/my-year-ef.jpg) | ![我的2026，明日方舟](docs/images/my-year-ark.jpg) |
-
-角色卡、养成统计、抽卡记录和「我的2026」里的账号、练度和记录都是编的。
+角色卡、养成统计和抽卡记录里的账号、练度和记录都是编的。
 
 ## 功能
 
@@ -33,7 +29,6 @@ A QQ group bot for Arknights: Endfield and Arknights players. It talks to the QQ
 - 扫码绑定森空岛。一个 QQ 可以绑好几个账号，指令默认看哪个角色随时能换。
 - 每晚自动签到，抽卡记录定期自动同步。记录存下来就不受官方保留期限的影响，更早的可以从小黑盒补回来。
 - 角色卡（指令叫「开盒」）：账号概况和全部干员的练度，能翻页、能筛选，也能看还没有的干员。另有一张养成统计：整个账号练得怎么样、谁快练满了、他们还缺哪些材料，也能只看一位干员。
-- 我的2026：一个账号这一年的样子，谁在哪个月来的、抽了多少、打过什么、添了哪些时装，一张图。
 - 干员资料卡，认昵称和外号。
 - 欧非榜、活动日历和开启通知、理智。
 
@@ -58,7 +53,6 @@ A QQ group bot for Arknights: Endfield and Arknights players. It talks to the QQ
 | `/skl绑定` | 扫码绑定森空岛 |
 | `/zmd开盒`、`/mrfz开盒` | 角色卡，后面可以 @ 群友 |
 | `/zmd抽卡记录`、`/mrfz抽卡记录` | 抽卡记录，后面可以 @ 群友 |
-| `/我的2026` | 你的账号这一年，一张图 |
 | `/导入小黑盒 小黑盒ID` | 从小黑盒补回更早的抽卡记录 |
 | `/干员 名字` | 干员资料卡，两款游戏都能查 |
 | `/武器名`、`/套装名` | 终末地的武器和套装资料卡，例如 `/寒夜`、`/险关` |

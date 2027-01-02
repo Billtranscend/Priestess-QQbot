@@ -85,15 +85,10 @@ def _avatar(char_id: str, skin_id: str = "") -> str:
     return _cached("avatar", skin_id) or _cached("avatar", char_id)
 
 
-def skin_picture(skin_id: str) -> str:
-    """一套时装的半身立绘；刚上架、还没收到这张图时是空的。"""
-    return _cached("portrait", skin_id)
-
-
 def _half_body(char_id: str, skin_id: str, phase: int) -> str:
     """皮肤的半身立绘；还没有这张时用精英化后的、原来的，都没有就用头像。"""
     return (
-        skin_picture(skin_id) or (_cached("portrait", f"{char_id}_2") if phase == 2 else "")
+        _cached("portrait", skin_id) or (_cached("portrait", f"{char_id}_2") if phase == 2 else "")
         or _cached("portrait", f"{char_id}_1") or _avatar(char_id, skin_id)
     )
 

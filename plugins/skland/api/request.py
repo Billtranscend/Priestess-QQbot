@@ -19,7 +19,7 @@ from ..schemas.ark_card import ArkCard
 from ..schemas.ark_gacha import GachaCate, GachaResponse
 from ..schemas.ark_training import ArkBackpack
 from ..schemas.ef_card import EndfieldCard
-from ..schemas.ef_gacha import EfCharGachaResponse, EfGachaContentResponse, EfWeaponGachaResponse
+from ..schemas.ef_gacha import EfCharGachaResponse, EfGachaContentResponse, EfWeaponGachaResponse, Ledger
 from ..schemas.ef_training import Backpack
 from ..schemas.ef_weapons import Arsenal
 from ..schemas.garrison import GarrisonData, GarrisonResources
@@ -31,6 +31,7 @@ ENDFIELD = "https://zonai.skland.com/web/v1/game/endfield"
 GARRISON = "https://zonai.skland.com/api/ms/game/arknights/garrison"
 ARK_GACHA = "https://ak.hypergryph.com/user/api/inquiry/gacha"
 EF_GACHA = "https://ef-webview.hypergryph.com/api"
+EF_LEDGER = "https://customer-service.hypergryph.com/api/center/open/v1/endfield/game_logs/currency"
 CODES = {10000: UnauthorizedException, 10002: LoginException}  # 续期能救回来的，和要重新换凭证的
 
 
@@ -99,10 +100,10 @@ class SklandAPI:
 
     @staticmethod
     @retried()
-    async def ark_card(cred: CRED, uid: str, *, model: type[ArkCard] = ArkCard) -> ArkCard:
+    async def ark_card(cred: CRED, uid: str) -> ArkCard:
         failed = "获取明日方舟角色卡片失败"
         response = await _signed_get(cred, f"{V1}/game/player/info?uid={uid}")
-        return parsed(model, _data(response, failed), failed)
+        return parsed(ArkCard, _data(response, failed), failed)
 
     @staticmethod
     @retried()
@@ -201,6 +202,18 @@ class SklandAPI:
             params["seq_id"] = seq_id
         response = await exits.Requests().get(f"{EF_GACHA}/record/{'char' if pool_type else 'weapon'}", params=params)
         return parsed(EfCharGachaResponse if pool_type else EfWeaponGachaResponse, _data(response, failed), failed)
+
+    @staticmethod
+    @retried()
+    async def endfield_held(kind: int, server_id: str, role_token: str) -> int | None:
+        """一种货币还剩多少：近 90 天的收支里最新一笔之后的数，一笔都没有时是 None。"""
+        failed = "获取终末地货币失败"
+        response = await exits.Requests().post(
+            EF_LEDGER, json={"limit": 1, "currencyType": kind, "changeType": 0},
+            headers={"x-hg-language": "zh-cn", "x-role-token": role_token, "x-role-server-id": server_id},
+        )
+        movements = parsed(Ledger, _data(response, failed), failed).movements
+        return movements[0].after if movements else None
 
     @staticmethod
     @retried()

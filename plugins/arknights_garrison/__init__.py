@@ -418,11 +418,6 @@ def load_board() -> tuple[float, list[Standing]]:
         return 0.0, []
 
 
-def official_games(owner: int, name: str) -> int:
-    """上次统计时这个角色的官方总场次。榜上没有，或者记的是他的另一个角色（看游戏内的名字），是 0。"""
-    return next((one.total for one in load_board()[1] if one.owner == owner and one.name == name), 0)
-
-
 def save_board(counted_at: float, standings: list[Standing], season: str = "") -> None:
     write_json(BOARD_FILE, {"version": BOARD_VERSION, "counted_at": counted_at, "season": season or "卫戍协议", "standings": [asdict(s) for s in standings]})
 

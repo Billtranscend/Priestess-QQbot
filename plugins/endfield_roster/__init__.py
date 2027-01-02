@@ -3,6 +3,7 @@
 首页显示账号概况、据点和练度最高的一页干员。指定筛选词或页码时只显示干员。
 
     page.py           画账号卡和干员
+    money.py          首页的三种货币
     training.py       养成统计的数字
     training_page.py  画养成统计
     query.py          筛选词和先后
@@ -39,7 +40,7 @@ from plugins.skland.services.auth import CredentialState, refresh_credentials
 from priestess import Asked, AsyncSession, answer, command, finish, logger
 from priestess.qq.outbox import NotSent
 
-from . import missing, page, training_page
+from . import missing, money, page, training_page
 from .query import OperatorQuery, filter_words, list_operators, read_query, skill_levels
 from .training import rank
 
@@ -105,11 +106,13 @@ async def _role_with_uid(session: AsyncSession, uid: str) -> tuple[SkUser, Chara
 
 
 async def load_card(
-    session: AsyncSession, user: SkUser, character: Character, own: bool, model: type[EndfieldCard],
-) -> EndfieldCard:
+    session: AsyncSession, user: SkUser, character: Character, own: bool, model: type[EndfieldCard], *, with_money: bool = False,
+) -> tuple[EndfieldCard, money.Held | None]:
+    """角色卡，和同时读的三种货币（with_money 时）。"""
     async with card_session(session, user, "Endfield roster"):
+        held = asyncio.create_task(money.read(user.access_token, character.uid, character.channel_master_id)) if with_money else None
         try:
-            return await _fetch_card(user, character, model)
+            return await _fetch_card(user, character, model), await held if held else None
         except Exception as e:
             if text := await refused(e, user, character, own=own):
                 logger.info(f"Endfield roster: login expired or role gone ({type(e).__name__})")
@@ -186,6 +189,7 @@ async def _send(draw: Callable[[], str], own: bool) -> None:
 
 async def _send_page(
     box: Box, card: EndfieldCard, request: CardRequest, own: bool, weapons: ReadWeapons, read_bag: ReadBag,
+    held: money.Held | None,
 ) -> None:
     try:
         query = read_query(request.filters, card.chars)
@@ -216,7 +220,7 @@ async def _send_page(
         if request.training:
             return training_page.training_html(card, trained, unowned, query.summary, bag)
         if request.home:
-            return page.home_html(card, shown, total)
+            return page.home_html(card, shown, total, held)
         count = COUNT.format(len(found))
         return page.list_html(card, query.summary, page.wall(shown), count=count, number=number, total=total)
 
@@ -252,9 +256,10 @@ async def show_card(asked: Asked, owner: MemberId, session: AsyncSession) -> Non
         user, character = selected
     request = replace(request, words=tuple(word for word in request.words if word.casefold() not in EVERYONE))
     role = character.role_id, character.channel_master_id
-    card = await load_card(session, user, character, own, TrainingCard if request.training else EndfieldCard)
+    card, held = await load_card(
+        session, user, character, own, TrainingCard if request.training else EndfieldCard, with_money=own and request.home)
     fetch = partial(SklandAPI.endfield_bag, role_id=role[0], server_id=role[1])
     await _send_page(
         box, card, request, own, partial(_owned_weapons, session, user, *role),
-        partial(read_bag, session, user, "Endfield", fetch),
+        partial(read_bag, session, user, "Endfield", fetch), held,
     )

@@ -46,7 +46,7 @@ async def _rank(owner_id: int) -> None:
 
 
 async def _read_clears(owner_id: int) -> None:
-    """战争回响和影拓丰碑的通关记录：竞速榜和「我的2026」用。"""
+    """战争回响和影拓丰碑的通关记录，竞速榜用。"""
     if (guide := sys.modules.get("plugins.endfield_guide")) is None:
         return
     try:
