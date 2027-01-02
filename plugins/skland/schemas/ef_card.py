@@ -10,6 +10,14 @@ from __future__ import annotations
 from typing import Any
 
 from pydantic import BaseModel, field_validator
+from pydantic_core import PydanticUseDefault
+
+
+def _none_yet(value: Any) -> Any:
+    """新地区或换装图片还没有数据时可能给 null，只在这些字段上按缺省值读。"""
+    if value is None:
+        raise PydanticUseDefault()
+    return value
 
 
 class Key(BaseModel):
@@ -52,6 +60,8 @@ class OperatorData(BaseModel):
     weaponType: Label = Label()
     skills: list[Skill] = []
 
+    _portraits = field_validator("avatarSqUrl", "avatarRtUrl", mode="before")(_none_yet)
+
 
 class SkillLevel(BaseModel):
     level: int = 0
@@ -76,6 +86,8 @@ class WeaponData(BaseModel):
     name: str = ""
     iconUrl: str = ""
     rarity: Key = Key()
+
+    _picture = field_validator("iconUrl", mode="before")(_none_yet)
 
 
 class Weapon(BaseModel):
@@ -114,10 +126,14 @@ class Settlement(BaseModel):
     moneyMax: str = "0"
     name: str = ""
 
+    _stock = field_validator("remainMoney", "moneyMax", "name", mode="before")(_none_yet)
+
 
 class Collection(BaseModel):
     puzzleCount: int = 0
     trchestCount: int = 0
+
+    _counts = field_validator("puzzleCount", "trchestCount", mode="before")(_none_yet)
 
 
 class MoneyMgr(BaseModel):
@@ -125,6 +141,8 @@ class MoneyMgr(BaseModel):
 
     total: str = ""
     count: str = ""
+
+    _bills = field_validator("total", "count", mode="before")(_none_yet)
 
 
 class Domain(BaseModel):
@@ -137,11 +155,7 @@ class Domain(BaseModel):
     collections: list[Collection] = []
     name: str = ""
 
-    @field_validator("settlements", "collections", mode="before")
-    @classmethod
-    def _none_yet(cls, listed: Any) -> Any:
-        """新开的地区可能还没有据点、没有可收集的，给的是 null。"""
-        return [] if listed is None else listed
+    _region = field_validator("level", "name", "settlements", "collections", mode="before")(_none_yet)
 
 
 class Dungeon(BaseModel):

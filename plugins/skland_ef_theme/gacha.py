@@ -61,6 +61,7 @@ from plugins.skland.services.gacha import (
     read_pulls, up_pools,
 )
 from plugins.skland_pools import POOL_CONTENT_URL, ef_gacha_pool_data, record_page
+from plugins.skland_roles import look_at_others
 from priestess import Asked, AsyncSession, answer, command, escaped, finish, logger, send_buttons
 from priestess.buttons import PAGE_COMMANDS, PAGE_POSITION, page_row
 from priestess.paths import data_dir
@@ -643,7 +644,11 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, *, up
     record = group_ef_gacha_records(await read_pulls(character_id, session))
     await session.rollback()
     if not (kinds := kinds_of(record)):
-        await finish(NONE_FETCHED if update else NO_RECORDS if own else OTHER_NO_RECORDS, reply_to=True)
+        text = NONE_FETCHED if update else NO_RECORDS if own else OTHER_NO_RECORDS
+        if own and wanted.role is None and (rows := await look_at_others(session, viewer_id, "endfield", "/zmd抽卡记录", with_pulls=True)):
+            await send_buttons(text, rows, fallback=text, stay=True)
+            return
+        await finish(text, reply_to=True)
     older = "" if record.imported or not own else OLDER_PULLS
     if reason:
         listed = {name for pool in ef_gacha_pool_data.pool_table.values() for name in (pool.pool_name, pool.rule.name if pool.rule else "")}

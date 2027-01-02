@@ -495,14 +495,16 @@ async def sync(force: bool = False) -> str:
         await _deliver_pending()
 
 
-async def _late_files(client: httpx.AsyncClient, state: dict) -> tuple[bool, data.StageIndex | None]:
-    """同一个版本里，另外发布的文件（刷怪、buff、增辉条件）晚到了或者换过：要重建。问不到时当作没换，下一轮再问。"""
+async def _late_files(
+    client: httpx.AsyncClient, state: dict, table_path: str, current: dict,
+) -> tuple[bool, data.StageIndex | None]:
+    """同一个版本里，可选表晚到或另外发布的文件换过要重建。问不到时当作没换，下一轮再问。"""
     kept = state.get("files")
     if not kept or time.time() - state.get("synced_at", 0) < LATE_FILES_SECONDS:
         return False, None
     before = kept["index"]
     try:
-        late = await data.changed(client, kept)
+        late = await data.changed(client, kept, table_path, tuple(current.get("missing_tables") or []))
     except (httpx.HTTPError, LookupError, ValueError) as e:
         logger.warning(f"Endfield wiki: files outside the tables not checked: {type(e).__name__}")
         return False, None
@@ -525,7 +527,7 @@ async def _sync(force: bool) -> str:
             previous = state.get("version")
             listing = None
             if latest["id"] == previous == current.get("version") and not force:
-                late, listing = await _late_files(client, state)
+                late, listing = await _late_files(client, state, latest.get("tableCfgPath", ""), current)
                 if not late:
                     return f"已是最新版本 {previous}"
             if previous and latest.get("publishedAt", "") < state.get("published", "") and not force:

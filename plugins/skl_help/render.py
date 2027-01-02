@@ -7,7 +7,7 @@ help.html 里有两处在这里填：
 
 只要生成的页面与上次渲染时的不同，就会重新渲染图片，所以改 help.html 或换机器人都不需要手动操作。
 
-deploy/render_skl_help.py 会单独加载这个文件。
+deploy/render_skl_help.py 只另存不含本机插件指令的预览图。
 """
 
 from __future__ import annotations
@@ -15,10 +15,11 @@ from __future__ import annotations
 import hashlib
 import html as markup
 import os
-import threading
+import stat
 from functools import lru_cache
 from pathlib import Path
 
+from plugins import ef_theme
 from priestess.settings import read
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,11 +27,9 @@ SOURCE = Path(__file__).with_name("help.html")
 OUT_DIR = ROOT / "data" / "skl_help"
 IMAGE = OUT_DIR / "help.webp"
 STAMP = OUT_DIR / "help.sha256"
-VERSION = "1"  # 渲染方式改变时加一，让每个部署都重新渲染
+VERSION = "2"  # 渲染方式改变时加一，让每个部署都重新渲染
 
 own_rows = ""  # 本机的插件可以换掉它：它的指令，写成「其他」那张表里的几行
-
-_rendering = threading.Lock()
 
 
 def settings() -> dict[str, str]:
@@ -51,9 +50,6 @@ def page(*, name: str, rows: str = "") -> str:
 
 @lru_cache(maxsize=1)
 def _page(source: Path, changed: int, name: str, rows: str) -> str:
-    # 用到时再取：不依赖插件的加载顺序
-    from plugins import ef_theme
-
     html = source.read_text("utf-8").replace("<!--own_rows-->", rows)
     # 字体 URL 是本检出目录下的 file:// 路径，所以在这里填入，而不是写死在文件里
     return html.replace("BOT_NAME", markup.escape(name)).replace("/*EF_CSS*/", ef_theme.css())
@@ -61,52 +57,36 @@ def _page(source: Path, changed: int, name: str, rows: str) -> str:
 
 def fingerprint(html: str) -> str:
     """页面、出图设置（缩放、画质）和字体文件一起算：换了任何一样，启动时都会重新生成帮助图。"""
-    from plugins import ef_theme
-
     fonts = sorted((f.name, f.stat().st_size, int(f.stat().st_mtime)) for f in ef_theme.FONT_DIR.glob("*") if f.is_file())
     return hashlib.sha256(f"{VERSION}\n{ef_theme.PAGE_SCALE}\n{ef_theme.PAGE_QUALITY}\n{fonts}\n{html}".encode()).hexdigest()
 
 
 def is_current(html: str) -> bool:
     try:
-        return IMAGE.is_file() and STAMP.read_text("utf-8").strip() == fingerprint(html)
-    except OSError:
+        info = IMAGE.stat()
+        return (stat.S_ISREG(info.st_mode) and info.st_size > 0
+                and STAMP.read_text("utf-8").strip() == fingerprint(html))
+    except (OSError, UnicodeDecodeError):
         return False
 
 
-def render(html: str, output: Path | None = None) -> Path:
-    """给页面截图并存为 WebP；会阻塞，在异步代码里要放到线程中运行。
-
-    不给输出路径时，生成的就是 /skl帮助 发送的那张图，并记下它的指纹。
-    """
-    from playwright.sync_api import sync_playwright
-
-    from plugins import ef_theme
-    from plugins.shared import find_browsers
-
-    find_browsers()
+async def render(html: str, output: Path | None = None) -> Path:
+    """用共用浏览器画帮助图，只有 /skl帮助 发送的正式图才记指纹。"""
+    image = await ef_theme.render_page(html, 1080)
+    if not image:
+        raise ValueError("empty help image")
     target = output or IMAGE
-    with _rendering:
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        rendered = OUT_DIR / f".help.{os.getpid()}.rendered.html"  # 机器人和 deploy/render_skl_help.py 同时渲染也不会互相删掉
-        rendered.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        rendered.write_text(html, "utf-8")
-        try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch()
-                try:
-                    view = browser.new_page(viewport={"width": 1080, "height": 800}, device_scale_factor=ef_theme.PAGE_SCALE)
-                    view.goto(rendered.as_uri(), wait_until="load")
-                    screenshot = view.screenshot(type="png", full_page=True)
-                finally:
-                    browser.close()
-        finally:
-            rendered.unlink(missing_ok=True)
-        partial = target.with_name(f".{target.name}.{os.getpid()}.part")
-        partial.write_bytes(ef_theme.to_webp(screenshot, ef_theme.PAGE_QUALITY))
-        os.chmod(partial, 0o600)
-        os.replace(partial, target)
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    partial = target.with_name(f".{target.name}.{os.getpid()}.part")
+    try:
+        partial.write_bytes(image)
+        partial.chmod(0o600)
         if output is None:
-            STAMP.write_text(fingerprint(html) + "\n", "utf-8")
-            os.chmod(STAMP, 0o600)
+            STAMP.unlink(missing_ok=True)  # 换图后写指纹失败或进程退出，旧指纹不能再认领新图
+        partial.replace(target)
+    finally:
+        partial.unlink(missing_ok=True)
+    if output is None:
+        STAMP.write_text(fingerprint(html) + "\n", "utf-8")
+        STAMP.chmod(0o600)
     return target

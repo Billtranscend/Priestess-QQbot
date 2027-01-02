@@ -15,8 +15,10 @@ from sqlalchemy.exc import IntegrityError
 from plugins.skland.db_handler import get_default_character, get_user_characters, set_default_character
 from plugins.skland.model import Character, CharacterDefault, SkUser
 from plugins.skland.services.accounts import GAME_NAMES, managing
+from priestess.buttons import Rows, rows_fit
 from priestess.database import get_session
 
+LOOK_AT = "看 {}"  # 他的另一个角色
 
 def default_roles(*app_codes: str) -> Select:
     """一次查所选游戏的默认角色，并核对角色所属的游戏和成员。"""
@@ -71,6 +73,18 @@ async def other_roles(session, owner_id: int, app_code: str) -> list[tuple[int, 
         return []
     default = await get_default_character(owner_id, app_code, session)
     return [(number, role) for number, role in enumerate(roles, 1) if default is None or role.id != default.id]
+
+
+async def look_at_others(session, owner_id: int, app_code: str, command: str, *, with_pulls: bool = False) -> Rows:
+    """默认角色没有可看的时挂在那句话下面的按钮：直接看他别的角色，不用先切换。with_pulls 只列有抽卡记录的。"""
+    others = await other_roles(session, owner_id, app_code)
+    if with_pulls and others:
+        has = set(await session.scalars(select(Character.id).where(
+            Character.id.in_([role.id for _, role in others]), Character.gacha_records.any())))
+        others = [(number, role) for number, role in others if role.id in has]
+    rows = rows_fit([(LOOK_AT.format(role.nickname), f"{command} 角色{number}") for number, role in others])
+    await session.close()
+    return rows
 
 
 async def switch_default(session, owner_id: int, character_id: int, app_code: str) -> bool:

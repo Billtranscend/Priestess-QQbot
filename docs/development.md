@@ -46,7 +46,7 @@ requirements.lock              线上机器人正在用的全部包版本，安�
 docs/                          指令、部署、运行、迁移和开发说明，README 用到的截图
 deploy/
   priestess.service.example    systemd 单元示例
-  render_skl_help.py           马上重新生成帮助图（机器人启动时也会按需生成）
+  render_skl_help.py           另存一张帮助图看排版（机器人发的那张自己会按需重画）
   orm_cli.py                   升级、退回数据库；改了 model.py 以后，看迁移里该写哪几行
   restart_when_idle.py         避开定时任务的时段，等到没有指令在处理时，再重启服务
   restore_health_backup.py     把账号体检删掉的账号、角色和抽卡记录从备份写回数据库（先核对，加 --apply 才写）
@@ -147,9 +147,8 @@ Python 也只在 3.12 上跑过：`priestess/watch.py` 的垃圾回收阈值是�
 机器人启动时比较这次生成的页面和上次的是否一样，
 不一样才重新出图，所以改完重启就行。
 
-只改了 `help.html` 时，可以不重启，用运行机器人的那个用户运行 `.venv/bin/python deploy/render_skl_help.py` 马上生成。
-加一个文件路径参数，就只输出到那个文件，不影响机器人在用的图。改了 `.env` 里的设置必须重启：
-运行中的机器人按启动时的设置判断，会把脚本按新设置生成的图再盖回去。
+只改了 `help.html` 时不用重启，下一次 `/skl帮助` 会自己重画。想先看排版，运行 `.venv/bin/python deploy/render_skl_help.py out.webp` 另存一张，
+不影响机器人在用的图，也不带本机插件的那几行。改了 `.env` 里的设置必须重启才会用上。
 
 `/帮助` 的分类按钮和 `/帮助 分类名` 的文字版，都由 `guide.py` 从生成后的页面结构读出来，不另写一份。
 分区是 `ef-sec`（`auto`、`warn`、`sec`），标题是其中的 `h3` 和 `small`，指令表的单元格类名是 `cmd`、`fn`、`note`，

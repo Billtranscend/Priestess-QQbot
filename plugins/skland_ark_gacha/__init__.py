@@ -57,6 +57,7 @@ from plugins.skland_auto_gacha import PAUSE_SECONDS, fill
 from plugins.skland_auto_gacha.core import DAY_STARTS, TZ, Queue, login_expired
 from plugins.skland_away import paused_owners
 from plugins.skland_ef_theme.gacha import PAGE_WIDTH, SCALE, Sheet
+from plugins.skland_roles import look_at_others
 from priestess import Asked, AsyncSession, answer, command, escaped, finish, logger, send_buttons
 from priestess.app import on_start, on_stop, scheduler
 from priestess.buttons import PAGE_COMMANDS, PAGE_POSITION, Rows, page_row
@@ -212,7 +213,11 @@ async def _show(viewer_id: int, session: AsyncSession, wanted: PullsAsked, updat
             await finish(SYNC_FAILED, at_sender=True)
     await session.close()  # 往下要问森空岛、要画图：不占着数据库连接。两个对象已经读出来的照样能用
     if not pulls:
-        await finish(OTHER_NO_RECORDS if not own else NO_RECORDS if fetched is None else NONE_FETCHED, reply_to=True)
+        text = OTHER_NO_RECORDS if not own else NO_RECORDS if fetched is None else NONE_FETCHED
+        if own and wanted.role is None and (rows := await look_at_others(session, viewer_id, "arknights", "/mrfz抽卡记录", with_pulls=True)):
+            await send_buttons(text, rows, fallback=text, stay=True)
+            return
+        await finish(text, reply_to=True)
     summary = layout.summarize(group_gacha_records(pulls), time.time())
     titles = [layout.TITLES[key] for key in summary.kinds]
     sheets, key = None, next((key for key in summary.kinds if layout.TITLES[key] == kind), None)

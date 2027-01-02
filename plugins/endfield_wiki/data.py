@@ -189,8 +189,10 @@ def _mark(files: dict[str, str], wanted: list[str]) -> str:
     return hashlib.md5(json.dumps(used).encode()).hexdigest()
 
 
-async def changed(client: httpx.AsyncClient, kept: dict) -> tuple[bool, StageIndex | None]:
-    """另外发布的文件（刷怪、buff、增辉条件和网站的 maps.json）在收录之后换过没有。
+async def changed(
+    client: httpx.AsyncClient, kept: dict, table_path: str = "", missing: tuple[str, ...] = (),
+) -> tuple[bool, StageIndex | None]:
+    """另外发布的文件在收录后换过没有，缺的可选表有没有补上。
 
     kept 是 download_tables 的返回值。资产索引整份有 19 MB，先只问 ETag；换的是用不到的文件时记下新的 ETag。
     """
@@ -201,19 +203,22 @@ async def changed(client: httpx.AsyncClient, kept: dict) -> tuple[bool, StageInd
 
     if (maps := await etag(MAPS_URL)) and maps != kept["maps"]:
         return True, None
-    tag = await etag(ASSET_INDEX_URL)
-    if tag in ("", kept["index"]):
-        return False, None
-    listing = await _stage_index(client)
-    if listing.tag != tag:
-        # 缓存里的旧清单可能缺整份刷怪配置，不能据此重建或推进检查时间。
-        listing = await _stage_index(client, fresh=True)
+    listing, tag = None, await etag(ASSET_INDEX_URL)
+    if tag not in ("", kept["index"]):
+        listing = await _stage_index(client)
         if listing.tag != tag:
-            logger.warning("Endfield wiki: asset index tags still disagree after retry")
-            return False, None
-    if _mark(listing.files, kept["wanted"]) != kept["mark"]:
-        return True, listing
-    kept["index"] = listing.tag
+            # 缓存里的旧清单可能缺整份刷怪配置，不能据此重建或推进检查时间。
+            listing = await _stage_index(client, fresh=True)
+            if listing.tag != tag:
+                logger.warning("Endfield wiki: asset index tags still disagree after retry")
+                return False, None
+        if _mark(listing.files, kept["wanted"]) != kept["mark"]:
+            return True, listing
+        kept["index"] = listing.tag
+    # 版本表不在资产索引里，单独补表不一定会换版本号。
+    for name in missing if table_path else ():
+        if (await client.head(f"{DATA_BASE}/{table_path}/{name}.json")).status_code == 200:
+            return True, listing
     return False, None
 
 

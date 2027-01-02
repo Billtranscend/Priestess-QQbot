@@ -21,7 +21,7 @@ from typing import Any
 
 from loguru import logger
 
-from .api import Chat, NotReached, Platform, PlatformError, Posted, Refused, Unclear
+from .api import ONCE_MORE, Chat, NotReached, Platform, PlatformError, Posted, Refused, Unclear
 from .content import Card, Content, Everyone, Hints, Picture, Piece, card_body, cut, has_picture, hints_body, without_links
 from .events import Ticket
 from .switch import Switch
@@ -48,8 +48,6 @@ FINAL = {NO_UNPROMPTED, TOO_FAST, 11_255, 11_293, 40_011_026, 40_011_028, 40_034
          40_054_002, 40_054_003, 40_054_004, 40_054_008, 40_054_013, 40_054_016}
 PICTURE_INVALID = {304_080, 850_026, 40_034_032}  # 不认图的凭据：多半是在别的群交的那一份，得自己交
 TRY_AGAIN = {304_010, 40_034_004, 40_034_023, 40_034_141, 40_054_006}  # 图没转存成、没查成是不是好友：平台让再试一次
-# 平台的入口自己没查成（token、权限），还没办到正事：文档说再来一次一般会好，最多一次。11200 它没写，跟着 HTTP 500 来
-ONCE_MORE = {11_200, 11_242, 11_252, 11_263, 11_281}
 PLATFORM_BROKE = range(50_000_000, 60_000_000)  # 平台自己出错，也让再试；说不准这一条收没收下
 NOT_FETCHED = {408, 850_027, 40_093_001, 40_093_002, 40_093_007, 40_093_010, LINK_REFUSED}  # 平台自己没取到网址上的图
 POSTS_AT_MOST = 3  # 一条消息最多发这么多次：平台对反复被拒的调用会罚

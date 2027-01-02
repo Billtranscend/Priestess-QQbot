@@ -8,10 +8,10 @@
 带按钮的消息在有人从中做出选择后撤回（由 priestess/buttons.py 统一处理）：选了分类或图片就撤回菜单，点返回就撤回分类。
 
 图片按本部署的情况从 help.html 生成（render.py：机器人的名字，本机的插件自己的几行），
-存在 data/skl_help/。自上次以来 help.html 或设置有变化时，启动时渲染一次，否则直接从磁盘读取，
+存在 data/skl_help/。启动和取图时检查页面，内容有变化就渲染一次，否则直接从磁盘读取，
 这样重复发送用的是同一个文件，QQ 可以复用上传。启动时渲染失败的话（例如浏览器还没装好），
 至少五分钟后的 /skl帮助 会再试；这期间如果有旧图就发旧图。
-deploy/render_skl_help.py 可以不重启手动渲染。
+deploy/render_skl_help.py 只另存预览，不含本机插件的指令。
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from . import render as help_render
 
 STARTUP_DELAY = 20  # 秒：等启动时的其他工作先做完
 NO_PICTURE = "帮助图暂时不可用，请联系管理员"
-RETRY_AFTER = 300  # 渲染失败后隔多少秒再试（每次尝试都要启动一个浏览器）
+RETRY_AFTER = 300  # 秒：Chromium 没装好时，共用浏览器也会为每次请求反复尝试启动
 
 _lock = asyncio.Lock()
 _failed_at: float | None = None  # 上次渲染失败时的 time.monotonic()
@@ -48,7 +48,7 @@ async def help_image() -> bytes:
             if _failed_at is not None and time.monotonic() - _failed_at < RETRY_AFTER:
                 raise RenderPaused("the last render failed less than five minutes ago")
             try:
-                await asyncio.to_thread(help_render.render, html)
+                await help_render.render(html)
             except Exception:
                 _failed_at = time.monotonic()
                 raise
@@ -106,7 +106,7 @@ async def show_help(asked: Asked) -> None:
         if not isinstance(e, RenderPaused):
             logger.warning(f"Skland help image could not be rendered: {type(e).__name__}: {e}")
         try:
-            image = help_render.IMAGE.read_bytes()  # 有旧图总比没有强
+            image = help_render.IMAGE.read_bytes() or NO_PICTURE  # 只用非空的旧图兜底
         except OSError:
             image = NO_PICTURE
     await answer(image)

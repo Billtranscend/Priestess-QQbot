@@ -20,7 +20,7 @@ from loguru import logger
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
-from .api import Platform, PlatformError
+from .api import ONCE_MORE, Platform, PlatformError
 
 DISPATCH, HEARTBEAT, IDENTIFY, RESUME, RECONNECT, INVALID_SESSION, HELLO = 0, 1, 2, 6, 7, 9, 10
 
@@ -118,6 +118,7 @@ class Gateway:
                         await task
 
     async def _ask_address(self) -> None:
+        soon = True
         while True:
             if self._reset_at is not None and (wait := self._reset_at - time.monotonic()) > 0:
                 if self._session and self._url:
@@ -131,8 +132,11 @@ class Gateway:
                 if self._url and (self._session or self._reset_at is None):
                     logger.warning(f"Gateway: address not read ({why}); the last one is used")
                     return
-                logger.error(f"Gateway: address not read ({why}); next try in {IDENTIFY_GAP:.0f} s")
-                await asyncio.sleep(IDENTIFY_GAP)
+                pause = IDENTIFY_GAP
+                if soon and isinstance(e, PlatformError) and e.code in ONCE_MORE:  # 平台的入口自己没查成，再问一次多半就好
+                    soon, pause = False, RECONNECT_SECONDS
+                logger.error(f"Gateway: address not read ({why}); next try in {pause:.0f} s")
+                await asyncio.sleep(pause)
                 continue
             self._url = found.url
             if found.remaining > 0:

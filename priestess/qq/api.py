@@ -36,6 +36,9 @@ FIRST_BYTES = 10_002_432  # 平台拿文件开头这么多字节的 MD5 认是�
 PART_NOT_STORED = 40_093_001  # 分片转存出错，平台要求重试
 PART_TRIES, PART_RETRY_SECONDS = 3, 5
 
+# 平台的入口自己没查成（token、权限），还没办到正事：文档说再来一次一般会好，最多一次。11200 它没写，跟着 HTTP 500 来
+ONCE_MORE = {11_200, 11_242, 11_252, 11_263, 11_281}
+
 
 class PlatformError(Exception):
     """平台没有照办。平台的原话可能带着编号，不进异常的文字，也不留着。"""
@@ -206,15 +209,29 @@ class Platform:
             "md5": hashlib.md5(data).hexdigest(), "sha1": hashlib.sha1(data).hexdigest(),
             "md5_10m": hashlib.md5(data[:FIRST_BYTES]).hexdigest(),
         })
-        size, room = int(plan["block_size"]), asyncio.Semaphore(plan["upload_config"]["concurrency"])
+        # 先核对每一片，计划不全时还没开始上传，推送可以直接退回文字。
+        try:
+            upload_id, parts = plan["upload_id"], plan["parts"]
+            if upload_id and parts == []:  # 平台已经有这张图，一片也不用传
+                return upload_id
+            size, limit = int(plan["block_size"]), plan["upload_config"]["concurrency"]
+            if not upload_id or size <= 0 or not isinstance(limit, int) or limit <= 0 or not parts:
+                raise ValueError
+            for part in parts:
+                if part["index"] is None or not part["presigned_url"]:
+                    raise ValueError
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise Unclear("upload_prepare in an unknown shape") from None
+
+        room = asyncio.Semaphore(limit)
         try:
             async with asyncio.TaskGroup() as group:
-                for n, part in enumerate(plan["parts"]):
+                for n, part in enumerate(parts):
                     piece = data[n * size : (n + 1) * size]
-                    group.create_task(self._put_part(chat, plan["upload_id"], part, piece, room))
+                    group.create_task(self._put_part(chat, upload_id, part, piece, room))
         except ExceptionGroup as failed:  # 一片传不上去，其余的都已取消：说第一片为什么
             raise failed.exceptions[0] from None
-        return plan["upload_id"]
+        return upload_id
 
     async def _put_part(self, chat: Chat, upload_id: str, part: dict[str, Any], piece: bytes,
                         room: asyncio.Semaphore) -> None:

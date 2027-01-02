@@ -371,7 +371,10 @@ def _rotation(endgame: dict) -> tuple[dict, dict, list[dict]] | None:
     if not current:
         return None
     season, week = current
-    return season, week, [{**endgame["tower"][g], "no": n} for n, g in enumerate((g for g in week["groups"] if g in endgame["tower"]), 1)]
+    # 赛季时间可能先于关卡表发布，敌人页至少需要一关。
+    known = (endgame["tower"][g] for g in week["groups"] if g in endgame["tower"])
+    groups = [{**group, "no": n} for n, group in enumerate(known, 1)]
+    return (season, week, groups) if groups else None
 
 
 @command("敌人", "敌人属性", "敌人数值", "回响敌人", "丰碑敌人")

@@ -5,14 +5,16 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
-from .ef_card import Domain
+from .ef_card import Domain, _none_yet
 from .ef_training import TalentedData, TrainedOperator, TrainingCard
 
 
 class PaintedData(TalentedData):
     illustrationUrl: str = ""
+
+    _art = field_validator("illustrationUrl", mode="before")(_none_yet)
 
 
 class JoinedOperator(TrainedOperator):
@@ -24,15 +26,21 @@ class Found(BaseModel):
     count: int = 0
     total: int = 0
 
+    _counts = field_validator("count", "total", mode="before")(_none_yet)
+
 
 class Level(BaseModel):
     """地区里的一张地图。"""
 
     trchestCount: Found = Found()
 
+    _chests = field_validator("trchestCount", mode="before")(_none_yet)
+
 
 class ExploredDomain(Domain):
     levels: list[Level] = []
+
+    _maps = field_validator("levels", mode="before")(_none_yet)
 
 
 class Stage(BaseModel):
