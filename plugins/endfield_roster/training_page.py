@@ -1,7 +1,7 @@
 """/zmd开盒 养成统计 的图：一位干员一枚六角徽章，六条边是六样，练到多少亮多少，满了的更粗更亮。
 
-最上面的大徽章是整个账号，旁边是几个总数，底下的理智条是材料折合多少理智；查自己的时候列出扣掉背包还缺的材料；
-再下面是全部干员按属性拼成的蜂巢，和最接近练满的几位还差什么。只剩一名干员时出他自己的一页（operator_page.py）。
+最上面的大徽章是整个账号，旁边是几个总数，底下的理智条是材料折合多少理智；查自己的时候写着背包能抵多少；
+再下面是全部干员按属性拼成的蜂巢，和最接近练满的几位还差什么：先是他们一共还缺的材料，再是每一位的，都扣掉了背包里的。只剩一名干员时出他自己的一页（operator_page.py）。
 """
 
 from __future__ import annotations
@@ -12,7 +12,9 @@ from html import escape
 
 from plugins import endfield_wiki as wiki
 from plugins.endfield_wiki.facts import Limits, limits, words
-from plugins.open_box import LACKING, NOTHING, SANITY, TRAINING, amount, average, lacking_title, percent, price
+from plugins.open_box import (
+    AFTER_BAG, ENOUGH, LACKING, NOTHING, ONLY, SANITY, TRAINING, amount, average, lacking_title, percent, price, rounded_price,
+)
 from plugins.skland.schemas.ef_card import EndfieldCard
 from plugins.skland.schemas.ef_training import Backpack
 
@@ -34,9 +36,7 @@ RULES = (
 UNOWNED_RULE = "没有的干员按 0 算；"  # 接在第一句前面
 SANITY_LEFT = "全部练满还差"
 TO_FARM = "还要刷"
-MATERIALS = "还缺的材料"
-MATERIAL_RULE = "已扣掉背包里的，黄条是已有多少"
-CHEST_RULE = "；自选箱没扣"
+NEAR_RULE = "已扣掉背包里的"
 SANITY_RULE = SANITY + "：材料都按刷本算，白送的也算；基质按平均要喂几个算；装备和刷不到的{crown}不算"
 
 WALL = 940  # 蜂巢的宽，两边各留 6
@@ -123,10 +123,10 @@ CSS = """
 .todo > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .todo .hx { position: relative; flex: none; width: 78px; height: 90px; margin-top: 2px; }
 .todo section { flex: 1; min-width: 0; }
-.todo p { display: flex; align-items: baseline; font-size: 28px; line-height: 34px; font-weight: 900; }
+.todo p { display: flex; flex-wrap: wrap; align-items: baseline; font-size: 28px; line-height: 34px; font-weight: 900; }
 .todo p span { min-width: 0; overflow-wrap: anywhere; }
 .todo p b { margin-left: 9px; font: 700 25px var(--ef-num); color: var(--ef-sub); }
-.todo p em { margin-left: auto; font: 700 23px/28px var(--ef-num); color: var(--ef-yellow); white-space: nowrap; }
+.todo p em { margin-left: auto; padding-left: 10px; font: 700 23px/28px var(--ef-num); color: var(--ef-yellow); text-align: right; word-break: keep-all; }
 .todo .sks { justify-content: flex-start; height: 42px; }
 .todo .sk { width: 25%; }
 .todo .sk img, .todo .sk .ph { width: 42px; height: 42px; padding: 4px; }
@@ -264,13 +264,6 @@ def _sanity(trained: list[Training], stock: Supplies | None) -> str:
     )
 
 
-def _materials(stock: Supplies | None) -> str:
-    if not stock or not stock.missing:
-        return ""
-    note = MATERIAL_RULE + (CHEST_RULE if stock.chests else "")
-    return operator_page.materials(stock, MATERIALS, note, shortage=True)
-
-
 def _kind(element: str, count: int, place: str) -> str:
     """一枚属性的徽章，写着有几位。颜色和图标自带的底色一样。"""
     index = wiki._index() or {}
@@ -303,11 +296,23 @@ def _hive(trained: list[Training]) -> str:
     return f'<div class="hive{" dense" if dense else ""}" style="--hex:{hexagon:.1f}px;height:{height:.0f}px">{_plate()}{"".join(drawn)}</div>'
 
 
-def _lacks(one: Training, most: Limits, stock: Supplies | None) -> str:
-    left = price(sum(one.worth.left)) if one.worth else ""
+def _after_bag(left: float, stock: Supplies) -> tuple[str, str]:
+    """扣掉背包还差多少理智，和还缺的材料。剩下的都没有价钱时，差的是什么写在理智的位置，一种的名字和数量不拆到两行。"""
+    farm, short = left - stock.covered, operator_page.shortages(stock)
+    if farm >= 1:
+        return AFTER_BAG.format(rounded_price(farm)), short
+    if stock.missing:
+        return ONLY.format("、".join(f"{escape(item.name)}\u00a0{item.pieces(item.short)}" for item in stock.missing)), ""
+    return ENOUGH if left >= 1 else "", ""
+
+
+def _lacks(one: Training, most: Limits, table: dict | None, bag: Backpack | None) -> str:
+    left, items = price(sum(one.worth.left)) if one.worth else "", ""
+    if table and one.worth and one.worth.needed is not None:
+        stock = supplies([one.worth], table, bag)
+        left, items = _after_bag(sum(one.worth.left), stock) if bag else (left, operator_page.shortages(stock))
     left = f"<em>{left}</em>" if left else ""
     more = operator_page.tags((*one.missing, *one.apart))
-    items = operator_page.icons(stock, one.worth.needed) if stock and one.worth and one.worth.needed else ""
     return (
         f"<div>{_badge(one, 78, 7)}<section>"
         f"<p><span>{escape(one.char.charData.name)}</span><b>{percent(one.total)}</b>{left}</p>"
@@ -315,13 +320,16 @@ def _lacks(one: Training, most: Limits, stock: Supplies | None) -> str:
     )
 
 
-def _todo(trained: list[Training], filtered: bool, most: Limits, stock: Supplies | None) -> str:
+def _todo(trained: list[Training], filtered: bool, most: Limits, table: dict | None, bag: Backpack | None) -> str:
     if near := closest(trained, filtered):
         label, note = lacking_title(filtered, near[0].worth is not None)
-        if stock and stock.with_bag:
-            note = operator_page.ENOUGH if filtered else f"{LACKING}；{operator_page.ENOUGH}"
-        heading = title("In Progress", label, note)
-        return f'{heading}<div class="todo">{"".join(_lacks(one, most, stock) for one in near)}</div>'
+        together = ""
+        if table and bag:
+            note = NEAR_RULE if filtered else f"{LACKING}，{NEAR_RULE}"
+            if len(near) > 1:  # 只有一位时和他自己那格一样
+                together = operator_page.together(supplies((one.worth for one in near if one.worth), table, bag), len(near))
+        rows = "".join(_lacks(one, most, table, bag) for one in near)
+        return f'{title("In Progress", label, note)}{together}<div class="todo">{rows}</div>'
     return title("Operators", "干员", ALL_DONE) if trained and all(one.full for one in trained) else ""
 
 
@@ -359,7 +367,7 @@ def training_html(
     rules = _written(_rules(most, said, unowned, bool(sanity)))
     body = (
         f'<div class="top">{_whole(trained, unowned)}{_sums(trained, most)}</div>'
-        f'{sanity}{_materials(stock)}{title("All Operators", "全部干员", LEGEND)}{_hive(trained)}'
-        f'{_todo(trained, bool(summary), most, stock)}{rules}'
+        f'{sanity}{title("All Operators", "全部干员", LEGEND)}{_hive(trained)}'
+        f'{_todo(trained, bool(summary), most, table, bag)}{rules}'
     )
     return page_html(styles + head + body, "", taken_at(card))

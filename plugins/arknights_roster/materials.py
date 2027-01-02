@@ -50,7 +50,6 @@ class Workshop:
         self.record = max(gains, key=gains.get) if gains else EXP
         self.unit = gains.get(self.record, 1)
         self.common = (GOLD, self.record, MODULE_BLOCK)
-        self.fixed = (*self.common, BOOKS[-1], STRIP, DEVICE)
         self.with_bag = bag is not None
         counts = bag.counts() if bag else Counter()
         self.stock = Counter({k: n for k, n in counts.items() if k in self.items and k not in gains})
@@ -76,9 +75,9 @@ class Workshop:
             return row
         return None
 
-    def deduct(self, raw: Mapping[str, int], *, empty: bool = False) -> Balance:
+    def deduct(self, raw: Mapping[str, int]) -> Balance:
         """从高到低先扣成品，再把缺的拆给下一层；原价跟着分摊，避免把副产物的估价差当成缺口。"""
-        have = Counter() if empty else self.stock.copy()
+        have = self.stock.copy()
         need, short = Counter(raw), Counter()
         worth = {k: n * self.price(k) for k, n in raw.items()}
         for key in self.order:

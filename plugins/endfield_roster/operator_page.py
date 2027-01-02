@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from html import escape
 
 from plugins.endfield_wiki.data import item_icon_url
 from plugins.endfield_wiki.facts import Limits
-from plugins.open_box import amount, percent, price, quantity
+from plugins.open_box import MORE, TOGETHER, amount, percent, price, quantity
 
 from .page import _img, skill_mark, title
 from .sanity import Chest, Material, SkillCost, Supplies, Worth
@@ -17,6 +18,9 @@ BAG_COVER = "背包能抵"
 CHEST_COVER = "自选箱能抵"
 CHEST_CHOICE = "每箱任选 {} 个"
 CHEST_TOTAL = "共<b>{}</b>个"
+CHESTS = "自选箱"
+NEAR_KINDS = 6  # 整页上每一位最多列几种
+TEAM, TEAM_COLUMNS = 12, (6, 5, 4)  # 几位一共还缺的最多列几种；一行几格，最多排两行
 SANITY_LEFT = "练满还差<b>{}</b> 理智"
 MATERIALS_HEADING = "Materials"
 MATERIALS = "所需素材"
@@ -62,6 +66,21 @@ SHARED_CSS = """
 .mats span { display: flex; align-items: center; gap: 4px; font: 700 21px/36px var(--ef-num); color: #f4f4f0; }
 .mats img { width: 36px; height: 36px; }
 .mats .ok { color: var(--ef-yellow); }
+.mats small { font-size: 20px; line-height: 36px; color: var(--ef-sub); }
+
+.team { margin-bottom: 9px; padding: 9px 0 6px; background: var(--ef-panel); border-top: 3px solid var(--ef-yellow); }
+.team header { display: flex; align-items: center; gap: 10px; padding: 0 16px; font-size: 22px; line-height: 40px; color: #c9c9c2; }
+.team header span { margin-right: auto; color: #f4f4f0; }
+.team header small { margin-left: 14px; font-size: 20px; color: var(--ef-sub); }
+.team header b { font: 700 26px/40px var(--ef-num); color: #f4f4f0; }
+.team header img { width: 40px; height: 40px; margin-left: 8px; }
+.team header em { margin-left: 8px; }
+.team header em b { margin: 0 4px; color: var(--ef-yellow); }
+.team > div { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); row-gap: 4px; padding: 2px 6px 0; }
+.team section { display: grid; grid-template-columns: 37px minmax(0, 1fr); align-items: center; column-gap: 5px; padding: 3px 0 5px 10px; }
+.team p { grid-column: 1 / -1; font-size: 20px; line-height: 26px; color: #c9c9c2; overflow-wrap: anywhere; }
+.team section img { width: 37px; height: 37px; }
+.team section b { font: 700 25px/40px var(--ef-num); color: #f4f4f0; white-space: nowrap; }
 """
 
 
@@ -138,36 +157,61 @@ def savings(stock: Supplies, *, team: bool = False) -> str:
     return bag + boxes
 
 
-def icons(stock: Supplies, counts: Counter[str], *, step: bool = False) -> str:
-    """单步看整位干员够不够，全队统计里每位只和自己的用量比。"""
+def icons(stock: Supplies, counts: Counter[str]) -> str:
+    """一步要的材料；够不够看整位干员一共要多少。"""
     cells = []
     for item in stock.items:
         if count := counts.get(item.key):
-            enough = stock.with_bag and item.have >= (item.need if step else count)
-            ok = ' class="ok"' if enough else ""
+            ok = ' class="ok"' if stock.with_bag and item.have >= item.need else ""
             cells.append(f'<span{ok}>{_img(item_icon_url(item.icon))}{quantity(item.pieces(count))}</span>')
     return f'<div class="mats">{"".join(cells)}</div>'
 
 
-def _item(item: Material, shortage: bool, with_bag: bool) -> str:
-    number = item.pieces(item.short if shortage else item.need)
-    have = bar = ""
-    if with_bag:
-        bar = f'<i style="--h:{min(item.have / item.need, 1):.1%}"></i>'
-        if not shortage:
-            have = f"<small>{HAVE}<i>{quantity(item.held)}</i></small>"
+def shortages(stock: Supplies) -> str:
+    """整页上一位还缺的，先后和单人页一样，零碎的不列；没有背包时是一共要的。"""
+    short = [item for item in stock.items if item.short]
+    cells = [f"<span>{_img(item_icon_url(item.icon))}{quantity(item.pieces(item.short))}</span>" for item in short[:NEAR_KINDS]]
+    if hidden := len(short) - len(cells):
+        cells.append(f"<small>{MORE.format(hidden)}</small>")
+    return f'<div class="mats">{"".join(cells)}</div>' if cells else ""
+
+
+def together(stock: Supplies, members: int) -> str:
+    """快练满的几位一共还缺的，值钱的在前；背包里的同一件只抵一次。自选箱能选到的另写，没有扣。"""
+    if not stock.missing:
+        return ""
+    shown, boxes = stock.missing[:TEAM], ""
+    cells = "".join(
+        f"<section><p>{escape(item.name)}</p>{_img(item_icon_url(item.icon))}<b>{quantity(item.pieces(item.short))}</b></section>" for item in shown)
+    more = f"<small>{MORE.format(hidden)}</small>" if (hidden := len(stock.missing) - len(shown)) else ""
+    if stock.chests:
+        held = "".join(f"{_img(item_icon_url(chest.icon))}<b>×{chest.count}</b>" for chest in stock.chests)
+        boxes = f"{CHESTS}{held}<em>任选{CHEST_TOTAL.format(sum(chest.count * chest.each for chest in stock.chests))}</em>"
+    size = len(shown)
+    columns = size if size < min(TEAM_COLUMNS) else min(TEAM_COLUMNS, key=lambda n: (math.ceil(size / n), -size % n))
     return (
-        f'<div>{_img(item_icon_url(item.icon))}<section><p>{escape(item.name)}</p>'
-        f'<b>{quantity(number)}</b>{have}</section>{bar}</div>'
+        f'<div class="team"><header><span>{TOGETHER.format(members)}{more}</span>{boxes}</header>'
+        f'<div style="--n:{columns}">{cells}</div></div>'
     )
 
 
-def materials(stock: Supplies, text: str, note: str, *, shortage: bool) -> str:
-    items = stock.missing if shortage else stock.items
-    cells = "".join(_item(item, shortage, stock.with_bag) for item in items) + "<div></div>" * (-len(items) % 4)
-    grid = f'<div class="bagged">{cells}</div>' if cells else ""
+def _item(item: Material, with_bag: bool) -> str:
+    have = bar = ""
+    if with_bag:
+        bar = f'<i style="--h:{min(item.have / item.need, 1):.1%}"></i>'
+        have = f"<small>{HAVE}<i>{quantity(item.held)}</i></small>"
+    return (
+        f'<div>{_img(item_icon_url(item.icon))}<section><p>{escape(item.name)}</p>'
+        f'<b>{quantity(item.pieces(item.need))}</b>{have}</section>{bar}</div>'
+    )
+
+
+def _materials(stock: Supplies) -> str:
+    note = MATERIAL_RULE + (CHEST_RULE if stock.chests else "") if stock.with_bag else ""
+    cells = "".join(_item(item, stock.with_bag) for item in stock.items) + "<div></div>" * (-len(stock.items) % 4)
+    grid = f'<div class="bagged">{cells}</div>'
     boxes = f'<div class="boxes">{"".join(map(_chest, stock.chests))}</div>' if stock.chests else ""
-    return title(MATERIALS_HEADING, text, note) + grid + boxes
+    return title(MATERIALS_HEADING, MATERIALS, note) + grid + boxes
 
 
 def _summary(one: Training, worth: Worth, stock: Supplies, badge: str) -> str:
@@ -197,11 +241,11 @@ def _skill(plan: SkillCost, most: Limits, stock: Supplies, *, done: bool) -> str
     if done:
         return f'<div class="done">{header}</div>'
     rows = "".join(
-        f'<div class="stp"><b>{_step_label(plan.level, target, most)}</b>{icons(stock, counts, step=True)}</div>'
+        f'<div class="stp"><b>{_step_label(plan.level, target, most)}</b>{icons(stock, counts)}</div>'
         for target, counts in plan.steps.items()
     )
     if len(plan.steps) > 1:
-        rows += f'<div class="stp whole"><b>{TOTAL}</b>{icons(stock, plan.needed, step=True)}</div>'
+        rows += f'<div class="stp whole"><b>{TOTAL}</b>{icons(stock, plan.needed)}</div>'
     return f"<div>{header}{rows}</div>"
 
 
@@ -228,7 +272,7 @@ def _upgrade(name: str, progress: tuple[int, int] | tuple[str, str] | None, cost
 
 def _others(one: Training, worth: Worth, stock: Supplies, note: str) -> str:
     cells = [
-        _upgrade(part.name, part.progress, part.cost, icons(stock, part.needed, step=True))
+        _upgrade(part.name, part.progress, part.cost, icons(stock, part.needed))
         for part in worth.other if part.needed
     ]
     if one.parts.essence < 1:
@@ -239,8 +283,7 @@ def _others(one: Training, worth: Worth, stock: Supplies, note: str) -> str:
 def details(one: Training, worth: Worth, stock: Supplies, most: Limits, badge: str) -> str:
     body = f"<style>{CSS}</style>" + _summary(one, worth, stock, badge)
     if stock.items:
-        note = MATERIAL_RULE + (CHEST_RULE if stock.chests else "") if stock.with_bag else ""
-        body += materials(stock, MATERIALS, note, shortage=False)
+        body += _materials(stock)
     note = ENOUGH if stock.with_bag and stock.items else ""
     if any(plan.needed for plan in worth.skills):  # 说明只写一次，写在先列出材料的那一节
         return body + _skills(worth, most, stock, note) + _others(one, worth, stock, "")

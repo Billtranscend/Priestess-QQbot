@@ -40,6 +40,11 @@ NEARLY = "快练满的"
 LACKING = "还差什么"
 SANITY = "折合理智"
 PRICED = "材料按刷本算"
+TOGETHER = "这 {} 位一共还缺"
+ENOUGH = "背包够练"
+AFTER_BAG = "还差 {:,.0f} 理智"
+ONLY = "只缺{}"  # 剩下的都没有价钱时
+MORE = "另 {} 种"
 BESIDES = "另差 "  # 折合不出理智的
 ROLE_SUFFIX = " 角色{}"
 
