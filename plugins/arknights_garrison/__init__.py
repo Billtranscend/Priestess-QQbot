@@ -44,6 +44,7 @@ from plugins.skland.schemas.account import CRED
 from plugins.skland.schemas.garrison import GarrisonData, GarrisonResources
 from plugins.skland.services.auth import refresh_credentials
 from plugins.skland_away import paused_owners
+from plugins.skland_roles import other_roles
 from priestess import Asked, AsyncSession, answer, command, finish, logger, send_buttons
 from priestess.app import in_background, on_start, scheduler
 from priestess.buttons import Rows, page_row, rows_fit, rows_of
@@ -77,6 +78,7 @@ USAGE = "用法：/卫，后面可加 全部（翻页：第2页）、收藏、�
 NO_GAMES = "还没有{}的记录"
 OTHER_NO_GAMES = "对方" + NO_GAMES
 NEVER_PLAYED = "这个角色还没有{}的对局记录"
+LOOK_AT = "看 {}"  # 他的另一个角色
 NOT_FETCHED = "卫戍协议战绩获取失败，请稍后再试；如果一直失败，可能需要重新绑定森空岛"
 NOT_DRAWN = "卫戍协议战绩生成失败，请稍后再试"
 
@@ -306,14 +308,22 @@ async def _offer_games(view: View, page: int, whose: str, about_other: bool) -> 
         await answer(words, at_sender=not about_other, reply_to=about_other)
 
 
+async def _look_at_others(session: AsyncSession, owner_id: int) -> Rows:
+    """默认角色没有记录时下面挂的按钮：直接看他别的方舟角色，不用先切换。"""
+    others = await other_roles(session, owner_id, "arknights")
+    rows = rows_fit([(LOOK_AT.format(role.nickname), _command(whose=f"角色{number}")) for number, role in others])
+    await session.close()
+    return rows
+
+
 async def _asked_view(session: AsyncSession, user: SkUser, character: Character, own: bool, **choice) -> View:
-    """指令要看的战绩；取不到时说为什么，指令到此为止。"""
+    """指令要看的战绩；取不到时说为什么，指令到此为止。没打过的抛 NotPlayed。"""
     try:
         view = await view_of(user, character, **choice)
         await keep_tokens(session, "Arknights stronghold")
         return view
     except NotPlayed:
-        await finish(NEVER_PLAYED.format(season_title()))
+        raise
     except SklandException as e:
         logger.warning(f"Arknights stronghold: query failed ({type(e).__name__})")
         await finish(await refused(e, user, character, own=own) or NOT_FETCHED)
@@ -353,9 +363,17 @@ async def show_games(asked: Asked, asker: MemberId, session: AsyncSession) -> No
         whose = f"#{code_for(CODES, person, role_index)}"
     else:
         whose = f"角色{role_index}" if role_index is not None else ""
-    view = await _asked_view(session, *selected, not about_other, **choice)
-    if not view.games and not view.total:
-        await finish((OTHER_NO_GAMES if about_other else NO_GAMES).format(season_title()), at_sender=not about_other)
+    try:
+        view, nothing = await _asked_view(session, *selected, not about_other, **choice), NO_GAMES
+    except NotPlayed:
+        view, nothing = None, NEVER_PLAYED
+    if view is None or not view.games and not view.total:
+        text = (OTHER_NO_GAMES if about_other and view else nothing).format(season_title())
+        rows = await _look_at_others(session, asker) if not about_other and role_index is None else []
+        if rows:
+            await send_buttons(text, rows, fallback=text, stay=True)
+            return
+        await finish(text, at_sender=bool(view) and not about_other)
     if menu:
         await _offer_games(view, page or 1, whose, about_other)
         return
